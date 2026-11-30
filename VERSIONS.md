@@ -56,7 +56,7 @@ docker build -f docker/Dockerfile.cuda13.0 -t opencuda:13.0 .
 
 ## 其他版本
 
-> 计划中的版本（如 `12_8`）尚未开分支。创建方式见 `AGENTS.md` §9.1「新版本分支的建立流程」，
+> 计划中的版本（如 `12_8`）尚未开分支。创建方式见 `AGENTS.md` §10.1「新版本分支的建立流程」，
 > 开分支时在此新增一节，格式与「CUDA 13.0」一致。
 
 | CUDA 版本 | 分支 | 状态 |
@@ -69,5 +69,5 @@ docker build -f docker/Dockerfile.cuda13.0 -t opencuda:13.0 .
 ## 相关文档
 
 - `README.md` §3.5 版本锁定
-- `AGENTS.md` §12 当前分支基线
+- `AGENTS.md` §13 当前分支基线
 - `docs/callgraph/coverage.csv` 覆盖率矩阵

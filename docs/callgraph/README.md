@@ -56,5 +56,5 @@ library,symbol,calls,priority,dtypes,shapes,status,owner,impl_path,test_path,tol
 
 ## 相关文档
 
-- `AGENTS.md` §3.2 进度度量 · §4.4 调用图驱动的工作方式 · §8 差分测试规范
+- `AGENTS.md` §4.2 进度度量 · §5.4 调用图驱动的工作方式 · §9 差分测试规范
 - `README.md` §3.4 工作方式
