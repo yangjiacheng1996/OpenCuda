@@ -28,8 +28,8 @@
 ## 人类侧怎么用
 
 1. 在 `.harness/` **顶层**新建或修改 `.md` 文件写你的要求 —— 建议一个主题一个文件，例如：
-   - `.harness/feature-xxx.md` —— 某个 feature 的需求与验收标准
-   - `.harness/decision-yyy.md` —— 需要 PM 执行或回复的决策
+   - `.harness/task-cudamalloc.md` —— 某个 CUDA 符号的需求与验收标准
+   - `.harness/decision-cudnn-priority.md` —— 需要 PM 执行或回复的决策
 2. 文件名用**主题 + 日期**便于区分，例如 `2026-11-30-cudnn-priority.md`。
 3. 写完就放着即可，PM 会在下次启动会话时读取；**不需要**立刻通知 PM。
 4. 你会收到 PM 的周报，在 `.harness/weekly_reports/` 下。看完若有意见，同样写在顶层，等 PM 在下一份周报里回执。
