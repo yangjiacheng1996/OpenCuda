@@ -247,7 +247,9 @@ PM 批准测试
 ```text
 .harness/
 ├── README.md                # 本目录约定（PM 维护）
-├── my_readme.md             # 人类写给 PM 的总体说明（已存在）
+└── prompt/                  # 人类手写提示词存档
+    ├── my_readme.md             # 人类写给 PM 的总体说明（已存在）
+    ├── init_project_manager.md  # 项目经理最初的提示词。
 ├── <任意 .md>               # 人类写给 PM 的需求 / 指令 / 决策 / 反馈
 └── weekly_reports/          # PM → 人类：每周汇报
     ├── README.md            # 周报格式与模板
