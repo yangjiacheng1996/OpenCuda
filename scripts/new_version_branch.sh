@@ -11,7 +11,7 @@
 #   ./scripts/new_version_branch.sh <major>_<minor> [source_branch]
 #
 # 示例：
-#   ./scripts/new_version_branch.sh 12_8 13_0
+#   ./scripts/new_version_branch.sh 14_0 13_0
 #
 set -euo pipefail
 
@@ -20,7 +20,7 @@ SOURCE="${2:-13_0}"
 
 if [[ -z "$TARGET" ]]; then
     echo "用法: $0 <major>_<minor> [source_branch]" >&2
-    echo "示例: $0 12_8 13_0" >&2
+    echo "示例: $0 14_0 13_0" >&2
     exit 2
 fi
 

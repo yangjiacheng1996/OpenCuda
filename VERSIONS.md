@@ -55,51 +55,11 @@ docker build -f docker/Dockerfile.cuda13.0 -t opencuda:13.0 .
 
 ---
 
-## CUDA 12.8（分支 `12_8`）
-
-| 维度 | 取值 | 状态 |
-| --- | --- | --- |
-| CUDA Toolkit | 12.8 | 🔒 已锁定 |
-| GPU 架构 | NVIDIA Ampere（RTX 30 系列）及后续（含 Blackwell） | 🔒 已锁定（先验证一张卡） |
-| 目标 GPU 架构（编译目标） | `sm_80` 起，覆盖至当前验证卡（含 Blackwell `sm_100` / `sm_120`） | 🔒 已锁定 |
-| Driver | 与 CUDA 12.8 匹配的官方版本（不修改） | 🔒 已锁定（具体版本待 M0 记录） |
-| Python | 待定（M0 确定，优先容器化） | ⬜ 待定 |
-| OS | 待定（M0 确定，优先容器化） | ⬜ 待定 |
-| PyTorch | 待定（需选用支持 CUDA 12.8 的构建） | ⬜ 待定 |
-| TensorFlow | 待定（需选用支持 CUDA 12.8 的构建） | ⬜ 待定 |
-| JAX | 待定（需选用支持 CUDA 12.8 的构建） | ⬜ 待定 |
-| cuBLAS / cuBLASLt | 随 CUDA 12.8 | 🔒 已锁定 |
-| cuDNN | 待定（需与 CUDA 12.8 匹配） | ⬜ 待定 |
-| cuFFT | 随 CUDA 12.8 | 🔒 已锁定 |
-| cuRAND | 随 CUDA 12.8 | 🔒 已锁定 |
-| cuSPARSE | 随 CUDA 12.8 | 🔒 已锁定 |
-| cuSolver | 随 CUDA 12.8 | 🔒 已锁定 |
-| NCCL | 可选，待定（M0 写入 manifest） | ⬜ 待定 |
-
-### 本基线的复现方式
-
-> M0 完成后由 `docker/Dockerfile.cuda12.8` + `scripts/setup_env.sh` 落地，此处暂留占位。
-
-```bash
-# TODO(M0): 填入真实的镜像标签与脚本入口
-docker build -f docker/Dockerfile.cuda12.8 -t opencuda:12.8 .
-./scripts/setup_env.sh
-```
-
-### 本基线的已知问题
-
-| 现象 | 原因 | 应对 |
-| --- | --- | --- |
-| 待 M0 填充 | — | — |
-
----
-
 ## 分支总览
 
 | CUDA 版本 | 分支 | 状态 |
 | --- | --- | --- |
 | 13.0 | `13_0` | 🟢 已建立 |
-| 12.8 | `12_8` | 🟢 已建立 |
 
 > 新增版本分支时同步更新本表，并在上方新增一节（格式与「CUDA 13.0」一致）。
 
