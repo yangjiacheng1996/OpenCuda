@@ -257,12 +257,12 @@ Linux:  NVIDIA-Linux-x86_64-*.run（内核模块） ≢  WSL:  ————
 
 | 维度 | 锁定策略 |
 | --- | --- |
-| CUDA Toolkit | **13.0** |
-| GPU | NVIDIA Ampere（RTX 30 系列）及后续架构；先验证一张卡 |
-| Driver | 与 CUDA 13.0 匹配的官方版本，不修改 |
+| CUDA Toolkit | **13.0**（已装：`nvcc release 13.0, V13.0.88`） |
+| GPU | 主验证 **RTX 4070 Laptop（Ada `sm_89`，8 GB）**；次验证 RTX 3090（Ampere `sm_86`，24 GB，机会性、不进 CI） |
+| Driver | 宿主 Windows **617.14**（KMD 617.14 / CUDA UMD 13.4），**不修改** |
 | PyTorch / TensorFlow / JAX | M0 确定具体版本，写入 manifest |
 | cuDNN / NCCL / cuBLAS 等 | M0 确定具体版本，写入 manifest |
-| Python / OS | M0 确定，优先容器化 |
+| Python / OS | **Python 3.12.3** · **WSL2 · Ubuntu 24.04 LTS**（专用发行版） |
 
 维护 `VERSIONS.md`（或 CI manifest），记录 OpenCuda ↔ CUDA ↔ Driver ↔ 框架的对应关系；不在矩阵内的组合只做 best-effort。
 
@@ -295,7 +295,7 @@ Linux:  NVIDIA-Linux-x86_64-*.run（内核模块） ≢  WSL:  ————
 
 - **ABI / 版本**：soname、版本化符号、结构体布局、CUDA/Driver 兼容矩阵；必须锁定版本。
 - **框架自带库**：PyTorch wheel 常自带 `nvidia-*` 库（`site-packages/nvidia/...`），替换系统 CUDA 未必生效；要针对实际加载路径或精确 soname。
-- **静态链接**：部分框架静态链接 CUDA 库，需要重编译或替换 wheel 内的库。
+- **静态链接**：⚠️ **实测 CUDA 13.0 的 `nvcc` 默认静态链接 CUDA Runtime** —— 默认编译出的二进制**没有** `libcudart.so.13` 的 NEEDED 条目，cudart 符号被内嵌进可执行文件。这类二进制**既不会被替换的 `.so` 影响，也拦不住 `LD_PRELOAD`**。因此「替换官方 `.so`」这条路的前提是目标**动态链接** cudart（`-cudart shared`，或框架 wheel 本身就是动态链接），必须先用 `readelf -d <target> | grep NEEDED` 核实。
 - **cuDNN 复杂度**：v8/v9 frontend/backend、engine heuristics、graph API；即使子集也要大量工作。
 - **cuBLASLt heuristics**：PyTorch 的 GEMM 路径依赖启发式选择，行为逼近比“实现一个 GEMM”更难。
 - **性能**：功能跑通不等于可用；Tensor Core 优化是长期工程。可先转发热点，逐步替换。
