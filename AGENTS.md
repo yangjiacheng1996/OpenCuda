@@ -3,7 +3,7 @@
 > 本文件是 OpenCuda 面向 **编程智能体（AI Agent）与人类协作者** 的最高层操作指南。
 >
 > - 面向对象：OpenCode / Cline / Claude Code / Cursor 等智能体，以及参与贡献的人类开发者。
-> - 适用范围：仓库全部分支。**每个 CUDA 版本一个分支**，版本相关事实集中在 [§13 当前分支基线](#13-当前分支基线)，其余章节保持跨版本一致。
+> - 适用范围：仓库全部分支。**每个 CUDA 版本一个分支**，版本相关事实集中在 [`BASELINE.md`](BASELINE.md)（一份分支一份），本文件在所有分支上保持一致。
 > - 与 `README.md` 的关系：`README.md` 面向**读者**（项目是什么、为什么）；`AGENTS.md` 面向**执行者**（怎么做、做错了会怎样）。
 > - 冲突优先级：`AGENTS.md` > `docs/` 下的规范文档 > `README.md`。若两者矛盾，以本文件为准，并顺手修正 README。
 
@@ -26,7 +26,7 @@
 | [§10](#10-补充分支提交与版本管理) | 补充：分支、提交与版本管理 | 分支模型与提交规范 |
 | [§11](#11-补充智能体标准工作流playbook) | 补充：智能体标准工作流 | Playbook：从需求到提交 |
 | [§12](#12-补充文档沟通与术语) | 补充：文档、沟通与术语 | 记录与表达规范 |
-| [§13](#13-当前分支基线) | 附录：当前分支基线 | 本分支的版本事实 |
+| [§13](#13-当前分支基线) | 附录：当前分支基线 | 去哪儿查分支特定事实 |
 
 ---
 
@@ -35,7 +35,7 @@
 ### 0.1 每次开工前（必做，60 秒内完成）
 
 0. **确认自己的角色**（人类 / 项目经理 PM / 构建 Agent / Sub Agent），读 [§1](#1-执行架构角色与协作协议) 中对应的小节 —— **角色决定你能做什么**。
-1. `git branch --show-current` —— 确认当前在哪个版本分支，读取该分支的 [§13](#13-当前分支基线)。
+1. `git branch --show-current` —— 确认当前在哪个版本分支，读取该分支的 [`BASELINE.md`](BASELINE.md)。
 2. **（PM 专属）读 `.harness/` 顶层下所有 `.md`**（跳过 `README.md` 与 `weekly_reports/`）—— 人类的指令都在那里，读完并入任务台账**再**开工（见 [§1.11](#111-人机交互通道harness-目录)）。
 3. 读 `README.md` 的 [§4 项目蓝图](README.md#三项目蓝图用户态-cuda-toolkit-子集) 与本文件 [§4 里程碑](#4-项目里程碑与进度管理)。
 4. 查 `docs/callgraph/coverage.csv` —— 找到你负责的符号，看它当前是 `implemented` / `forwarded` / `uncovered`。
@@ -341,6 +341,7 @@ PM 批准测试
 | 任务粒度上限（~1 万行 `src`） | [§4.3 任务拆解与执行纪律](#43-任务拆解与执行纪律) |
 | 红线（不得逆向、不得改 `LICENSE` 等） | [§7 项目约束](#7-项目约束) |
 | 人机交互通道与周报格式 | [§1.11 人机交互通道](#111-人机交互通道harness-目录) |
+| 当前分支的版本基线 | [`BASELINE.md`](BASELINE.md) |
 
 ---
 
@@ -568,8 +569,9 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 
 - **一个 CUDA 版本 = 一个分支**（`13_0`、…）。分支名即版本号，格式 `<major>_<minor>`；
 - **已开放的版本分支**：`13_0`（CUDA 13.0）；新增时同步更新本列表与 [§10.1](#101-分支模型)；
-- 分支内**版本相关事实**（CUDA 版本、Driver 版本、框架版本、cuDNN/NCCL 版本）只写在 [§13](#13-当前分支基线) 与 `VERSIONS.md`；
-- **跨版本共用的规范**（本文件 §2–§12）保持一致；新版本分支由已有版本分支 cherry-pick 共享文档而来，**只改 §13**（见 [§10.1](#101-分支模型)）；
+- 分支内**版本相关事实**（CUDA 版本、Driver 版本、框架版本、cuDNN/NCCL 版本）只写在 `BASELINE.md` 与 `VERSIONS.md`；
+- **`AGENTS.md` 在所有分支上完全一致**；分支特定事实一律写进 `BASELINE.md`（见 [§13](#13-当前分支基线)）；
+- **跨版本共用的规范**（本文件 §2–§12）保持一致；新版本分支从 `main` 切出即自带（见 [§10.1](#101-分支模型)）；
 - 不承诺跨版本兼容：**矩阵外的组合只做 best-effort**。
 
 ---
@@ -654,7 +656,8 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 
 ```text
 OpenCuda/
-├── AGENTS.md                       # 本文件（每个版本分支一份）
+├── AGENTS.md                       # 本文件（所有分支逐字节相同）
+├── BASELINE.md                     # ★ 当前分支基线（一份分支一份，main 上为模板）
 ├── README.md                       # 面向读者的项目说明
 ├── LICENSE                         # MIT，不得修改
 ├── VERSIONS.md                     # 版本矩阵（OpenCuda ↔ CUDA ↔ Driver ↔ 框架）
@@ -741,39 +744,29 @@ OpenCuda/
 ### 10.1 分支模型
 
 ```text
-origin/main (b6b0485)      # 纯净上游：仅 README / LICENSE，不含任何版本相关内容
-│
-├── 13_0                    # CUDA 13.0 基线
+origin/main                # 共享规范主线：AGENTS.md / BASELINE.md 模板 / VERSIONS.md
+│                          #                  / docs/ / scripts/ / .harness/ / .gitattributes
+├── 13_0                    # CUDA 13.0 基线 = main 的共享规范 + 本分支的 BASELINE.md
 └── ...
 ```
 
 - 分支名格式 `<major>_<minor>`，与 `VERSIONS.md` 中的 CUDA 版本一一对应；
-- **每个分支的具体基线见该分支的 [§13](#13-当前分支基线)**；
-- **`main` 与 `origin/main` 保持严格一致**：不在 `main` 上提交任何内容。它是所有版本分支的共同祖先，不承载任何版本特定事实；
-- **共享文档（`AGENTS.md` / `VERSIONS.md` / `docs/`）随各版本分支分发**，通过 cherry-pick 从已有版本分支继承，而不是留在 `main` 上；
-- **新版本分支的建立流程（策略 A）**：
+- **`main` 承载全部共享规范**：`AGENTS.md`、`VERSIONS.md`、`docs/`、`scripts/`、`.harness/`、`.gitattributes`；`main` 上的 `BASELINE.md` 是**模板**；
+- **每个版本分支只多一份 `BASELINE.md`**（分支特定事实），其余文件与 `main` **逐字节相同**；
+- **`AGENTS.md` 在所有分支上完全一致** —— 禁止在任何分支单独修改它；
+- **新版本分支的建立流程**：
 
   | 步骤 | 操作 |
   | --- | --- |
-  | 1 | 从 `main` 切出：<br>`git switch -c <major>_<minor> main` |
-  | 2 | 继承共享文档（从已有版本分支 cherry-pick）：<br>`git cherry-pick <doc-commit>...`<br>或一键执行：`./scripts/new_version_branch.sh <major>_<minor> [source]` |
-  | 3 | **只修改 §13 当前分支基线**（CUDA 版本、GPU 架构、Driver、cuDNN/NCCL 等版本事实），其余章节保持一致 |
-  | 4 | 在 `VERSIONS.md` 增加该版本一节（版本矩阵） |
-  | 5 | 更新本节与 [§5.6](#56-版本分支与基线) 的分支列表 |
-  | 6 | 新分支的 `src/` 实现从**转发层**起步，逐步替换 |
-  | 7 | 提交：`docs: bootstrap <major>_<minor> branch from <source>` |
+  | 1 | 从 `main` 切出：<br>`git switch -c <major>_<minor> main`<br>或一键执行：`./scripts/new_version_branch.sh <major>_<minor>` |
+  | 2 | **填写 `BASELINE.md`**：把 `main` 上的模板换成该分支的真实基线（CUDA / GPU / Driver / 框架版本） |
+  | 3 | 在 `VERSIONS.md` 增加该版本一节（版本矩阵）+ 更新分支总览表 |
+  | 4 | 更新本节与 [§5.6](#56-版本分支与基线) 的分支列表 |
+  | 5 | 新分支的 `src/` 实现从**转发层**起步，逐步替换 |
+  | 6 | 提交：`docs: bootstrap <major>_<minor> branch from main` |
 
-- **查找需要继承的文档提交**：
-
-  ```bash
-  git log --reverse --oneline main..13_0 -- AGENTS.md VERSIONS.md docs/ scripts/ .gitattributes .harness/
-  ```
-
-  共享文件清单：`AGENTS.md`、`VERSIONS.md`、`docs/`、`scripts/`、`.gitattributes`、`.harness/`。**全部都要继承**，否则新分支会缺少换行符规则、分支工具或人机交互通道约定。
-
-  > 例外：`.harness/weekly_reports/` 下的**周报正文**属于各分支自己的历史，不继承；只继承周报格式约定（`README.md`）。`scripts/new_version_branch.sh` 已自动处理。
-
-- **共享文档的单一来源**：共享文档的最新修订落在**当前主力版本分支**上（目前是 `13_0`）。其他版本分支在需要时 cherry-pick 对应提交，**不要各自手改** —— 否则会出现两份互相漂移的规范；
+- **共享规范的单一来源是 `main`**：规范类改动一律**先改 `main`**，再把**同一个提交** cherry-pick 到各版本分支（用提交 SHA，不要手改复制）—— 否则会出现两份互相漂移的规范；
+- **`BASELINE.md` 是唯一允许各分支不同的共享目录文件**；周报正文（`.harness/weekly_reports/YYYY-Www.md`）也是各分支自己的历史，不跨分支同步；
 - 版本分支之间的**实现**差异只在版本相关层（cuDNN/NCCL 版本、API 差异、Driver 要求），不要复制粘贴整份实现。
 
 ### 10.2 提交前检查
@@ -887,7 +880,8 @@ Closes #21, M1
 | 文档 | 面向 | 更新时机 |
 | --- | --- | --- |
 | `README.md` | 所有人 | 目标、范围、路线图变化时 |
-| `AGENTS.md`（本文件） | 智能体 / 协作者 | 规范、约定、流程变化时 |
+| `AGENTS.md`（本文件） | 智能体 / 协作者 | 规范、约定、流程变化时（**改 `main`，再同步各分支**） |
+| `BASELINE.md` | 智能体 / 协作者 | 版本分支的基线变化时（**各分支独立**） |
 | `docs/architecture.md` | 实现者 | 分层或机制变化时 |
 | `docs/callgraph/coverage.csv` | 实现者 + 管理者 | **每次实现 PR 必更新** |
 | `docs/adr/` | 所有人 | 重要技术决策时（背景 / 决策 / 后果） |
@@ -911,31 +905,21 @@ Closes #21, M1
 
 ## 13. 当前分支基线
 
-> ⚠️ 本节是**唯一**记录本分支版本事实的地方（当前分支：`13_0`）。切换分支时必须重新核对本节。
-> 章节标题在各版本分支上保持一致（锚点 `#13-当前分支基线`），分支名只出现在本节内部。
+> **版本事实不在本文件里。**
+> 每个版本分支的基线（CUDA 版本、GPU 架构、Driver、框架与 CUDA-X 版本）记录在同目录的
+> **[`BASELINE.md`](BASELINE.md)** —— **一份分支一份文件**，随分支变化。
+> 本节只回答"去哪儿看"和"改哪儿"。
 
-| 维度 | 取值 |
+| 要查什么 | 去哪儿找 |
 | --- | --- |
-| **分支** | `13_0` |
-| **CUDA Toolkit 基线** | **13.0（锁定）** |
-| **GPU** | NVIDIA Ampere（RTX 30 系列）及后续架构；**先验证一张卡** |
-| **Driver** | 与 CUDA 13.0 匹配的官方版本，**不修改** |
-| **PyTorch / TensorFlow / JAX** | M0 确定具体版本，写入 `VERSIONS.md` manifest |
-| **cuDNN / NCCL / cuBLAS 等** | M0 确定具体版本，写入 manifest |
-| **Python / OS** | M0 确定，优先容器化 |
-| **目标 GPU 架构（编译目标）** | `sm_80`（Ampere）起，覆盖至当前验证卡 |
-| **当前里程碑** | **M0**（环境与基线）—— 尚无稳定代码 |
-| **当前覆盖率** | 无调用图数据，`coverage.csv` 待 M0 采集后生成 |
+| 当前分支锁定的 CUDA / GPU / Driver / 框架版本 | **[`BASELINE.md`](BASELINE.md)** |
+| 全部版本分支的横向矩阵 | [`VERSIONS.md`](VERSIONS.md) |
+| 当前里程碑与进度度量 | [§4](#4-项目里程碑与进度管理) · [`docs/callgraph/coverage.csv`](docs/callgraph/coverage.csv) |
 
-**本分支的近期目标（M0 验收）**：
+**规则**：
 
-1. `VERSIONS.md` 写死上述版本组合，并给出可复现的获取方式；
-2. 提供容器镜像（`docker/Dockerfile.cuda13.0`）与一键脚本（`scripts/setup_env.sh`、`scripts/run_all.sh`）；
-3. 打通调用图采集（`tools/callgraph/`），产出首个 `coverage.csv`；
-4. 打通差分测试框架（`tests/differential/`），至少覆盖一个 `libcudart` 符号；
-5. 官方基线可复现：选定模型在**官方 CUDA 13.0** 上跑通并留下基线输出。
-
-**本分支的边界提醒**：
-
-- 本分支的所有兼容性声明**仅对上述锁定组合成立**；矩阵外组合只做 best-effort；
-- 新版本分支由本分支 cherry-pick 共享文档而来（见 [§10.1](#101-分支模型)）；派生后**只改本节**，其余章节保持一致。
+1. **本文件（`AGENTS.md`）在所有分支上完全一致** —— 它是共享规范，任何分支都不得单独修改；
+2. **分支特定的事实一律写进 `BASELINE.md`**，不得写进本文件；
+3. 新建版本分支时**只需填写 `BASELINE.md`**（见 [§10.1](#101-分支模型)）；
+4. `BASELINE.md` 文件名在所有分支上相同，靠所在分支区分 —— 这正是"一个 CUDA 版本一个分支"的落点；
+5. 切换分支后**必须重新核对** `BASELINE.md`，不要凭上一分支的记忆行事。
