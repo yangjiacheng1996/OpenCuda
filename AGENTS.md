@@ -491,7 +491,7 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 
 - **一个 CUDA 版本 = 一个分支**（`13_0`、`12_8`、…）。分支名即版本号，格式 `<major>_<minor>`；
 - 分支内**版本相关事实**（CUDA 版本、Driver 版本、框架版本、cuDNN/NCCL 版本）只写在 [§13](#13-当前分支基线13_0) 与 `VERSIONS.md`；
-- **跨版本共用的规范**（本文件 §2–§12）保持一致；新增版本分支时以本文件为模板复制一份并只改 §13；
+- **跨版本共用的规范**（本文件 §2–§12）保持一致；新版本分支由已有版本分支 cherry-pick 共享文档而来，**只改 §13**（见 [§10.1](#101-分支模型)）；
 - 不承诺跨版本兼容：**矩阵外的组合只做 best-effort**。
 
 ---
@@ -604,7 +604,7 @@ OpenCuda/
 │   ├── callgraph/                  # CUPTI / LD_PRELOAD / profiler 采集
 │   └── coverage/                   # 覆盖率矩阵生成与 CI 校验
 ├── third_party/                    # CUTLASS / Triton 等（按需 submodule）
-├── scripts/                        # 一键复现：setup_env / run_all
+├── scripts/                        # 分支工具与一键复现：new_version_branch / setup_env / run_all
 ├── docker/                         # Dockerfile.cuda13.0 等
 └── .github/workflows/              # CI
 ```
@@ -659,20 +659,36 @@ OpenCuda/
 ### 10.1 分支模型
 
 ```text
-main                     # 通用主线（文档、工具、跨版本通用改进）
-├── 13_0                 # CUDA 13.0 基线（当前分支）
-├── 12_8                 # 未来：CUDA 12.8 基线
+origin/main (b6b0485)      # 纯净上游：仅 README / LICENSE，不含任何版本相关内容
+│
+├── 13_0                    # CUDA 13.0 基线（当前分支）—— 已含共享文档
+├── 12_8                    # CUDA 12.8 基线
 └── ...
 ```
 
 - 分支名格式 `<major>_<minor>`，与 `VERSIONS.md` 中的 CUDA 版本一一对应；
-- **新版本分支的建立流程**：
-  1. 从 `main` 切出 `<major>_<minor>`；
-  2. 复制 `AGENTS.md` 到新分支，**只修改 §13 当前分支基线**（其余章节保持一致）；
-  3. 在 `VERSIONS.md` 增加该版本一节；
-  4. 更新本节与 §5.6 的分支列表；
-  5. 新分支的 `src/` 实现从**转发层**起步，逐步替换。
-- 版本分支之间的差异**只在版本相关层**（cuDNN/NCCL 版本、API 差异、Driver 要求），不要复制粘贴整份实现。
+- **`main` 与 `origin/main` 保持严格一致**：不在 `main` 上提交任何内容。它是所有版本分支的共同祖先，不承载任何版本特定事实；
+- **共享文档（`AGENTS.md` / `VERSIONS.md` / `docs/`）随各版本分支分发**，通过 cherry-pick 从已有版本分支继承，而不是留在 `main` 上；
+- **新版本分支的建立流程（策略 A）**：
+
+  | 步骤 | 操作 |
+  | --- | --- |
+  | 1 | 从 `main` 切出：<br>`git switch -c <major>_<minor> main` |
+  | 2 | 继承共享文档（从已有版本分支 cherry-pick）：<br>`git cherry-pick <doc-commit>...`<br>或一键执行：`./scripts/new_version_branch.sh <major>_<minor> [source]` |
+  | 3 | **只修改 §13 当前分支基线**（CUDA 版本、GPU 架构、Driver、cuDNN/NCCL 等版本事实），其余章节保持一致 |
+  | 4 | 在 `VERSIONS.md` 增加该版本一节（版本矩阵） |
+  | 5 | 更新本节与 [§5.6](#56-版本分支与基线) 的分支列表 |
+  | 6 | 新分支的 `src/` 实现从**转发层**起步，逐步替换 |
+  | 7 | 提交：`docs: bootstrap <major>_<minor> branch from <source>` |
+
+- **查找需要继承的文档提交**：
+
+  ```bash
+  git log --reverse --oneline main..13_0 -- AGENTS.md VERSIONS.md docs/
+  ```
+
+- **共享文档的单一来源**：共享文档的最新修订落在**当前主力版本分支**上（目前是 `13_0`）。其他版本分支在需要时 cherry-pick 对应提交，**不要各自手改** —— 否则会出现两份互相漂移的规范；
+- 版本分支之间的**实现**差异只在版本相关层（cuDNN/NCCL 版本、API 差异、Driver 要求），不要复制粘贴整份实现。
 
 ### 10.2 提交前检查
 
@@ -834,4 +850,4 @@ Closes #21, M1
 **本分支的边界提醒**：
 
 - 本分支的所有兼容性声明**仅对上述锁定组合成立**；矩阵外组合只做 best-effort；
-- 从本分支派生新版本分支时，**只改本节**，其余章节保持一致（见 [§10.1](#101-分支模型)）。
+- 新版本分支由本分支 cherry-pick 共享文档而来（见 [§10.1](#101-分支模型)）；派生后**只改本节**，其余章节保持一致。
