@@ -1,0 +1,16 @@
+# 统一换行符策略
+#
+# 仓库内含 shell 脚本（scripts/*.sh）。在 core.autocrlf=true 的 Windows 上，
+# 若不加此规则，脚本在检出后会变成 CRLF，导致 bash 报 "\r: command not found"。
+# 因此强制所有文本文件在仓库与工作区均使用 LF。
+
+* text=auto eol=lf
+
+# 二进制文件不做换行符转换
+*.so binary
+*.a binary
+*.o binary
+*.bin binary
+*.ptx binary
+*.cubin binary
+*.ncu-rep binary
