@@ -1,6 +1,7 @@
 # 当前分支基线 · 13_0
 
-> 本文件记录**本分支**的版本事实：CUDA 版本、GPU 架构、Driver、框架与 CUDA-X 库版本，以及**本分支的验证硬件**。
+> 本文件记录**本分支**的版本事实：CUDA 版本、GPU 架构、Driver、框架与 CUDA-X 库版本，
+> 以及**本分支的构建环境与验证硬件**。
 >
 > - **一份分支一份 `BASELINE.md`** —— 文件名在所有分支上相同，靠所在分支区分。
 > - 本文件是 `AGENTS.md` §13 指向的唯一分支特定文档；`AGENTS.md` 本身在所有分支上完全一致。
@@ -11,20 +12,37 @@
 | 维度 | 取值 |
 | --- | --- |
 | **分支** | `13_0` |
-| **CUDA Toolkit 基线** | **13.0（锁定）** |
+| **CUDA Toolkit 基线** | **13.0（锁定）** —— 以**容器内** toolkit 为准（`nvidia/cuda:13.0-devel-*`） |
+| **宿主 OS** | Windows —— **仅作宿主**，不参与构建与测试 |
+| **主开发/测试环境** | **WSL2 · Ubuntu 26.04.1 LTS**（kernel `6.18.58.1-microsoft-standard-WSL2`） |
+| **资源** | 16 vCPU / 15 GB RAM / 根分区剩余 909 GB |
+| **GPU（WSL 透传）** | RTX 4070 Laptop，Ada `sm_89`，8188 MiB，驱动 **617.14** |
+| **工具链** | **gcc / g++ 15.2.0** —— 统一 gcc 工具链（"万物皆可gcc"） |
+| **构建系统** | cmake **待装** · make 4.4.1 · ninja **待装** |
+| **容器** | Docker 29.7.2 + nvidia-container-toolkit 1.20.1；国内镜像源已配 |
+| **Python** | 3.14.4 / pip 25.1.1（框架版本 M0 锁定） |
 | **GPU 架构下限** | Turing（`sm_75`）起 —— CUDA 13.0 已移除 Maxwell / Pascal / Volta 的离线编译支持 |
-| **Driver** | 与 CUDA 13.0 匹配的官方版本，**不修改**；开发机已装 **617.14** |
+| **Driver** | 与 CUDA 13.0 匹配的官方版本，**不修改**；已装 **617.14** |
 | **PyTorch / TensorFlow / JAX** | M0 确定具体版本，写入 `VERSIONS.md` manifest |
 | **cuDNN / NCCL / cuBLAS 等** | M0 确定具体版本，写入 manifest |
-| **Python / OS** | M0 确定，优先容器化 |
 | **当前里程碑** | **M0**（环境与基线）—— 尚无稳定代码 |
 | **当前覆盖率** | 无调用图数据，`coverage.csv` 待 M0 采集后生成 |
+
+### 工具链宪法
+
+继承 cpp 项目宪法（v1.4.0 §V）：
+
+- **统一 gcc 工具链**（"万物皆可gcc"）—— 本项目全部构建在 **WSL + gcc** 下进行；
+- **禁用 MinGW-w64**（ABI 与 MSVC 不兼容，产物无法与 MSVC 侧链接）；
+- **MSVC 仅**在必须适配 Windows 原生 ABI 的少数场景使用 —— 本项目当前**没有**这种场景。
+
+> Windows 宿主上已装的 **CUDA 13.2 不参与**本分支的任何构建与验证；CUDA 13.0 以容器内 toolkit 为准。
 
 ## 验证硬件
 
 | 角色 | 硬件 | 架构 | 显存 | 可用性 |
 | --- | --- | --- | --- | --- |
-| **主验证机** | 七彩虹 MEOW R16 笔记本<br>CPU：AMD Ryzen 9 7840HX | **Ada Lovelace `sm_89`**<br>（RTX 4070 Laptop） | 8 GB | **常驻可用** —— M0–M4 全部主验证在此进行 |
+| **主验证机** | 七彩虹 MEOW R16 笔记本 / AMD Ryzen 9 7840HX<br>运行于 WSL2 Ubuntu 26.04.1 | **Ada Lovelace `sm_89`**<br>（RTX 4070 Laptop） | 8 GB | **常驻可用** —— M0–M4 全部主验证在此进行 |
 | **次验证机** | 家庭主机<br>GPU：NVIDIA RTX 3090 | **Ampere `sm_86`** | 24 GB | **机会性** —— 需与 ComfyUI 生成任务错峰，**不进 CI** |
 
 **目标 GPU 架构（编译目标）**：`sm_89`（主）+ `sm_86`（次，用于架构可移植性验证）；发布建议扩至 `sm_80` 起（含 `sm_90` / `sm_120`）。
@@ -51,6 +69,17 @@
 - **架构可移植性验证**：`sm_86` 与主机的 `sm_89` 跨架构，可证明实现没有把架构特性硬编码；
 - **大显存场景**：24 GB 用于 M4 需要 fp16 的更大模型；
 - **约束**：ComfyUI 占用期间不可用 → **机会性资源，禁止进 CI**，结论需注明验证机器与时间。
+
+## M0 已识别的环境待办
+
+| # | 事项 | 现状 | 需要做什么 |
+| --- | --- | --- | --- |
+| 1 | **Docker 权限** | 用户 `andy` **不在 `docker` 组** → `/var/run/docker.sock` 拒绝访问 | `sudo usermod -aG docker $USER` + 重启 WSL；**不要**用 `sudo docker` 代替 |
+| 2 | **cmake / ninja** | 均**未安装** | WSL 内 `apt install cmake ninja-build` |
+| 3 | **容器内 CUDA** | WSL 内**无 nvcc**（预期行为） | 由 `nvidia/cuda:13.0-devel-*` 镜像提供；确认 `--gpus all` 可用 |
+| 4 | **gcc 与 CUDA 的版本兼容** | 宿主 gcc **15.2.0** 较新 | 以容器内的 gcc 为准；若报 "unsupported GNU version"，改用镜像自带的 gcc |
+| 5 | **构建目录位置** | 仓库在 `/mnt/d/...`（9p） | 构建目录放 WSL 本地 ext4（`~/opencuda-build`），否则编译会被小文件 I/O 拖死 |
+| 6 | **WSL 代理** | 宿主 localhost 代理**未镜像**进 WSL | WSL 内 `pip`/`apt`/`docker pull` 一律走国内镜像源；**不要**配 `127.0.0.1` 代理 |
 
 ## 本分支的近期目标（M0 验收）
 
