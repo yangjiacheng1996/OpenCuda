@@ -58,12 +58,40 @@ if [[ -z "$DOC_COMMITS" ]]; then
     exit 1
 fi
 
+# 过滤掉「只包含周报正文」的提交：周报属于各分支自己的历史，不继承
+# （.harness/weekly_reports/README.md 是格式约定，必须继承）
+INHERIT_COMMITS=""
+SKIPPED_COMMITS=""
+while read -r sha; do
+    [ -z "$sha" ] && continue
+    keep=1
+    while read -r f; do
+        [ -z "$f" ] && continue
+        case "$f" in
+            .harness/weekly_reports/README.md) continue ;;
+            .harness/weekly_reports/*) keep=0; break ;;
+            *) keep=1; break ;;
+        esac
+    done < <(git show --name-only --format= "$sha")
+    if [ "$keep" -eq 1 ]; then
+        INHERIT_COMMITS="$INHERIT_COMMITS $sha"
+    else
+        SKIPPED_COMMITS="$SKIPPED_COMMITS $sha"
+    fi
+done <<< "$DOC_COMMITS"
+
+if [[ -n "$SKIPPED_COMMITS" ]]; then
+    echo "跳过（周报正文，属各分支自己的历史）："
+    git log --oneline $SKIPPED_COMMITS
+    echo
+fi
+
 echo "源分支    : $SOURCE"
 echo "目标分支  : $TARGET"
 echo "基线      : main ($(git rev-parse --short main))"
 echo
 echo "将继承以下共享文档提交："
-git log --reverse --oneline "main..$SOURCE" -- "${DOC_PATHS[@]}"
+git log --reverse --oneline $INHERIT_COMMITS
 echo
 
 echo "==> 创建分支 $TARGET"
@@ -71,16 +99,7 @@ git switch -c "$TARGET" main
 
 echo "==> cherry-pick 共享文档"
 # shellcheck disable=SC2086  # 需要按空格展开成多个参数
-git cherry-pick $DOC_COMMITS
-
-# 周报正文属于各分支自己的历史，不继承；只保留周报格式约定
-if [ -d .harness/weekly_reports ]; then
-    while IFS= read -r -d '' f; do
-        echo "    丢弃继承的周报：$f"
-        git rm -q --cached "$f" 2>/dev/null || true
-        rm -f "$f"
-    done < <(find .harness/weekly_reports -maxdepth 1 -name '*.md' ! -name 'README.md' -print0)
-fi
+git cherry-pick $INHERIT_COMMITS
 
 echo
 echo "✅ 分支 $TARGET 已创建（基于 main + 共享文档）"
