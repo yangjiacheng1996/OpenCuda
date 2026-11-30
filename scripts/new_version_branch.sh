@@ -47,13 +47,14 @@ if git show-ref --verify --quiet "refs/heads/$TARGET"; then
     exit 1
 fi
 
-# 共享文档提交 = main..SOURCE 中触及共享文档的提交，按拓扑序（最旧在前）
-DOC_PATHS=(AGENTS.md VERSIONS.md docs/)
+# 共享文档提交 = main..SOURCE 中触及共享文件的提交，按拓扑序（最旧在前）
+# 注意：.gitattributes / scripts/ 同样是跨版本共享的，必须一并继承
+DOC_PATHS=(AGENTS.md VERSIONS.md docs/ scripts/ .gitattributes)
 DOC_COMMITS="$(git log --reverse --format='%H' "main..$SOURCE" -- "${DOC_PATHS[@]}")"
 
 if [[ -z "$DOC_COMMITS" ]]; then
     echo "错误: 在 main..$SOURCE 中没有找到共享文档提交" >&2
-    echo "提示: 请确认 '$SOURCE' 分支已包含 AGENTS.md / VERSIONS.md / docs/" >&2
+    echo "提示: 请确认 '$SOURCE' 分支已包含 AGENTS.md / VERSIONS.md / docs/ / scripts/ / .gitattributes" >&2
     exit 1
 fi
 

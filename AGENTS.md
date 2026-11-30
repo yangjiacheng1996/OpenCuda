@@ -684,8 +684,10 @@ origin/main (b6b0485)      # 纯净上游：仅 README / LICENSE，不含任何�
 - **查找需要继承的文档提交**：
 
   ```bash
-  git log --reverse --oneline main..13_0 -- AGENTS.md VERSIONS.md docs/
+  git log --reverse --oneline main..13_0 -- AGENTS.md VERSIONS.md docs/ scripts/ .gitattributes
   ```
+
+  共享文件清单：`AGENTS.md`、`VERSIONS.md`、`docs/`、`scripts/`、`.gitattributes`。**全部都要继承**，否则新分支会缺少换行符规则或分支工具。
 
 - **共享文档的单一来源**：共享文档的最新修订落在**当前主力版本分支**上（目前是 `13_0`）。其他版本分支在需要时 cherry-pick 对应提交，**不要各自手改** —— 否则会出现两份互相漂移的规范；
 - 版本分支之间的**实现**差异只在版本相关层（cuDNN/NCCL 版本、API 差异、Driver 要求），不要复制粘贴整份实现。
