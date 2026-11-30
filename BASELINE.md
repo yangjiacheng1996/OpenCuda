@@ -68,11 +68,13 @@
 
 ## 本分支的近期目标（M0 验收）
 
-1. `VERSIONS.md` 写死上述版本组合，并给出可复现的获取方式；
-2. 提供容器镜像（`docker/Dockerfile.cuda<x.y>`）与一键脚本（`scripts/setup_env.sh`、`scripts/run_all.sh`）；
-3. 打通调用图采集（`tools/callgraph/`），产出首个 `coverage.csv`；
-4. 打通差分测试框架（`tests/differential/`），至少覆盖一个 `libcudart` 符号；
-5. 官方基线可复现：选定模型在**官方 CUDA `<x.y>`** 上跑通并留下基线输出。
+M0 的 5 项验收对应 [AGENTS.md §1.13](#113-非开发者型-sub-agent-清单) 的 5 个非开发者型 Sub Agent：
+
+1. **[E1]** `VERSIONS.md` 写死上述版本组合，并给出可复现的获取方式；
+2. **[E2]** 提供容器镜像（`docker/Dockerfile.cuda<x.y>`）与一键脚本（`scripts/setup_env.sh`、`scripts/run_all.sh`）；
+3. **[E3]** 打通调用图采集（`tools/callgraph/`），产出首个 `coverage.csv`；
+4. **[E4]** 打通差分测试框架（`tests/differential/`），至少覆盖一个 `libcudart` 符号；
+5. **[E5]** 官方基线可复现：选定模型在**官方 CUDA `<x.y>`** 上跑通并留下基线输出。
 
 ## 边界提醒
 
