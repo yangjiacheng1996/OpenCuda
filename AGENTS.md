@@ -764,8 +764,9 @@ Windows 只是宿主。以下几条是**已知的坑**，必须遵守：
 | --- | --- |
 | **代理** | WSL **不镜像 Windows 的 localhost 代理**。WSL 内的 `pip` / `apt` / `docker pull` 一律走**国内镜像源**；**不要**在 WSL 内配置 `127.0.0.1` 代理（WSL2 NAT 模式下不通） |
 | **Docker 权限** | 若用户不在 `docker` 组，`/var/run/docker.sock` 会拒绝访问。修法是 `sudo usermod -aG docker $USER` + 重启 WSL；**不要**用 `sudo docker` 代替（会污染容器内文件的属主） |
-| **GPU 容器** | `nvidia-container-toolkit` 已就位 → 用 `docker run --gpus all`；镜像须支持 **CUDA 13.0**（如 `nvidia/cuda:13.0-devel-ubuntu24.04`） |
-| **CUDA 13.0 的安装** | **锁定 13.0**：ComfyUI 采用 13.0，且 13.x 的第一个大版本。装在 **WSL 虚拟机内**。<br>**注意**：apt 的 `cuda-toolkit-13-0` 元包会依赖 `nvidia-open`（内核驱动）—— **WSL2 的驱动由宿主 Windows 提供，绝不可在 WSL 内安装驱动**。要么用容器镜像自带 toolkit，要么**逐个安装 toolkit 组件包**（`cuda-nvcc-13-0` `cuda-cudart-13-0` `cuda-crt-13-0` `cuda-cccl-13-0` `cuda-nvtx-13-0` `cuda-profiler-api-13-0` `cuda-command-line-tools-13-0` `libcublas-dev-13-0` `libcufft-dev-13-0` `libcurand-dev-13-0` `libcusolver-dev-13-0` `libcusparse-dev-13-0`），**不要**装 `cuda-13-0` / `cuda-drivers-13-0` |
+| **GPU 容器** | `nvidia-container-toolkit` 已就位 → 用 `docker run --gpus all`；镜像须支持 **CUDA 13.0**（如 `nvidia/cuda:13.0-devel-ubuntu24.04`）。**注意：容器自带独立的 Ubuntu 24.04 用户空间，宿主发行版版本不影响它** |
+| **发行版隔离** | OpenCuda 的**一切**系统级改动只发生在**专用的 `Ubuntu-24.04` 发行版**内（新建，与用户的 `Ubuntu-26.04` 并存）。**不要**改动用户日常使用的 `Ubuntu-26.04`（其上有 ComfyUI、1Panel 等） |
+| **CUDA 13.0 的安装** | **锁定 13.0**：ComfyUI 采用 13.0，且 13.x 的第一个大版本。装在 **专用的 Ubuntu 24.04 发行版**内。<br>**驱动红线**：WSL2 的驱动由宿主 Windows 提供，**绝不可在 WSL 内安装内核驱动**（`nvidia-open` / `cuda-drivers-*` / `nvidia-dkms`）。apt 的 `cuda-toolkit-13-0` 元包依赖 `nvidia-open`，**不可用**。<br>**可行路径**：① 逐个安装 toolkit **组件包**（`cuda-nvcc-13-0` `cuda-cudart-13-0` `cuda-crt-13-0` `cuda-cccl-13-0` `cuda-nvtx-13-0` `cuda-profiler-api-13-0` `cuda-command-line-tools-13-0` `libcublas-dev-13-0` `libcufft-dev-13-0` `libcurand-dev-13-0` `libcusolver-dev-13-0` `libcusparse-dev-13-0`）；② 若需用户态 `libcuda`，加装 **`cuda-compat-13-0`** —— 它**只含用户态库、不含内核模块**，正是 WSL2 的正确做法；③ 或用容器镜像自带 toolkit |
 | **仓库位置** | 仓库在 Windows 盘（`/mnt/d/...`）。**源码可留在原地，但构建目录必须放 WSL 本地 ext4**（见 §8.2） |
 | **官方 CUDA 替换** | 只在**容器内**或 **WSL 内的专用目录**做替换与还原；**永不替换 Windows 宿主与 WSL 系统的 CUDA 库**（见 [§1.8](#18-测试协调协议pm-执行)） |
 | **还原校验** | 每次替换后必须校验还原（文件存在 + 校验和 + 可 `dlopen`），失败即 P0 事故 |
