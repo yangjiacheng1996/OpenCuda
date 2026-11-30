@@ -2,6 +2,8 @@
 
 OpenCuda 是一个开源、功能兼容的 **CUDA 用户态 Toolkit 子集**实现：在 NVIDIA 官方驱动、固件与 GPU 之上，重实现 PyTorch、TensorFlow、JAX 实际调用到的 `libcudart` 与 CUDA-X 函数。项目不替换驱动、不改固件、不设计硬件，目标只有一个——**让三大神经网络框架跑在 OpenCuda 上**；OpenCuda 以 CUDA 13.0 作为兼容基线。
 
+> **先看这一张图**：本项目在 NVIDIA 生态里的位置见 [§3.3.1 全景层级](#331-全景层级) —— 从应用、神经网络框架、CUDA-X、CUDA Runtime、Compat、kernel module、GSP 固件到显卡硬件，OpenCuda 只切其中两层。
+
 - **项目阶段**：预研 / 设计（尚无稳定代码）
 - **兼容基线**：CUDA 13.0（锁定）
 - **目标平台**：NVIDIA Ampere（RTX 30 系列）及后续架构
@@ -158,24 +160,78 @@ CUDA 是闭源的，且具备很强的不可替代性。它形成了一个正向
 - 数值误差在约定容差内；
 - 版本矩阵与一键复现脚本可查、可用。
 
-### 3.3 架构：只替换用户态 Toolkit
+### 3.3 架构：NVIDIA 生态层级全景与 OpenCuda 的位置
+
+#### 3.3.1 全景层级
+
+要读懂本项目，先要能一眼看出 NVIDIA 生态的完整层级，以及 **OpenCuda 恰好切在哪两刀之间**：
 
 ```text
-PyTorch · TensorFlow · JAX
-        │
-OpenCuda 用户态 Toolkit 子集
-  libcudart · cuBLAS · cuDNN · cuFFT · cuRAND · cuSPARSE · cuSolver · NCCL（可选）
-  ├─ 已实现：OpenCuda kernel / CUTLASS / Triton / 自写 CUDA
-  └─ 未实现：转发官方 .so
-        │
-NVIDIA 官方 Driver（保留）
-  libcuda.so · libnvidia-ptxjitcompiler.so
-        │
-NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
-  nvidia.ko · nvidia-uvm.ko · GSP 固件 · Ampere 及后续 GPU
+╔════════════════════════════════════════════════════════════════════════╗
+║  应用              ComfyUI / 推理服务 / 训练脚本                      ║  ← 用户自己的
+╠════════════════════════════════════════════════════════════════════════╣
+║  神经网络框架      PyTorch · TensorFlow · JAX                        ║  ← 官方 wheel，不替换
+╠════════════════════════════════════════════════════════════════════════╣
+║  CUDA-X            cuBLAS · cuBLASLt · cuDNN · cuFFT · cuRAND ·       ║
+║                    cuSOLVER · cuSPARSE · NPP · nvJPEG · cuFile ·     ║  ┐
+║                    NCCL                                               ║  │
+╠════════════════════════════════════════════════════════════════════════╣  │  ← OpenCuda
+║  CUDA Runtime      libcudart.so.13                                   ║  ┘    的战场
+║                                                                       ║        （先转发，
+╠════════════════════════════════════════════════════════════════════════╣        后替换）
+║  Compat            libcuda.so.1（Driver API）                        ║
+║  （用户态驱动）    libnvidia-ptxjitcompiler（PTX JIT）               ║  ← 保留官方
+║                    libnvidia-nvvm · libnvidia-gpucomp                ║     永不替换
+╠════════════════════════════════════════════════════════════════════════╣
+║  kernel module     nvidia.ko · nvidia-uvm.ko                        ║  ← 保留官方
+╠════════════════════════════════════════════════════════════════════════╣
+║  GSP 固件          GPU System Processor 固件（跑在 GPU 内的协处理器）║  ← 保留官方
+╠════════════════════════════════════════════════════════════════════════╣
+║  显卡硬件          RTX 4070 Laptop（Ada sm_89）                      ║  ← 保留官方
+╚════════════════════════════════════════════════════════════════════════╝
 ```
 
-四个要点：
+> **两条切线**：上面一条切在 **CUDA Runtime 与 Compat 之间**，下面一条切在 **GSP 固件与硬件之间**。
+> 中间的 **Compat + kernel module + GSP 固件 + 硬件** 四层是 OpenCuda **永不触碰的底座**。
+
+#### 3.3.2 层级明细
+
+| 层级 | 组成 | Linux 上装在哪 | WSL 上装在哪 | OpenCuda |
+| --- | --- | --- | --- | --- |
+| 应用 | 用户自己的推理 / 训练程序 | 用户目录 | 用户目录 | 不碰 |
+| 神经网络框架 | PyTorch / TensorFlow / JAX | 官方 wheel（常自带 `nvidia-*` 库） | 同左 | 不碰，直接用官方框架 |
+| **CUDA-X** | cuBLAS / cuBLASLt / cuDNN / cuFFT / cuRAND / cuSOLVER / cuSPARSE / NPP / nvJPEG / cuFile / NCCL | `cuda.run` → `/usr/local/cuda-13.0/targets/x86_64-linux/lib/` | 同左 | **先转发，后替换热点** |
+| **CUDA Runtime** | `libcudart.so.13`（实测 407 个 `cuda*` 导出符号） | `cuda.run` → 同上目录 | 同左 | **先转发，后替换热点** |
+| **Compat** | `libcuda.so.1`（Driver API）、`libnvidia-ptxjitcompiler`（PTX JIT）、`libnvidia-nvvm`、`libnvidia-gpucomp`、`libcudadebugger` | `driver.run` → `/usr/lib/x86_64-linux-gnu/` | **宿主 Windows 提供**，WSL 侧只有 `/usr/lib/wsl/lib/` 的 shim | **永不替换** |
+| **kernel module** | `nvidia.ko` · `nvidia-uvm.ko` | `driver.run` | **不存在**（宿主提供） | **永不替换** |
+| **GSP 固件** | GPU System Processor 固件 | `driver.run` | **不存在**（宿主提供） | **永不替换** |
+| **显卡硬件** | RTX 4070 Laptop（Ada `sm_89`，8 GB） | — | 透传 | **永不替换** |
+
+#### 3.3.3 Linux 与 WSL 的安装等价关系
+
+同一份 CUDA 生态，在 Linux 与 WSL 上的**打包方式不同，但层级完全一致**：
+
+```text
+Linux:  cuda_13.0.x_linux.run --toolkit      ≡  WSL:  apt install cuda-toolkit-13-0
+          （CUDA Runtime + CUDA-X）                        （CUDA Runtime + CUDA-X）
+Linux:  NVIDIA-Linux-x86_64-*.run（用户态）   ≡  WSL:  apt install cuda-compat-13-0
+          （Compat：libcuda / PTX JIT / gpucomp）         （Compat：libcuda / PTX JIT / gpucomp）
+Linux:  NVIDIA-Linux-x86_64-*.run（内核模块） ≢  WSL:  ————
+          （nvidia.ko + GSP 固件）                        （不存在，宿主提供）
+```
+
+两个易踩的坑：
+
+- **`cuda` 元包 ≠ `cuda-toolkit-13-0`**：前者会拉 `nvidia-open` **内核驱动**，在 WSL 里装它会与宿主驱动冲突；后者的依赖闭包里**不含任何内核驱动包**，是 WSL 下的正解。
+- **`cuda-compat-13-0` 在 WSL 里基本无用且有隐患**：它比 WSL 自带的驱动栈**更旧**，且其中的 `libcuda.so` 是原生 Linux 驱动库（依赖真实内核模块）。**绝不可把 `/usr/local/cuda-13.0/compat` 加进 `LD_LIBRARY_PATH` 或 `ld.so.conf`**，否则会盖掉 WSL 的 shim 导致 CUDA 直接崩溃。
+
+#### 3.3.4 关于 PTX 与 SASS
+
+- **PTX** 是虚拟 ISA（公开规范）；**SASS** 是 GPU 的原生 ISA。
+- PTX → SASS 的**运行时 JIT** 由 Compat 层的 `libnvidia-ptxjitcompiler` 完成 —— 这正是「官方 Driver 是底座」的技术含义：**OpenCuda 不需要自写编译器**。
+- Toolkit 侧的 `libnvvm` 负责 PTX → LLVM IR（`nvcc` 用），属可替换层。
+
+#### 3.3.5 四个要点
 
 1. **`cuda.run` 与 Driver 是两个包**：本项目只接管 `cuda.run` 这一层的用户态库；Driver 包保持原样。
 2. **官方 Driver 是底座**：Context、内存、Launch、PTX JIT 都直接用官方实现，不需要自己写编译器或驱动。
@@ -307,6 +363,9 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 - **`libcudart`**：CUDA Runtime，用户态库，向上提供 `cudaMalloc`、`cudaMemcpy`、`cudaLaunchKernel` 等接口，向下调用 Driver API。
 - **CUDA-X**：CUDA 的加速库集合，包括 cuBLAS、cuDNN、cuFFT、cuRAND、cuSPARSE、cuSolver、NCCL 等。
 - **Driver API**：`libcuda.so` 提供的底层接口，负责 Context、内存、模块加载与 Kernel Launch。
+- **Compat（用户态驱动栈）**：`driver.run` 中不含内核模块的那部分 —— `libcuda.so`、`libnvidia-ptxjitcompiler`、`libnvidia-nvvm`、`libnvidia-gpucomp` 等；在 Linux 上由 `cuda-compat-13-0` 提供，在 WSL 上由宿主 Windows 提供。
+- **kernel module（`.ko`）**：`nvidia.ko` / `nvidia-uvm.ko`，Linux 内核与 GPU 之间的驱动接口；WSL 下不存在。
+- **GSP（GPU System Processor）**：GPU 内部的一颗协处理器，运行 GSP 固件；驱动负责把固件加载进 GPU。
 - **PTX / SASS**：CUDA 的虚拟指令集 / NVIDIA GPU 的实际机器指令集；本项目保留官方 Driver 的 PTX JIT。
 - **转发（forwarding）**：OpenCuda 未实现的符号，通过 `dlopen` + `dlsym` 交给官方库执行。
 - **ABI / API**：二进制接口 / 源码级接口；替换 `.so` 时主要受 ABI 约束。
@@ -321,6 +380,7 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 
 - NVIDIA CUDA Toolkit：https://developer.nvidia.com/cuda-toolkit
 - CUDA 文档：https://docs.nvidia.com/cuda/
+- CUDA Installation Guide for Linux（含元包表与 runfile 对照）：https://docs.nvidia.com/cuda/archive/13.0.0/cuda-installation-guide-linux/
 - CUDA Driver API：https://docs.nvidia.com/cuda/cuda-driver-api/
 - CUDA Runtime API：https://docs.nvidia.com/cuda/cuda-runtime-api/
 - cuBLAS：https://docs.nvidia.com/cuda/cublas/
