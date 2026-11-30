@@ -35,11 +35,12 @@
 ### 0.1 每次开工前（必做，60 秒内完成）
 
 0. **确认自己的角色**（人类 / 项目经理 PM / 构建 Agent / Sub Agent），读 [§1](#1-执行架构角色与协作协议) 中对应的小节 —— **角色决定你能做什么**。
-1. `git branch --show-current` —— 确认当前在哪个版本分支，读取该分支的 [`BASELINE.md`](BASELINE.md)。
-2. **（PM 专属）读 `.harness/` 顶层下所有 `.md`**（跳过 `README.md` 与 `weekly_reports/`）—— 人类的指令都在那里，读完并入任务台账**再**开工（见 [§1.11](#111-人机交互通道harness-目录)）。
-3. 读 `README.md` 的 [§4 项目蓝图](README.md#三项目蓝图用户态-cuda-toolkit-子集) 与本文件 [§4 里程碑](#4-项目里程碑与进度管理)。
-4. 查 `docs/callgraph/coverage.csv` —— 找到你负责的符号，看它当前是 `implemented` / `forwarded` / `uncovered`。
-5. 如果该符号已被他人认领（`owner` 列非空且状态为 `doing`），**换目标，不要并行重复实现**。
+1. **确认当前在版本分支上**（当前为 `13_0`）。**`main` 上不得开工** —— 它是共享规范的单一来源，不是工作分支（见 [§10.1](#101-分支模型)）。
+2. `git branch --show-current` —— 确认当前在哪个版本分支，读取该分支的 [`BASELINE.md`](BASELINE.md)。
+3. **（PM 专属）读 `.harness/` 顶层下所有 `.md`**（跳过 `README.md` 与 `weekly_reports/`）—— 人类的指令都在那里，读完并入任务台账**再**开工（见 [§1.11](#111-人机交互通道harness-目录)）。
+4. 读 `README.md` 的 [§4 项目蓝图](README.md#三项目蓝图用户态-cuda-toolkit-子集) 与本文件 [§4 里程碑](#4-项目里程碑与进度管理)。
+5. 查 `docs/callgraph/coverage.csv` —— 找到你负责的符号，看它当前是 `implemented` / `forwarded` / `uncovered`。
+6. 如果该符号已被他人认领（`owner` 列非空且状态为 `doing`），**换目标，不要并行重复实现**。
 
 ### 0.2 每次提交前（必做自检）
 
@@ -63,6 +64,7 @@
 | 串行调度测试、替换与还原官方 CUDA | 引入重量级第三方依赖 | 删除或改写 `LICENSE`、免责声明 |
 | 统一更新 `coverage.csv`、维护任务台账 | 突破 [§7](#7-项目约束) 的任何红线 | 在无净室来源的情况下"复刻"官方实现 |
 | 每周向 `.harness/weekly_reports/` 写周报 | —— | 只在对话里汇报而不落盘（R13） |
+| 在版本分支（当前 `13_0`）上调度全部工作 | —— | **在 `main` 上开工**；改共享规范时须先改 `main` 再 cherry-pick 到各版本分支 |
 
 > **PM 是 Sub Agent 的唯一指挥者（R11）**：人类不直接管理 Sub Agent，PM 全权负责调度。
 
@@ -743,7 +745,7 @@ OpenCuda/
   **禁用 MinGW-w64**（其 ABI 与 MSVC 不兼容，产物无法与 MSVC 侧链接）；
   **MSVC 仅**用于必须适配 Windows 原生 ABI 的少数场景 —— 本项目当前**没有**这种场景；
 - **平台**：Windows **仅为宿主**；所有编译、测试、差分验证均在 WSL2 内进行；
-- **CUDA 版本**：以**容器内** toolkit 为准（`nvidia/cuda:13.0-devel-*`）；宿主 Windows 上已装的 CUDA 13.2 **不参与**任何构建与验证；
+- **CUDA 版本**：**13.0（锁定）** —— 以 **WSL 虚拟机内**安装的 CUDA 13.0 toolkit 为准；宿主 Windows 上已装的 CUDA 13.2 **不参与**任何构建与验证；
 - **构建目录**：构建产物目录必须放在 **WSL 本地 ext4**（如 `~/opencuda-build`），**不要**写在 `/mnt/*` 上 —— 9p/DrvFs 的小文件 I/O 极慢，会淹没编译时间；
 - **命名**：函数与类型 `PascalCase`（对齐 CUDA 官方风格，如 `cudaMalloc`）；内部实现 `snake_case`；宏 `OPENCUDA_` 前缀；
 - **文件命名**：`<subsystem>_<topic>.{cc,cu}`，例如 `memory_alloc.cc`、`stream_event.cu`；
@@ -762,7 +764,8 @@ Windows 只是宿主。以下几条是**已知的坑**，必须遵守：
 | --- | --- |
 | **代理** | WSL **不镜像 Windows 的 localhost 代理**。WSL 内的 `pip` / `apt` / `docker pull` 一律走**国内镜像源**；**不要**在 WSL 内配置 `127.0.0.1` 代理（WSL2 NAT 模式下不通） |
 | **Docker 权限** | 若用户不在 `docker` 组，`/var/run/docker.sock` 会拒绝访问。修法是 `sudo usermod -aG docker $USER` + 重启 WSL；**不要**用 `sudo docker` 代替（会污染容器内文件的属主） |
-| **GPU 容器** | `nvidia-container-toolkit` 已就位 → 用 `docker run --gpus all`；镜像须支持 CUDA 13.0（如 `nvidia/cuda:13.0-devel-ubuntu24.04`） |
+| **GPU 容器** | `nvidia-container-toolkit` 已就位 → 用 `docker run --gpus all`；镜像须支持 **CUDA 13.0**（如 `nvidia/cuda:13.0-devel-ubuntu24.04`） |
+| **CUDA 13.0 的安装** | **锁定 13.0**：ComfyUI 采用 13.0，且 13.x 的第一个大版本。装在 **WSL 虚拟机内**。<br>**注意**：apt 的 `cuda-toolkit-13-0` 元包会依赖 `nvidia-open`（内核驱动）—— **WSL2 的驱动由宿主 Windows 提供，绝不可在 WSL 内安装驱动**。要么用容器镜像自带 toolkit，要么**逐个安装 toolkit 组件包**（`cuda-nvcc-13-0` `cuda-cudart-13-0` `cuda-crt-13-0` `cuda-cccl-13-0` `cuda-nvtx-13-0` `cuda-profiler-api-13-0` `cuda-command-line-tools-13-0` `libcublas-dev-13-0` `libcufft-dev-13-0` `libcurand-dev-13-0` `libcusolver-dev-13-0` `libcusparse-dev-13-0`），**不要**装 `cuda-13-0` / `cuda-drivers-13-0` |
 | **仓库位置** | 仓库在 Windows 盘（`/mnt/d/...`）。**源码可留在原地，但构建目录必须放 WSL 本地 ext4**（见 §8.2） |
 | **官方 CUDA 替换** | 只在**容器内**或 **WSL 内的专用目录**做替换与还原；**永不替换 Windows 宿主与 WSL 系统的 CUDA 库**（见 [§1.8](#18-测试协调协议pm-执行)） |
 | **还原校验** | 每次替换后必须校验还原（文件存在 + 校验和 + 可 `dlopen`），失败即 P0 事故 |
@@ -814,6 +817,8 @@ origin/main                # 共享规范主线：AGENTS.md / BASELINE.md 模板
 ```
 
 - 分支名格式 `<major>_<minor>`，与 `VERSIONS.md` 中的 CUDA 版本一一对应；
+- **工作分支 = 版本分支**：PM 与所有 Sub Agent **只在版本分支上工作**（当前 `13_0`）。
+  **`main` 不是工作分支 —— 在 `main` 上不得开工**（它的 `BASELINE.md` 是模板，不是任何分支的真实基线）；
 - **`main` 承载全部共享规范**：`AGENTS.md`、`VERSIONS.md`、`docs/`、`scripts/`、`.harness/`、`.gitattributes`；`main` 上的 `BASELINE.md` 是**模板**；
 - **每个版本分支只多一份 `BASELINE.md`**（分支特定事实），其余文件与 `main` **逐字节相同**；
 - **`AGENTS.md` 在所有分支上完全一致** —— 禁止在任何分支单独修改它；
