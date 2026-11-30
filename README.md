@@ -202,9 +202,9 @@ CUDA 是闭源的，且具备很强的不可替代性。它形成了一个正向
 | 神经网络框架 | PyTorch / TensorFlow / JAX | 官方 wheel（常自带 `nvidia-*` 库） | 同左 | 不碰，直接用官方框架 |
 | **CUDA-X** | cuBLAS / cuBLASLt / cuDNN / cuFFT / cuRAND / cuSOLVER / cuSPARSE / NPP / nvJPEG / cuFile / NCCL | `cuda.run` → `/usr/local/cuda-13.0/targets/x86_64-linux/lib/` | 同左 | **先转发，后替换热点** |
 | **CUDA Runtime** | `libcudart.so.13`（实测 407 个 `cuda*` 导出符号） | `cuda.run` → 同上目录 | 同左 | **先转发，后替换热点** |
-| **Compat** | `libcuda.so.1`（Driver API）、`libnvidia-ptxjitcompiler`（PTX JIT）、`libnvidia-nvvm`、`libnvidia-gpucomp`、`libcudadebugger` | `driver.run` → `/usr/lib/x86_64-linux-gnu/` | **宿主 Windows 提供**，WSL 侧只有 `/usr/lib/wsl/lib/` 的 shim | **永不替换** |
-| **kernel module** | `nvidia.ko` · `nvidia-uvm.ko` | `driver.run` | **不存在**（宿主提供） | **永不替换** |
-| **GSP 固件** | GPU System Processor 固件 | `driver.run` | **不存在**（宿主提供） | **永不替换** |
+| **Compat** | `libcuda.so.1`（Driver API）、`libnvidia-ptxjitcompiler`（PTX JIT）、`libnvidia-nvvm`、`libnvidia-gpucomp`、`libcudadebugger` | `driver.run` → `/usr/lib/x86_64-linux-gnu/` | **宿主驱动包投放**：`/usr/lib/wsl/lib/libcuda.so.1` 是 **loader shim**（硬链接到 `libcuda_loader.so`），真正的 Driver API 在 `/usr/lib/wsl/drivers/nvcvi.inf_amd64_*/libcuda.so.1.1`（26.9 MB，762 个 `cu*` 符号）；同目录还有 `libnvidia-ptxjitcompiler.so.1`（43.5 MB）、`libnvidia-nvvm.so.4`、`libnvidia-gpucomp.so`、`libcudadebugger.so.1` | **永不替换** |
+| **kernel module** | `nvidia.ko` · `nvidia-uvm.ko` | `driver.run` | **Linux 侧无 `.ko`**；对应物是 Windows 侧的 `nvlddmkm.sys`（108.7 MB） | **永不替换** |
+| **GSP 固件** | GPU System Processor 固件 | `driver.run` | 由宿主驱动包投放：`/usr/lib/wsl/drivers/nvcvi.inf_amd64_*/gsp_ga10x.bin`（Ada，25.8 MB）、`gsp_tu10x.bin`（Hopper，21.8 MB）；另有 GPU 微码 `ucodes_ga10x.bin`（55.5 MB） | **永不替换** |
 | **显卡硬件** | RTX 4070 Laptop（Ada `sm_89`，8 GB） | — | 透传 | **永不替换** |
 
 #### 3.3.3 Linux 与 WSL 的安装等价关系
@@ -223,7 +223,7 @@ Linux:  NVIDIA-Linux-x86_64-*.run（内核模块） ≢  WSL:  ————
 两个易踩的坑：
 
 - **`cuda` 元包 ≠ `cuda-toolkit-13-0`**：前者会拉 `nvidia-open` **内核驱动**，在 WSL 里装它会与宿主驱动冲突；后者的依赖闭包里**不含任何内核驱动包**，是 WSL 下的正解。
-- **`cuda-compat-13-0` 在 WSL 里基本无用且有隐患**：它比 WSL 自带的驱动栈**更旧**，且其中的 `libcuda.so` 是原生 Linux 驱动库（依赖真实内核模块）。**绝不可把 `/usr/local/cuda-13.0/compat` 加进 `LD_LIBRARY_PATH` 或 `ld.so.conf`**，否则会盖掉 WSL 的 shim 导致 CUDA 直接崩溃。
+- **`cuda-compat-13-0` 在 WSL 里完全无用且有隐患**：实测本机 WSL 侧的真实 Driver API（762 个 `cu*` 符号）是 CUDA 13.0 compat 包（707 个）的**严格超集**（多出的 55 个全是 CUDA 13.x 新 API：`cuLogicalEndpoint*`、`cuSubgrid*`、`cuGraphAddNode_v3`、`cuLaunchHostFunc_v2` …），也就是说 compat 提供的每个能力宿主驱动都已有、且版本更新。**绝不可把 `/usr/local/cuda-13.0/compat` 加进 `LD_LIBRARY_PATH` 或 `ld.so.conf`**，否则其中的原生 Linux `libcuda.so` 会盖掉 WSL 的 loader → CUDA 直接崩溃。
 
 #### 3.3.4 关于 PTX 与 SASS
 
