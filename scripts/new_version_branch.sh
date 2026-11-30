@@ -82,7 +82,7 @@ done <<< "$DOC_COMMITS"
 
 if [ "${#SKIPPED_COMMITS[@]}" -gt 0 ]; then
     echo "跳过（周报正文，属各分支自己的历史）："
-    git log --oneline "${SKIPPED_COMMITS[@]}"
+    for sha in "${SKIPPED_COMMITS[@]}"; do git show -s --format='  %h %s' "$sha"; done
     echo
 fi
 
@@ -96,7 +96,7 @@ echo "目标分支  : $TARGET"
 echo "基线      : main ($(git rev-parse --short main))"
 echo
 echo "将继承以下共享文档提交："
-git log --reverse --oneline "${INHERIT_COMMITS[@]}"
+for sha in "${INHERIT_COMMITS[@]}"; do git show -s --format='  %h %s' "$sha"; done
 echo
 
 echo "==> 创建分支 $TARGET"
