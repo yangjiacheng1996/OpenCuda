@@ -16,12 +16,12 @@
 | **宿主 OS** | Windows —— **仅作宿主**，不参与构建与测试 |
 | **主开发/测试环境** | **WSL2 · Ubuntu 24.04 LTS（OpenCuda 专用，新建）** —— CUDA 13.0 的 apt 源与此版本严格对应 |
 | **宿主发行版** | `Ubuntu-26.04`（用户的日常环境，含 ComfyUI / 1Panel）—— **OpenCuda 不得改动它** |
-| **资源** | 16 vCPU / 15 GB RAM / 根分区剩余 909 GB（宿主 26.04 实测值；24.04 实例以其自身为准） |
-| **GPU（WSL 透传）** | RTX 4070 Laptop，Ada `sm_89`，8188 MiB，驱动 **617.14** |
-| **工具链** | **gcc / g++ 15.2.0** —— 统一 gcc 工具链（"万物皆可gcc"） |
-| **构建系统** | cmake **待装** · make 4.4.1 · ninja **待装** |
-| **容器** | Docker 29.7.2 + nvidia-container-toolkit 1.20.1；国内镜像源已配 |
-| **Python** | 3.14.4 / pip 25.1.1（框架版本 M0 锁定） |
+| **资源** | 16 vCPU / 15 GB RAM / 根分区 1007 GB（可用 955 GB，24.04 实例实测值） |
+| **GPU（WSL 透传）** | RTX 4070 Laptop，Ada `sm_89`，8188 MiB，驱动 **617.14**（WSL 内 `nvidia-smi`：KMD 617.14 / CUDA UMD 13.4 → 可向下兼容运行 CUDA 13.0 运行时） |
+| **工具链** | **gcc / g++ 13.2.0**（24.04 默认 `4:13.2.0-7ubuntu1`）—— 统一 gcc 工具链（"万物皆可gcc"）。CUDA 13.0 的 nvcc 支持到 GCC 14 → **无需降级 gcc** |
+| **构建系统** | cmake **待装** · make **待装** · ninja **待装**（24.04 内三者均缺失） |
+| **容器** | 24.04 内：Docker **待装**（将用 aliyun 的 docker-ce）+ nvidia-container-toolkit **待装**（将用 CUDA 官方源的 `1.20.2-1`）。<br>26.04 内已有 docker-ce 29.7.2 + toolkit 1.20.1（**仅作安装参考，不改动**） |
+| **Python** | 24.04 系统自带 **3.12.3**（`python3-pip` 待装）；26.04 为 3.14.4。框架版本 M0 锁定 |
 | **GPU 架构下限** | Turing（`sm_75`）起 —— CUDA 13.0 已移除 Maxwell / Pascal / Volta 的离线编译支持 |
 | **Driver** | 与 CUDA 13.0 匹配的官方版本，**不修改**；已装 **617.14** |
 | **PyTorch / TensorFlow / JAX** | M0 确定具体版本，写入 `VERSIONS.md` manifest |
@@ -83,29 +83,42 @@
 
 | # | 事项 | 现状 | 需要做什么 |
 | --- | --- | --- | --- |
-| 1 | **新建 Ubuntu 24.04 发行版** | 只有 `Ubuntu-26.04` | `wsl --install -d Ubuntu-24.04`（Windows 侧执行，需管理员）<br>装好后设用户名/密码，再 `wsl --set-default Ubuntu-24.04` |
-| 2 | **Docker 权限** | 用户 `andy` **不在 `docker` 组** → `/var/run/docker.sock` 拒绝访问 | 在 24.04 内 `sudo usermod -aG docker $USER` + 重启该发行版；**不要**用 `sudo docker` 代替 |
-| 3 | **Docker + nvidia-container-toolkit** | 仅 26.04 发行版里有 | 在 24.04 内按 NVIDIA 官方文档装 docker-ce 与 nvidia-container-toolkit |
-| 4 | **cmake / ninja** | 均**未安装** | 24.04 内 `apt install cmake ninja-build` |
-| 5 | **安装 CUDA 13.0** | 24.04 内**无 CUDA**（预期） | 两条路径见下方「CUDA 13.0 的安装形态」；**绝不可在 WSL 内装驱动** |
-| 6 | **gcc 与 CUDA 的版本兼容** | 24.04 默认 gcc 13.x | 容器内 gcc 由镜像自带；原生安装时若报 "unsupported GNU version"，装较旧 gcc 或改走容器 |
+| 1 | **新建 Ubuntu 24.04 发行版** | ✅ **已完成**（2026-W49 盘点确认）：`Ubuntu-24.04` 24.04.5 LTS 已安装并在运行，用户 **`lucy`**（在 `sudo` 组） | 无需再装。**建议不改默认发行版** —— 默认仍是 `Ubuntu-26.04`（用户的日常环境，含 ComfyUI / 1Panel），统一用 `wsl -d Ubuntu-24.04` 显式指定即可 |
+| 2 | **Docker 权限** | 用户 `lucy` **不在 `docker` 组** → `/var/run/docker.sock` 拒绝访问 | 在 24.04 内 `sudo usermod -aG docker $USER` + 退出并重进该发行版；**不要**用 `sudo docker` 代替 |
+| 3 | **Docker + nvidia-container-toolkit** | 仅 26.04 发行版里有（docker-ce 29.7.2 + toolkit 1.20.1） | 在 24.04 内装：docker-ce 走 **aliyun 镜像源**（`mirrors.aliyun.com/docker-ce/linux/ubuntu`，实测 200）；nvidia-container-toolkit 直接走 **CUDA `ubuntu2404` 源**（内含 `1.20.2-1`，2.2 MB/s，不必访问 nvidia.github.io） |
+| 4 | **cmake / ninja** | 均**未安装**（`make` 亦缺失） | 24.04 内 `sudo apt install -y build-essential cmake ninja-build` |
+| 5 | **安装 CUDA 13.0** | 24.04 内**无 CUDA**（预期） | **推荐路径 B**：`sudo apt install -y cuda-toolkit-13-0`（实测驱动无关）+ `cuda-compat-13-0`；详见下方「CUDA 13.0 的安装形态」。**绝不可在 WSL 内装驱动** |
+| 6 | **gcc 与 CUDA 的版本兼容** | ✅ **已排除风险**：24.04 默认 gcc 为 `4:13.2.0-7ubuntu1`，CUDA 13.0 的 nvcc 支持到 GCC 14 | 无需降级 gcc。容器内 gcc 由镜像自带 |
 | 7 | **构建目录位置** | 仓库在 `/mnt/d/...`（9p） | 构建目录放 WSL 本地 ext4（`~/opencuda-build`），否则编译会被小文件 I/O 拖死 |
-| 8 | **WSL 代理** | 宿主 localhost 代理**未镜像**进 WSL | WSL 内 `pip`/`apt`/`docker pull` 一律走国内镜像源；**不要**配 `127.0.0.1` 代理 |
+| 8 | **WSL 代理** | 宿主 localhost 代理**未镜像**进 WSL（每次进 WSL 都有该警告） | WSL 内 `pip`/`apt`/`docker pull` 一律走国内镜像源；**不要**配 `127.0.0.1` 代理。实测直连可用，**不构成阻塞** |
+| 9 | **apt 换国内源**（新增） | 官方 `archive.ubuntu.com` 实测仅 **100 KB/s**；aliyun **1.92 MB/s**、ustc 1.63 MB/s、tuna 0.79 MB/s | 改 `/etc/apt/sources.list.d/ubuntu.sources` 的 `URIs` 为 `https://mirrors.aliyun.com/ubuntu/` |
+| 10 | **Docker Hub 不可达**（新增，2026-W49） | `registry-1.docker.io` 与 `auth.docker.io` 均超时；公共代理 `docker.1panel.live` 的 manifest 正常但 blob 仅 **93 KB/s** | **不拉官方 `nvidia/cuda` 镜像**（且 `13.0-devel-ubuntu24.04` 标签根本不存在）。改用**本地构建**（`FROM ubuntu:24.04` + apt 装 CUDA 13.0）；差分测试按 AGENTS.md §8.3 走「WSL 内专用目录」隔离 |
+| 11 | **cuDNN apt 源缺失**（新增，2026-W49，M3 风险） | `developer.download.nvidia.com/compute/cudnn/repos/ubuntu2404/x86_64/` 被 301 到 `.cn`，而 `.cn` **无** cuDNN 目录（404 `Not found`） | M0 用**框架 wheel 自带的 cuDNN** 绕开；M3 再单独评估（`nvidia/cuda:*-cudnn-devel-*` 镜像亦含 cuDNN） |
 
 > **注意**：需要 `sudo` 的步骤**必须由人类执行**（WSL 内无免密 sudo），PM 只能把命令写进周报的「需要你处理」。
 
 ### CUDA 13.0 的安装形态（两条路径，择一）
 
-> **红线：绝不在 WSL 内安装 NVIDIA 内核驱动。** WSL2 的 GPU 驱动由宿主 Windows 提供；
-> apt 的 `cuda-toolkit-13-0` 元包依赖 `nvidia-open (>= 580.82.07)`（内核驱动），
-> 装它会与宿主驱动冲突。**不要**装 `cuda-13-0` / `cuda-drivers-13-0` / `nvidia-dkms`。
+> **红线：绝不在 WSL 内安装 NVIDIA 内核驱动。** WSL2 的 GPU 驱动由宿主 Windows 提供。
+>
+> **2026-W49 实测更正（依据 NVIDIA `ubuntu2404` 源的 `Packages.gz` 全量依赖图）**：
+> `cuda-toolkit-13-0`（13.0.3-1）的**依赖闭包共 61 个包，不含** `nvidia-open` / `cuda-drivers*` /
+> `nvidia-driver*` / `nvidia-dkms*` —— 它**本身是驱动无关的，可以安全安装**。
+> 真正会拉内核驱动的是 **`cuda` 元包**：从 `cuda 12.6.0-1` 到 `cuda 13.3.1-1` 的**每一个版本**都依赖
+> `nvidia-open`（13.0.3 版为 `nvidia-open >= 580.126.20`），而 `cuda 13.4+` 则已改指向 `cuda-13-4`/`cuda-13-5`
+> —— 也就是说 `cuda` 元包**既危险又会版本漂移**。
+>
+> **禁止安装：`cuda`、`cuda-drivers-*`、`cuda-driver-*`、`nvidia-driver-*`、`nvidia-open-*`、`nvidia-dkms-*`。**
+> **允许安装：`cuda-toolkit-13-0`（实测驱动无关）、`cuda-compat-13-0`（无任何 Depends，仅用户态 libcuda）。**
 
 | 路径 | 做法 | 优点 | 代价 |
 | --- | --- | --- | --- |
-| **A. 容器（推荐）** | 拉 `nvidia/cuda:13.0-devel-ubuntu24.04`，用 `docker run --gpus all` | 版本精确（就是 13.0）；自带匹配的 gcc；**替换官方 CUDA 只在容器内做**，天然满足 §1.8 的还原红线；镜像走国内 docker 镜像源 | 需先完成待办 #2 #3（docker 组 + container-toolkit） |
-| **B. WSL 原生** | 加 NVIDIA 的 **`ubuntu2404`** apt 源（与 24.04 发行版**严格对应**，依赖无版本冲突），**逐个**安装 toolkit 组件包（`cuda-nvcc-13-0` `cuda-cudart-13-0` `cuda-crt-13-0` `cuda-cccl-13-0` `cuda-nvtx-13-0` `cuda-profiler-api-13-0` `cuda-command-line-tools-13-0` `libcublas-dev-13-0` `libcufft-dev-13-0` `libcurand-dev-13-0` `libcusolver-dev-13-0` `libcusparse-dev-13-0`）；若需用户态 `libcuda` 再加 `cuda-compat-13-0`（**仅用户态库、无内核模块**，正是 WSL2 的正确做法） | WSL 里直接有 `nvcc`，迭代编译最快；无容器启动开销；**因为发行版就是 24.04，apt 依赖完美匹配** | **无国内 CUDA 镜像**（aliyun / ustc / sjtu 全 404），只能从 NVIDIA 直连，约 **1 MB/s → 3.57 GB ≈ 60 分钟** |
+| **A. 容器** | **本地构建**镜像（`FROM ubuntu:24.04` + apt 装 `cuda-toolkit-13-0`），用 `docker run --gpus all` | 版本精确（就是 13.0）；**替换官方 CUDA 只在容器内做**，天然满足 §1.8 的还原红线；基础镜像仅 ~30 MB，拉取快 | ⚠️ **不可**直接拉 `nvidia/cuda` 官方镜像：<br>① 上游**不存在** `nvidia/cuda:13.0-devel-ubuntu24.04` 这个标签（只有 patch 级 `13.0.0`–`13.0.3`，无小版本别名）；<br>② Docker Hub 在本机**不可达**（`registry-1.docker.io` / `auth.docker.io` 均超时），公共代理的 blob 实测仅 **93 KB/s**（3.97 GB ≈ 12 小时） |
+| **B. WSL 原生（推荐）** | 加 NVIDIA 的 **`ubuntu2404`** apt 源（与 24.04 发行版**严格对应**，依赖无版本冲突），直接 `sudo apt install -y cuda-toolkit-13-0`（**驱动无关，可安全安装**）；若需用户态 `libcuda` 再加 `cuda-compat-13-0`（**仅用户态库、无内核模块**，正是 WSL2 的正确做法） | WSL 里直接有 `nvcc`，迭代编译最快；无容器启动开销；**因为发行版就是 24.04，apt 依赖完美匹配**；**一次安装即得到完整 CUDA-X**（cuBLAS / cuFFT / cuRAND / cuSolver / cuSPARSE） | NVIDIA 官方源在本机 **301 跳转到 `developer.download.nvidia.cn`（中国 CDN）**，实测 **2.2 MB/s** → 3.5 GB ≈ **27 分钟**（不是原估的 60 分钟） |
 
 > **注意**：`cuda-toolkit-13-0` 只存在于 NVIDIA 的 **`ubuntu2404`** 源（`ubuntu2604` 源里没有 13-0，只有 13-2 等后续版本）—— 这也正是选用 `Ubuntu-24.04` 发行版的原因。
+> CUDA 13.0 的**安装前缀实测为 `/usr/local/cuda-13.0/`**（`/usr/local/cuda` 为其符号链接）。
+> 同一个 `ubuntu2404` 源里还有 **`nvidia-container-toolkit`（最高 `1.20.2-1`）** → 装 container-toolkit **不必**访问慢速的 `nvidia.github.io`（实测 192 KB/s）。
 > 两条路径可叠加：容器用于隔离的差分测试，原生安装用于日常快速编译迭代。
 
 ## 本分支的近期目标（M0 验收）
