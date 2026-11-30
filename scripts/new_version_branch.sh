@@ -48,13 +48,13 @@ if git show-ref --verify --quiet "refs/heads/$TARGET"; then
 fi
 
 # 共享文档提交 = main..SOURCE 中触及共享文件的提交，按拓扑序（最旧在前）
-# 注意：.gitattributes / scripts/ 同样是跨版本共享的，必须一并继承
-DOC_PATHS=(AGENTS.md VERSIONS.md docs/ scripts/ .gitattributes)
+# 注意：.gitattributes / scripts/ / .harness/ 同样是跨版本共享的，必须一并继承
+DOC_PATHS=(AGENTS.md VERSIONS.md docs/ scripts/ .gitattributes .harness/)
 DOC_COMMITS="$(git log --reverse --format='%H' "main..$SOURCE" -- "${DOC_PATHS[@]}")"
 
 if [[ -z "$DOC_COMMITS" ]]; then
     echo "错误: 在 main..$SOURCE 中没有找到共享文档提交" >&2
-    echo "提示: 请确认 '$SOURCE' 分支已包含 AGENTS.md / VERSIONS.md / docs/ / scripts/ / .gitattributes" >&2
+    echo "提示: 请确认 '$SOURCE' 分支已包含 AGENTS.md / VERSIONS.md / docs/ / scripts/ / .gitattributes / .harness/" >&2
     exit 1
 fi
 
@@ -72,6 +72,15 @@ git switch -c "$TARGET" main
 echo "==> cherry-pick 共享文档"
 # shellcheck disable=SC2086  # 需要按空格展开成多个参数
 git cherry-pick $DOC_COMMITS
+
+# 周报正文属于各分支自己的历史，不继承；只保留周报格式约定
+if [ -d .harness/weekly_reports ]; then
+    while IFS= read -r -d '' f; do
+        echo "    丢弃继承的周报：$f"
+        git rm -q --cached "$f" 2>/dev/null || true
+        rm -f "$f"
+    done < <(find .harness/weekly_reports -maxdepth 1 -name '*.md' ! -name 'README.md' -print0)
+fi
 
 echo
 echo "✅ 分支 $TARGET 已创建（基于 main + 共享文档）"
