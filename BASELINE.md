@@ -153,11 +153,18 @@ nvidia-cuda-nvrtc    13.0.88  ≡ cuda-nvrtc-13-0   13.0.88-1
 
 M0 的 5 项验收对应 [AGENTS.md §1.13](#113-非开发者型-sub-agent-清单) 的 5 个非开发者型 Sub Agent：
 
-1. **[E1]** `VERSIONS.md` 写死上述版本组合，并给出可复现的获取方式；
-2. **[E2]** 提供容器镜像（`docker/Dockerfile.cuda13.0`）与一键脚本（`scripts/setup_env.sh`、`scripts/run_all.sh`）；
-3. **[E3]** 打通调用图采集（`tools/callgraph/`），产出首个 `coverage.csv`；
-4. **[E4]** 打通差分测试框架（`tests/differential/`），至少覆盖一个 `libcudart` 符号；
-5. **[E5]** 官方基线可复现：选定模型在**官方 CUDA 13.0** 上跑通并留下基线输出。
+| # | 验收项 | 状态 | 关键证据 |
+| --- | --- | --- | --- |
+| 1 | **[E1]** `VERSIONS.md` 写死上述版本组合，并给出可复现的获取方式 | ✅ | CUDA 13.0 小节无「待定」残留，每行带实测来源；`scripts/setup_env.sh` 幂等（8 步 + 4 条红线断言） |
+| 2 | **[E2]** 提供容器镜像与一键脚本 | ✅ | `docker/Dockerfile.cuda13.0`（基础镜像 `nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04`）+ `scripts/run_container.sh`；`--check` exit=0，三条红线全绿 |
+| 3 | **[E3]** 打通调用图采集，产出首个 `coverage.csv` | ✅ | `tools/callgraph/`（LD_PRELOAD 拦截器，2098 个符号）+ `tools/coverage/gen_coverage.py`；矩阵 59 行，表头与 AGENTS.md §4.2 的 12 列逐字符一致，calls **59/59** 可从 JSON 复算 |
+| 4 | **[E4]** 打通差分测试框架，至少覆盖一个 `libcudart` 符号 | ✅ | `tests/differential/`：13 个 libcudart 符号 / 17 用例 / 6 失败用例 / 34 判定项；替换-还原-校验三件套；官方 `.so` 逐字节还原 |
+| 5 | **[E5]** 官方基线可复现 | ✅ | `tests/models/`：ResNet-50 推理在官方 CUDA 13.0 上 logits 与 features **逐位一致**，top-1 = `Samoyed`（与 PyTorch 官方文档一致） |
+
+> **M0 已于 2026-12-01 结项。** 首个覆盖率矩阵的读数：总行数 59、覆盖率 0%、转发率 0%、
+> **关键路径未覆盖率 = 8**（`priority=P0` 且 `status≠implemented` 的 `libcudart` 核心符号）。
+> 这 8 个 P0 即 **M1（转发层 + `libcudart` 最小集）** 的第一批实现目标。
+> 详见 `.harness/weekly_reports/2026-W49.md` §17。
 
 ## 边界提醒
 
