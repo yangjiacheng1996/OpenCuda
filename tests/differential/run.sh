@@ -83,6 +83,24 @@ err()  { printf '%s[FAIL]%s %s\n' "$C_ERR"  "$C_OFF" "$*" >&2; }
 step() { printf '\n%s==> %s%s\n' "$C_INFO" "$C_OFF" "$*"; }
 dim()  { printf '%s      %s%s\n' "$C_DIM" "$*" "$C_OFF"; }
 
+# ── 改名副本区（转发层要按【绝对路径】dlopen 它）────────────────────────────
+# 本实现的产物是**转发桩**：未实现的符号转发给官方库的【改名副本】
+# （AGENTS.md §5.3「改名而非覆盖」）。副本由 scripts/build.sh 放在
+# **产物目录的同级** cuda-real/ 里：
+#     $BUILD_DIR/cuda-real/     ← 改名副本（DT_SONAME 已改）
+#     $BUILD_DIR/lib/           ← 差分框架的产物目录（OPENCUDA_IMPL_LIB_DIR）
+# → 改名副本区 = $IMPL_LIB_DIR/../cuda-real
+#
+# ⚠️ 不设这个变量 → 转发层找不到副本 → **每个转发调用返回 500** →
+#    差分 0/42 FAIL，**而且看不出是配置问题**（PM 踩过一次）。
+#    所以这里自动推导；OPENCUDA_REAL_LIB_DIR 仍然可以覆盖。
+if [ -z "${OPENCUDA_REAL_LIB_DIR:-}" ]; then
+    _impl_parent="$(cd "$IMPL_LIB_DIR/.." 2>/dev/null && pwd || echo "")"
+    if [ -n "$_impl_parent" ] && [ -d "$_impl_parent/cuda-real" ]; then
+        export OPENCUDA_REAL_LIB_DIR="$_impl_parent/cuda-real"
+    fi
+fi
+
 usage() {
     cat <<EOF
 OpenCuda 差分测试（CUDA 13.0 · 分支 13_0 · E4）
@@ -214,6 +232,7 @@ run_cublas_flow() {
         --cases "$CUBLAS_CASES" \
         --out-dir "$WORK_DIR/cublas-segments" \
         --work-dir "$WORK_DIR/cublas-iso" \
+        --subject-kind "$subject_kind" \
         --isolation-mode strict
     local drv_rc=$?
     if [ $drv_rc -ne 0 ]; then
@@ -221,6 +240,7 @@ run_cublas_flow() {
         if [ $drv_rc -eq 5 ]; then
             err "隔离失效：两段可能加载到同一个对象，或「cuBLAS → cuBLASLt」的跨库绑定"
             err "漏到了别处的 Lt 实现 —— 差分结果无效（P0，不会给出假绿）"
+            err "也可能是「被测侧其实就是官方代码」（产物目录里放了官方库）"
         fi
         return $EXIT_ISOLATION
     fi
@@ -282,6 +302,19 @@ preflight() {
     fi
     if [ ! -f "$MANIFEST" ]; then
         err "版本清单不存在：$MANIFEST"; return $EXIT_ENV
+    fi
+
+    # 改名副本区（转发层按绝对路径 dlopen 它）。没有它 → 转发调用全返回 500
+    # → 差分 0/42 且看不出是配置问题（PM 踩过）。已在脚本头部自动推导。
+    if [ -n "${OPENCUDA_REAL_LIB_DIR:-}" ]; then
+        if [ -d "$OPENCUDA_REAL_LIB_DIR" ]; then
+            ok "改名副本区：$OPENCUDA_REAL_LIB_DIR"
+        else
+            warn "OPENCUDA_REAL_LIB_DIR 指向的目录不存在：$OPENCUDA_REAL_LIB_DIR"
+            dim "  → 转发层会找不到官方库的改名副本 → 转发调用全部返回 500 → 差分会 0/42"
+        fi
+    else
+        dim "改名副本区：未设置（转发层会用编译期默认值；若转发调用大量返回 500，先查这里）"
     fi
 
     # GPU
@@ -460,6 +493,32 @@ main() {
     fi
     SUBJECT_LIB="$SUBJECT_DIR/libcudart.so.13"
     ok "被测侧：$SUBJECT_LIB（kind=$SUBJECT_KIND）"
+
+    # 「产物放错」防线（SA-0018 第二轮）
+    # 产物目录里若是**官方原件**（误放 / 构建错 / 被官方原件顶替）→
+    # 被测侧其实还是官方 → 差分必然全绿（假绿），**而且失败方式是「绿色」**。
+    # 这是最常见的人为失误。
+    #
+    # ⚠️ 判的是【源文件】不是隔离副本：隔离副本的 DT_SONAME 被**原地**改写过
+    #    → 它的 sha256 必然与官方不同 → 判它没有意义（永远判不出「放错」）。
+    # ⚠️ M0 自检模式（official_copy）**不判**：那里的被测侧**就是**官方副本，
+    #    那是声明式的流水线自检，不是「放错」。
+    #
+    # 说明：cuBLAS 流程的同一道防线在**探针里**（probe_cublas.py 的
+    # --subject-kind），因为它对「直接调用探针」的场景也有效；
+    # libcudart 流程走 diff_driver.py（不在本轮白名单）→ 防线放在这里。
+    if [ "$SUBJECT_KIND" = "opencuda" ]; then
+        local _h_official _h_subject
+        _h_official="$(sha256sum "$official_cudart" 2>/dev/null | cut -d' ' -f1)"
+        _h_subject="$(sha256sum "$SUBJECT_LIB" 2>/dev/null | cut -d' ' -f1)"
+        if [ -n "$_h_official" ] && [ "$_h_official" = "$_h_subject" ]; then
+            err "P0：被测侧其实就是官方代码 —— 差分必然全绿（假绿），拒绝产出"
+            dim "  被测侧 $SUBJECT_LIB 与官方原件 $official_cudart 逐字节相同"
+            dim "  → 产物目录里放的是官方库？或产物被官方原件顶替？"
+            dim "  → 检查产物目录：$IMPL_LIB_DIR"
+            exit $EXIT_ISOLATION
+        fi
+    fi
 
     # ④ 备份官方库
     step "备份官方 CUDA（目录清单 + sha256）"

@@ -358,6 +358,25 @@ def _loaded_shared_objects() -> List[str]:
     return out
 
 
+def _files_identical(a: str, b: str) -> bool:
+    """两个文件是否**逐字节**相同。
+
+    先比大小再比 inode，最后才哈希 —— cuBLASLt 有 **541 MB**，
+    无谓地哈希两遍要好几秒。
+    """
+    if not a or not b:
+        return False
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+    except OSError:
+        return False
+    if _same_inode(a, b):
+        return True
+    ha, hb = _sha256_file(a), _sha256_file(b)
+    return ha is not None and ha == hb
+
+
 def _sha256_file(path: str) -> Optional[str]:
     try:
         h = hashlib.sha256()
@@ -1792,6 +1811,37 @@ def _segment_dir(work_dir: str, role: str, filename: str) -> str:
 # 检查必须照样判 FAIL。生产路径永远是 --fault-inject none。
 FAULT_INJECT_CHOICES = ("none", "shared-soname", "leaked-original-lt")
 
+# 被测侧的「身份」—— 决定「产物放错」这条防线要不要开火（见 _subject_identity）。
+SUBJECT_KIND_CHOICES = ("auto", "opencuda", "official_copy")
+
+
+def _subject_identity(baseline_lib: str, baseline_lt_lib: str,
+                      subject_lib: str, subject_lt_lib: str) -> Dict[str, Any]:
+    """被测侧**源文件**是不是就是官方原件（逐字节相同）。
+
+    为什么必须判「源文件」而不是隔离副本：
+      隔离副本的 ``DT_SONAME`` 被**原地**改写过（等长写入）→ 它的 sha256
+      **必然**与官方不同 → 判它没有意义（永远判不出「放错」）。
+      真正会「放错」的是**产物目录**里的那份文件 —— 它被原样拷进隔离流程。
+
+    返回 ``{"is_official_copy": bool, "hits": [...]}``。
+    """
+    pairs = (
+        ("libcublas.so.13", baseline_lib, subject_lib),
+        ("libcublasLt.so.13", baseline_lt_lib, subject_lt_lib),
+    )
+    hits: List[Dict[str, Any]] = []
+    for label, official, subject in pairs:
+        if not (official and subject):
+            continue
+        if _same_inode(official, subject):
+            hits.append({"lib": label, "official": official,
+                         "subject": subject, "how": "inode"})
+        elif _files_identical(official, subject):
+            hits.append({"lib": label, "official": official,
+                         "subject": subject, "how": "sha256"})
+    return {"is_official_copy": bool(hits), "hits": hits}
+
 
 def cmd_two_segment(args: argparse.Namespace) -> int:
     with open(args.cases, "r", encoding="utf-8") as fh:
@@ -1806,6 +1856,55 @@ def cmd_two_segment(args: argparse.Namespace) -> int:
         return 2
 
     iso: Dict[str, Any] = {"mode": "two-segment", "segments": {}, "fault_inject": fault}
+
+    # ── 「产物放错」防线（SA-0018 第二轮）────────────────────────────────
+    # 场景：产物目录里误放了官方库（或产物被官方原件顶替）→
+    # 两侧是**不同文件**但**内容相同** → 判据 2/3/5 全过 → 差分必然全绿，
+    # 却什么都没测 —— 这是最常见的人为失误，而且失败方式是「绿色」。
+    #
+    # 只有在**声明**了 subject_kind=opencuda 时才判 FAIL：
+    #   · official_copy（M0 自检模式）→ 被测侧**就是**官方副本 → 绝不判 FAIL；
+    #   · auto（未声明）→ 无法区分「自检模式」与「产物放错」→ 不判 FAIL，
+    #     但必须把事实记进 JSON 并打印提示（差分必然全绿，不代表实现正确）。
+    #
+    # ⚠️ 这一步**故意放在隔离副本准备之前**：隔离副本要拷 cuBLASLt（541 MB，
+    #    两份）→ 「放错」这种一眼可判的情况不该先付那 40 s 与 1 GB 磁盘。
+    subject_kind = getattr(args, "subject_kind", "auto") or "auto"
+    if subject_kind not in SUBJECT_KIND_CHOICES:
+        print(f"[probe] 未知的 subject-kind：{subject_kind}", file=sys.stderr)
+        return 2
+    identity = _subject_identity(args.baseline_lib, args.baseline_lt_lib,
+                                 args.subject_lib, args.subject_lt_lib)
+    iso["subject_kind"] = subject_kind
+    iso["subject_is_official_copy"] = identity["is_official_copy"]
+    iso["subject_identity_hits"] = identity["hits"]
+
+    if identity["is_official_copy"]:
+        detail = "；".join(
+            f"{h['lib']}（{h['how']} 相同：{h['subject']}）" for h in identity["hits"])
+        if subject_kind == "opencuda":
+            print("", file=sys.stderr)
+            print("!! P0：被测侧其实就是官方代码 —— 差分必然全绿（假绿），拒绝产出",
+                  file=sys.stderr)
+            print(f"[probe] {detail}", file=sys.stderr)
+            print("[probe] 被测侧声明为 opencuda（= 本实现产物），"
+                  "但它与官方原件逐字节相同", file=sys.stderr)
+            print("[probe] → 产物目录里放的是官方库？或产物被官方原件顶替？"
+                  "（检查产物目录 $OPENCUDA_IMPL_LIB_DIR）", file=sys.stderr)
+            iso["error"] = "被测侧其实就是官方代码"
+            iso["mode"] = "failed"
+            _write_json(os.path.join(args.out_dir, "isolation.json"), iso)
+            return 5
+        if subject_kind == "official_copy":
+            print("[probe] 本次是**流水线自检**：被测侧是官方库的副本 —— "
+                  "差分必然全绿，**不代表实现正确**", file=sys.stderr)
+        else:
+            print("[probe] 被测侧与官方原件**逐字节相同**（未声明 subject_kind，"
+                  "故不判 FAIL）—— 差分必然全绿，**不代表实现正确**", file=sys.stderr)
+    elif subject_kind == "official_copy":
+        print("[probe] 声明 subject_kind=official_copy，但被测侧与官方原件不同"
+              "（自检模式通常应是官方副本）", file=sys.stderr)
+
     try:
         base_cb = _segment_dir(args.work_dir, "base", "oc_cb_base")
         base_lt = _segment_dir(args.work_dir, "base", "oc_lt_base")
@@ -2138,6 +2237,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--fault-inject", default="none", choices=list(FAULT_INJECT_CHOICES),
         help="反证用故障注入：故意破坏隔离机制，验证检查仍会判 FAIL（生产路径用 none）")
+    p.add_argument(
+        "--subject-kind", default="auto", choices=list(SUBJECT_KIND_CHOICES),
+        help="被测侧身份：opencuda（本实现产物）/ official_copy（M0 自检模式）"
+             "/ auto（未声明）。只有 opencuda 才会因「被测侧其实就是官方代码」判 FAIL")
     p.set_defaults(func=cmd_two_segment)
 
     p = sub.add_parser("baseline", help="生成官方侧 heuristics 基线资产")
