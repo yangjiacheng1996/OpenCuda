@@ -24,7 +24,7 @@
 | **Python** | 24.04 系统自带 **3.12.3**（`python3-pip` 待装）；26.04 为 3.14.4。框架版本 M0 锁定 |
 | **GPU 架构下限** | Turing（`sm_75`）起 —— CUDA 13.0 已移除 Maxwell / Pascal / Volta 的离线编译支持 |
 | **Driver** | 与 CUDA 13.0 匹配的官方版本，**不修改**；已装 **617.14** |
-| **PyTorch / TensorFlow / JAX** | M0 确定具体版本，写入 `VERSIONS.md` manifest |
+| **PyTorch / TensorFlow / JAX** | **PyTorch 2.14.1+cu130**（唯一 CUDA 13.0 兼容项）。TF 2.22 依赖全为 `nvidia-*-cu12` → 不支持 CUDA 13；JAX 0.12.1 有 `jax-cuda13-plugin` 但 XLA 融合会掩盖底层调用 → 调用图失真，故排除。M0 写入 `VERSIONS.md` manifest |
 | **cuDNN / NCCL / cuBLAS 等** | M0 确定具体版本，写入 manifest |
 | **当前里程碑** | **M0**（环境与基线）—— 尚无稳定代码 |
 | **当前覆盖率** | 无调用图数据，`coverage.csv` 待 M0 采集后生成 |
