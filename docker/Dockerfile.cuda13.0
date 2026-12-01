@@ -221,17 +221,35 @@ ENV CUDA_HOME=/usr/local/cuda
 WORKDIR /workspace/OpenCuda
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 5) 红线 R1 的构建期断言：镜像内不得出现 NVIDIA 内核驱动包
-#    （官方 nvidia/cuda 镜像本就没有；这里只是把红线固化成可执行检查）
+# 5) 红线 R1 的构建期断言：镜像内不得出现 NVIDIA 内核驱动
+#    （官方 nvidia/cuda 镜像本就没有；这里把红线固化成可执行检查）
+#
+#    两条检查，从「本质」到「启发式」：
+#
+#    ① **本质检查**：镜像里不得存在任何内核模块文件（*.ko）。
+#       这是红线的真正不变量 —— 与包名无关，不会误判也不会漏判。
+#    ② **包名检查**：不得安装内核驱动**包**。
+#       注意包名必须有尾部边界：`cuda-driver` 作为前缀会误伤
+#       `cuda-driver-dev-13-0`（它的 Description 是
+#       "CUDA Driver native dev stub library"，只含 stubs/libcuda.so 这个
+#       **链接期存根**，零 .ko，不是内核驱动）。因此 cuda-driver 只匹配
+#       `cuda-driver-<数字>` 或精确的 `cuda-driver`。
 # -----------------------------------------------------------------------------
 RUN set -eu; \
+    ko="$(find / -name '*.ko*' -type f 2>/dev/null | wc -l)"; \
+    if [ "$ko" -ne 0 ]; then \
+        echo "红线 R1 违规：镜像内存在内核模块文件（${ko} 个）" >&2; \
+        find / -name '*.ko*' -type f 2>/dev/null | head -20 >&2; \
+        exit 1; \
+    fi; \
+    echo "[ OK ] 红线 R1(本质)：镜像内 .ko 文件 0 个"; \
     pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null || true)"; \
-    if printf '%s\n' "$pkgs" | grep -Eq '^ii[[:space:]]+(nvidia-open|nvidia-dkms|nvidia-driver|cuda-driver|cuda-drivers)'; then \
+    if printf '%s\n' "$pkgs" | grep -Eq '^ii[[:space:]]+(nvidia-open|nvidia-dkms|nvidia-driver|cuda-drivers|cuda-driver(-[0-9]|$))'; then \
         echo "红线 R1 违规：镜像内出现 NVIDIA 内核驱动包" >&2; \
         printf '%s\n' "$pkgs" | grep -E 'nvidia-open|nvidia-dkms|nvidia-driver|cuda-driver' >&2 || true; \
         exit 1; \
     fi; \
-    echo "[ OK ] 红线 R1：镜像内无 NVIDIA 内核驱动包"
+    echo "[ OK ] 红线 R1(包名)：镜像内无 NVIDIA 内核驱动包"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 6) 收尾：工具链自述（构建日志里能直接看到基线是否对得上）
