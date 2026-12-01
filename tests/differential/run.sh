@@ -37,9 +37,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 LIBDIR="$HERE/lib"
 CASES="$HERE/cases/cudart_cases.json"
+# cuBLAS / cuBLASLt（M2）：独立的用例目录与结果目录，不影响 libcudart 的流程
+CUBLAS_CASES="$HERE/cases/cublas_cases.json"
+
+# 被测目标：cudart（默认，M1 的流程）| cublas（M2）| all（先 cuBLAS 再 libcudart）
+TARGET="${OPENCUDA_TARGET:-cudart}"
 
 # ── 默认值（可被环境变量覆盖）─────────────────────────────────────────────
 OUT_DIR="${OPENCUDA_OUT_DIR:-$HERE/out}"
+CUBLAS_OUT_DIR="$OUT_DIR/cublas"
 TOLERANCE="${OPENCUDA_TOLERANCE:-$HERE/tolerance.json}"
 VENV="${OPENCUDA_VENV:-/home/lucy/opencuda-venv-diff}"
 IMPL_LIB_DIR="${OPENCUDA_IMPL_LIB_DIR:-$HOME/opencuda-build/lib}"
@@ -93,6 +99,7 @@ OpenCuda 差分测试（CUDA 13.0 · 分支 13_0 · E4）
   --drill-only          只跑「替换/还原工具演练」，不做差分
   --keep-work           保留工作目录（调试用）
   --list-cases          列出用例目录
+  --target TARGET       被测目标：cudart（默认，M1）| cublas（M2）| all
   --help, -h            本帮助
 
 退出码：
@@ -113,6 +120,7 @@ while [ $# -gt 0 ]; do
         --drill-only)     DRILL_ONLY=1; shift ;;
         --keep-work)      KEEP_WORK=1; shift ;;
         --list-cases)     DRILL_ONLY=2; shift ;;
+        --target)         TARGET="$2"; shift 2 ;;
         --help|-h)        usage; exit 0 ;;
         *) echo "未知参数: $1" >&2; usage >&2; exit $EXIT_USAGE ;;
     esac
@@ -138,7 +146,9 @@ PYEOF
 }
 
 list_cases() {
-    "$PY" - "$CASES" <<'PYEOF'
+    local cat="$CASES"
+    [ "$TARGET" = "cublas" ] && cat="$CUBLAS_CASES"
+    "$PY" - "$cat" <<'PYEOF'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
 print(f"用例目录：{sys.argv[1]}  （{len(doc['cases'])} 个用例）\n")
@@ -147,7 +157,87 @@ for c in doc["cases"]:
     print(f"  {c['id']:<36} {c['symbol']:<26} expect={c.get('expect')} "
           f"rc={c.get('expect_error_code')}  [{tags}]")
     print(f"      {c.get('title','')}")
+if doc.get("configs"):
+    print(f"\n代表性配置（{len(doc['configs'])} 个）：")
+    for cfg in doc["configs"]:
+        print(f"  {cfg['id']:<28} m={cfg['m']:<6} n={cfg['n']:<6} k={cfg['k']:<6} "
+              f"{cfg.get('dtype','fp32'):<5} {cfg.get('layout','row')} "
+              f"ta={cfg.get('trans_a','n')} tb={cfg.get('trans_b','n')}")
 PYEOF
+}
+
+# ── cuBLAS / cuBLASLt 差分（M2）──────────────────────────────────────────
+# 与 libcudart 流程的**关键差异**：
+#   · **不替换任何官方 .so**（本轮只读官方库）→ 不需要备份/还原/演练；
+#   · 隔离靠「改名副本 + 改 DT_NEEDED」的**自洽集合**（见 README §5.1，SA-0014）；
+#   · 两侧在同一进程内跑（probe_cublas.py two-segment），并用 dladdr 反查归属。
+run_cublas_flow() {
+    local site_packages
+    site_packages="$(cd "$VENV/lib/python3.12/site-packages" 2>/dev/null && pwd || echo "")"
+    if [ -z "$site_packages" ]; then
+        err "找不到 venv 的 site-packages：$VENV"; return $EXIT_ENV
+    fi
+    local culib="$site_packages/nvidia/cu13/lib"
+    local official_cublas="$culib/libcublas.so.13"
+    local official_lt="$culib/libcublasLt.so.13"
+    if [ ! -f "$official_cublas" ] || [ ! -f "$official_lt" ]; then
+        err "在 $culib 找不到官方 libcublas.so.13 / libcublasLt.so.13"; return $EXIT_ENV
+    fi
+    ok "官方 cuBLAS：  $official_cublas"
+    ok "官方 cuBLASLt：$official_lt"
+
+    # 被测侧：优先用本实现产物；没有则进入 M0 自检模式
+    local subj_dir="$WORK_DIR/cublas-subject"
+    mkdir -p "$subj_dir"
+    local subj_cublas="$subj_dir/libcublas.so.13"
+    local subj_lt="$subj_dir/libcublasLt.so.13"
+    local subject_kind="official_copy"
+    if [ -f "$IMPL_LIB_DIR/libcublas.so.13" ] && [ -f "$IMPL_LIB_DIR/libcublasLt.so.13" ]; then
+        cp -f "$IMPL_LIB_DIR/libcublas.so.13" "$subj_cublas"
+        cp -f "$IMPL_LIB_DIR/libcublasLt.so.13" "$subj_lt"
+        subject_kind="opencuda"
+    else
+        warn "本实现产物里没有 libcublas.so.13 / libcublasLt.so.13（$IMPL_LIB_DIR）"
+        dim "→ 进入 **M0 自检模式**：用官方库的副本当被测，跑通整条流水线"
+        dim "  （隔离 / 两段 / 归属反查 / 比对 全部真实执行，不是空跑）"
+        cp -f "$official_cublas" "$subj_cublas"
+        cp -f "$official_lt" "$subj_lt"
+    fi
+    ok "被测侧：$subj_cublas（kind=$subject_kind）"
+
+    step "隔离 + 同一进程内跑「官方基线」与「被测」两段"
+    "$PY" "$LIBDIR/probe_cublas.py" two-segment \
+        --baseline-lib "$official_cublas" \
+        --baseline-lt-lib "$official_lt" \
+        --subject-lib "$subj_cublas" \
+        --subject-lt-lib "$subj_lt" \
+        --cases "$CUBLAS_CASES" \
+        --out-dir "$WORK_DIR/cublas-segments" \
+        --work-dir "$WORK_DIR/cublas-iso" \
+        --isolation-mode strict
+    local drv_rc=$?
+    if [ $drv_rc -ne 0 ]; then
+        err "cuBLAS 两段差分运行失败（退出码 $drv_rc）"
+        if [ $drv_rc -eq 5 ]; then
+            err "隔离失效：两段可能加载到同一个对象，或「cuBLAS → cuBLASLt」的跨库绑定"
+            err "漏到了别处的 Lt 实现 —— 差分结果无效（P0，不会给出假绿）"
+        fi
+        return $EXIT_ISOLATION
+    fi
+
+    step "比对（容差来自 $TOLERANCE）"
+    "$PY" "$LIBDIR/compare.py" \
+        --tolerance "$TOLERANCE" \
+        --catalogue "$CUBLAS_CASES" \
+        --pair "inproc=$WORK_DIR/cublas-segments/baseline.json,$WORK_DIR/cublas-segments/subject.json" \
+        --out-dir "$CUBLAS_OUT_DIR" \
+        --baseline-source "$official_cublas" \
+        --subject-source "$subj_cublas (kind=$subject_kind)" \
+        --environment "$(uname -srm) · $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)"
+    local cmp_rc=$?
+    dim "结果表：$CUBLAS_OUT_DIR/results.tsv"
+    dim "汇总：  $CUBLAS_OUT_DIR/summary.json / summary.md"
+    return $cmp_rc
 }
 
 # 取某个 soname 对应的绝对路径（soname 里带点，不能用点分路径）
@@ -267,9 +357,24 @@ main() {
     fi
     ok "前置检查通过"
 
+    # 只列用例目录（不跑任何东西）—— 必须在 cuBLAS 分支**之前**判定
     if [ "$DRILL_ONLY" = "2" ]; then
         list_cases
         exit $EXIT_OK
+    fi
+
+    # ── cuBLAS / cuBLASLt（M2）：独立分支，**不替换任何官方 .so** ──────────
+    if [ "$TARGET" = "cublas" ] || [ "$TARGET" = "all" ]; then
+        step "目标：cuBLAS / cuBLASLt 差分（M2）"
+        run_cublas_flow
+        local cublas_rc=$?
+        if [ $cublas_rc -ne 0 ]; then
+            err "cuBLAS 差分未通过（退出码 $cublas_rc）"
+            [ "$TARGET" = "all" ] || exit $cublas_rc
+        else
+            ok "cuBLAS 差分全部通过"
+            [ "$TARGET" = "all" ] || exit $EXIT_OK
+        fi
     fi
 
     # 比较器自检：证明判定逻辑有判别力（差分框架最危险的失效模式是「永远全绿」）

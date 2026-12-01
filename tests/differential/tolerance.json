@@ -81,8 +81,47 @@
         "cudaDeviceReset":        { "numeric": { "rtol": 0.0, "atol": 0.0 } }
       }
     },
-    "libcublas.so.13":     { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
-    "libcublasLt.so.13":   { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
+    "libcublas.so.13": {
+      "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 },
+      "note": [
+        "经典 cuBLAS API。数值差分走 models.cublas_lt_gemm 的按 dtype 档位；",
+        "这里的库级档位只兜底「没声明 model 的用例」。",
+        "⚠️ CUDA 13.0 的 cublas_api.h 只声明 **_v2** 家族（cublasSgemm_v2 等）；",
+        "   .so 里那个无后缀的遗留符号会返回 SUCCESS 但结果全 0（实测）—— 不要用。"
+      ],
+      "symbols": {
+        "cublasCreate_v2":      { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasDestroy_v2":     { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasGetVersion_v2":  { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasSgemm_v2":       { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 } }
+      }
+    },
+    "libcublasLt.so.13": {
+      "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 },
+      "note": [
+        "cuBLASLt。**heuristics 选择必须完全一致**（rtol=0, atol=0）：",
+        "算法选得不一样 = 行为不一样（AGENTS.md §4.4 的风险行）。",
+        "GEMM 的数值差分走 models.cublas_lt_gemm 的按 dtype 档位。"
+      ],
+      "symbols": {
+        "cublasLtCreate":                  { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtDestroy":                 { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtGetVersion":              { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtGetCudartVersion":        { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatmul":                  { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-04 } },
+        "cublasLtMatmulAlgoGetHeuristic":  { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatmulAlgoConfigGetAttribute": { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatmulDescCreate":        { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatmulDescDestroy":       { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatmulDescSetAttribute":  { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatrixLayoutCreate":      { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatrixLayoutDestroy":     { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatrixLayoutSetAttribute": { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatmulPreferenceCreate":  { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatmulPreferenceDestroy": { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cublasLtMatmulPreferenceSetAttribute": { "numeric": { "rtol": 0.0, "atol": 0.0 } }
+      }
+    },
     "libcufft.so.12":      { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
     "libcurand.so.10":     { "numeric": { "rtol": 0.0, "atol": 0.0 }, "symbols": {} },
     "libcusparse.so.12":   { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
@@ -97,6 +136,31 @@
     "libcusparseLt.so.0":  { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} }
   },
   "models": {
+    "cublas_lt_gemm": {
+      "exact": { "exact": true },
+      "rerun_identical": { "exact": true },
+      "fp32": { "rtol": 1.0e-05, "atol": 1.0e-04 },
+      "fp16": { "rtol": 1.0e-03, "atol": 1.0e-02 },
+      "bf16": { "rtol": 1.0e-02, "atol": 1.0e-01 },
+      "artifacts_index": {
+        "exact": "错误码 / 计数：完全一致",
+        "rerun_identical": "同一段内跑两次必须逐位一致（同一实现的确定性）",
+        "fp32": "fp32 GEMM 的输出归约",
+        "fp16": "fp16 GEMM 的输出归约（fp32 累加，输入是 fp16）",
+        "bf16": "bf16 GEMM 的输出归约"
+      },
+      "numeric_rule": "abs<=atol+rtol*|reference|  （与 rules.numeric.mode 逐字一致）",
+      "note": [
+        "本段是**算子族档位**，复用 models 段的机制（cases 里用 model + artifact 指定）。",
+        "为什么要按 dtype 分档：fp32 / fp16 / bf16 的累加精度不同，误差量级不同；",
+        "若将来我们自己实现 GEMM，累加顺序也会不同 → 数值必须走容差，不能比 bitwise",
+        "（AGENTS.md §7.3）。",
+        "「exact」与「rerun_identical」要求完全一致 —— 前者是错误码/计数，",
+        "后者是**同一实现跑两次**的确定性（与 models.resnet50 的 official_rerun 同理）。",
+        "输出缓冲的 sha256 只记录不判定（kind=informational），",
+        "它的作用是：将来实现自己的 GEMM 后，能一眼看出「数值对但字节不同」。"
+      ]
+    },
     "resnet50_imagenet1k_v1": {
       "logits": { "rtol": 1.0e-05, "atol": 1.0e-03 },
       "features": { "rtol": 1.0e-05, "atol": 1.0e-05 },

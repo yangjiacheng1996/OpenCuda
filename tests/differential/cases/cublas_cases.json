@@ -1,0 +1,2582 @@
+{
+  "schema": "opencuda/differential-cases/v1",
+  "version": 1,
+  "library": "libcublasLt.so.13",
+  "description": [
+    "cuBLAS / cuBLASLt 差分用例目录（SSOT）。",
+    "probe_cublas.py 按本目录执行用例并记录检查项；compare.py 按本目录 + tolerance.json 判定。",
+    "「checks」列出该用例必须产出的检查项；探针若少产/多产/类型不符 → 直接判 FAIL",
+    "（防止用例与实现漂移）。",
+    "expect_error_code 是「官方实现实测到的错误码」",
+    "（AGENTS.md §11.4 判定顺序第 3 级：差分测试的实测行为）。",
+    "「configs」是代表性 GEMM 配置表 —— probe 的用例与 heuristics 基线资产共用它，",
+    "保证「测的」与「记的」是同一批配置。",
+    "heur.* 用例把 heuristics 返回的**每一个**算法的全部公开字段序列化进 results_canon",
+    "（逐字符比对），并单独记录 index-0（PyTorch 实际取的那个）的逐字段值。"
+  ],
+  "kinds": {
+    "error_code": "cublasStatus_t 返回值 —— 完全一致，不带容差",
+    "numeric": "数值输出 —— 按 tolerance.json 的 rtol/atol 判定",
+    "bytes": "字节缓冲 —— sha256 精确比对",
+    "string": "字符串 —— 逐字符比对（heuristics 的规范化序列化用它）",
+    "informational": "只记录不判定（如输出缓冲的 sha256、版本号细节）"
+  },
+  "artifacts": {
+    "exact": "该检查项要求**完全一致**（错误码、算法选择计数）",
+    "rerun_identical": "同一段内跑两次必须逐位一致（同一实现的确定性）",
+    "fp32 / fp16 / bf16": "按 dtype 的数值容差档位（tolerance.json → models.cublas_lt_gemm）"
+  },
+  "configs": [
+    {
+      "id": "mlp_fp32_4096",
+      "m": 4096,
+      "n": 4096,
+      "k": 4096,
+      "dtype": "fp32",
+      "title": "MLP 典型形状 fp32：m=n=k=4096",
+      "purpose": "三层 MLP 的最大矩阵；PyTorch nn.Linear 的主力形状"
+    },
+    {
+      "id": "mlp_fp16_4096",
+      "m": 4096,
+      "n": 4096,
+      "k": 4096,
+      "dtype": "fp16",
+      "title": "MLP 典型形状 fp16：m=n=k=4096",
+      "purpose": "推理主流 dtype；Tensor Core 路径（algoId 与 fp32 不同）"
+    },
+    {
+      "id": "mlp_bf16_4096",
+      "m": 4096,
+      "n": 4096,
+      "k": 4096,
+      "dtype": "bf16",
+      "title": "MLP 典型形状 bf16：m=n=k=4096",
+      "purpose": "训练主流 dtype；与 fp16 走不同的 kernel 家族"
+    },
+    {
+      "id": "decode_fp16_m1",
+      "m": 1,
+      "n": 4096,
+      "k": 4096,
+      "dtype": "fp16",
+      "title": "LLM decode：m=1, n=4096, k=4096 (fp16)",
+      "purpose": "自回归解码每步一次 GEMV；m=1 是极端 skinny 形状"
+    },
+    {
+      "id": "batch128_fp16",
+      "m": 128,
+      "n": 4096,
+      "k": 4096,
+      "dtype": "fp16",
+      "title": "小 batch：m=128, n=4096, k=4096 (fp16)",
+      "purpose": "小 batch 推理；split-K 策略与 4096 行时完全不同"
+    },
+    {
+      "id": "small_odd_fp32",
+      "m": 17,
+      "n": 17,
+      "k": 17,
+      "dtype": "fp32",
+      "title": "非对齐小形状：m=n=k=17 (fp32)",
+      "purpose": "奇数尺寸 → 走 split-K / 通用 kernel；tile 边界条件"
+    },
+    {
+      "id": "odd_n33_k65_fp32",
+      "m": 17,
+      "n": 33,
+      "k": 65,
+      "dtype": "fp32",
+      "title": "三边都不对齐：m=17, n=33, k=65 (fp32)",
+      "purpose": "三个维度都非 2 的幂/非 16 对齐 → 暴露对齐相关的 heuristics 差异"
+    },
+    {
+      "id": "colmajor_fp32_1024",
+      "m": 1024,
+      "n": 1024,
+      "k": 1024,
+      "dtype": "fp32",
+      "layout": "col",
+      "title": "列主序：m=n=k=1024 (fp32, COL major)",
+      "purpose": "cuBLAS 传统是列主序；PyTorch 内部会转置到行主序，但列主序路径仍需覆盖（也是 cuBLAS 经典 API 的约定）"
+    },
+    {
+      "id": "transA_fp32_1024",
+      "m": 1024,
+      "n": 1024,
+      "k": 1024,
+      "dtype": "fp32",
+      "trans_a": "t",
+      "title": "转置 A：m=n=k=1024 (fp32, ROW major, transA=T)",
+      "purpose": "op(A)=Aᵀ；权重矩阵以转置形式存放的经典场景"
+    },
+    {
+      "id": "transB_fp32_1024",
+      "m": 1024,
+      "n": 1024,
+      "k": 1024,
+      "dtype": "fp32",
+      "trans_b": "t",
+      "title": "转置 B：m=n=k=1024 (fp32, ROW major, transB=T)",
+      "purpose": "op(B)=Bᵀ；与 transA 组合是 GEMM 里最常见的两种布局"
+    },
+    {
+      "id": "gemv_fp32_4096x1",
+      "m": 4096,
+      "n": 1,
+      "k": 4096,
+      "dtype": "fp32",
+      "title": "N=1 的 GEMV：m=4096, n=1, k=4096 (fp32)",
+      "purpose": "输出只有一列 → 退化为 GEMV；与 m=1 是不同方向"
+    },
+    {
+      "id": "ws0_fp32_1024",
+      "m": 1024,
+      "n": 1024,
+      "k": 1024,
+      "dtype": "fp32",
+      "max_workspace_bytes": 0,
+      "title": "workspace 限制为 0：m=n=k=1024 (fp32)",
+      "purpose": "MAX_WORKSPACE_BYTES=0（官方默认值）会**过滤掉**需要 workspace 的 split-K 算法 → 结果列表直接改变；基线必须记录该参数"
+    },
+    {
+      "id": "compute16f_fp16_1024",
+      "m": 1024,
+      "n": 1024,
+      "k": 1024,
+      "dtype": "fp16",
+      "compute_type": "compute_16f",
+      "title": "fp16 计算类型：m=n=k=1024 (fp16, CUBLAS_COMPUTE_16F)",
+      "purpose": "半精度累加器；数值容差必须比 compute_32f 宽（见 tolerance.json）"
+    },
+    {
+      "id": "cpu_ref_64",
+      "m": 64,
+      "n": 64,
+      "k": 64,
+      "dtype": "fp32",
+      "title": "CPU 参考实现校验用：m=n=k=64 (fp32)",
+      "purpose": "形状小到可以在主机上算出逐元素参考值 → 验证 GPU 结果**真的对**"
+    },
+    {
+      "id": "sgemm_256",
+      "m": 256,
+      "n": 256,
+      "k": 256,
+      "dtype": "fp32",
+      "title": "经典 API cublasSgemm 用：m=n=k=256 (fp32)",
+      "purpose": "覆盖 PyTorch 也会走的 cublasCreate_v2 链路（经典列主序接口）"
+    }
+  ],
+  "cases": [
+    {
+      "id": "iso.symbol_ownership",
+      "symbol": "cublasLtMatmul",
+      "title": "符号归属：被调用符号到底来自哪个文件（防假绿）",
+      "purpose": [
+        "差分框架最危险的失效模式：「被测段其实又跑了一遍官方」→ 永远全绿。",
+        "本用例把 dladdr 反查到的归属做成检查项（1 = 归属本侧加载的文件）：",
+        "一旦归属错位，比较器立刻判 FAIL，而不是给出假绿。",
+        "lt_bound_via_cublas 额外检查「cuBLAS 内部调用 cuBLASLt 时绑到的是不是本侧副本」",
+        "—— 这是 DT_NEEDED 没跟着改名时的漏点（SA-0014 修的就是它）。"
+      ],
+      "tags": [
+        "isolation",
+        "anti_false_green"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "iso.symbol_ownership",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "own_lt_matmul",
+          "kind": "numeric"
+        },
+        {
+          "name": "own_lt_heuristic",
+          "kind": "numeric"
+        },
+        {
+          "name": "own_lt_algo_cfg",
+          "kind": "numeric"
+        },
+        {
+          "name": "own_cublas_create",
+          "kind": "numeric"
+        },
+        {
+          "name": "lt_bound_via_cublas",
+          "kind": "numeric"
+        },
+        {
+          "name": "isolation_problem_count",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "iso.lt_version",
+      "symbol": "cublasLtGetVersion",
+      "title": "cuBLASLt 版本",
+      "purpose": "确认被测库确实是 CUDA 13.0 的 cuBLASLt（版本漂移 = 拿错库）",
+      "tags": [
+        "numeric"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "iso.lt_version",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "lt_version",
+          "kind": "numeric"
+        },
+        {
+          "name": "lt_cudart_version",
+          "kind": "informational"
+        }
+      ]
+    },
+    {
+      "id": "cublas.handle",
+      "symbol": "cublasCreate_v2",
+      "library": "libcublas.so.13",
+      "title": "经典 cuBLAS handle 创建 / 销毁",
+      "purpose": "PyTorch 实际调用 cublasCreate_v2（调用图 calls=1）；handle 生命周期必须一致",
+      "tags": [
+        "error_code",
+        "numeric"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.handle",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "version_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "handle_nonnull",
+          "kind": "numeric"
+        },
+        {
+          "name": "cublas_version",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "cublas.sgemm_256",
+      "symbol": "cublasSgemm_v2",
+      "library": "libcublas.so.13",
+      "title": "经典 API cublasSgemm_v2（列主序）",
+      "purpose": [
+        "经典 cuBLAS GEMM 的数值差分；列主序约定与 Lt 的行主序路径互为对照。",
+        "⚠️ 必须用 cublasSgemm_**v2**：CUDA 13.0 的 cublas_api.h 只声明了 _v2；",
+        ".so 里那个无后缀的遗留符号会返回 SUCCESS 但结果全 0（静默错误，实测）。"
+      ],
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.sgemm",
+      "config": "sgemm_256",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        }
+      ]
+    },
+    {
+      "id": "gemm.cpu_ref_check",
+      "symbol": "cublasLtMatmul",
+      "title": "小形状 GEMM 与主机 CPU 参考实现逐元素比对",
+      "purpose": [
+        "两侧一致 ≠ 结果正确。本用例在主机上算出 64³ 的参考值，",
+        "验证 GPU 的 D 矩阵真的等于 A×B（而不是两侧一起算错）。"
+      ],
+      "tags": [
+        "numeric",
+        "gemm",
+        "cpu_reference"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.cpu_ref",
+      "config": "cpu_ref_64",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "cpu_ref_max_abs_diff",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "cpu_ref_max_rel_diff",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        }
+      ]
+    },
+    {
+      "id": "edge.layout_zero_rows",
+      "symbol": "cublasLtMatrixLayoutCreate",
+      "title": "[边界用例] 创建 rows=0 的矩阵布局",
+      "purpose": [
+        "**反直觉行为，实测记录**：官方对 rows=0 返回 CUBLAS_STATUS_SUCCESS(0)，而不是报错。实现者很容易「按直觉」写成拒绝 —— 差分测试的价值就在这里。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "edge.layout_zero_rows",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "edge.layout_bad_ld",
+      "symbol": "cublasLtMatrixLayoutCreate",
+      "title": "[边界用例] 创建 ld < cols 的矩阵布局",
+      "purpose": [
+        "**反直觉行为，实测记录**：官方在**创建**布局时不校验 leading dimension，ld=8 < cols=16 也照样返回成功（越界要到真正算的时候才暴露）。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "edge.layout_bad_ld",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "edge.desc_bad_compute_type",
+      "symbol": "cublasLtMatmulDescCreate",
+      "title": "[边界用例] 用非法 compute type 建描述符",
+      "purpose": [
+        "**反直觉行为，实测记录**：官方在**创建**描述符时不校验 compute type 枚举，9999 也返回成功；校验发生在真正使用描述符时。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "edge.desc_bad_compute_type",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "edge.heuristic_shape_mismatch",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "[边界用例] A 的 k 与 B 的行数不匹配时取 heuristics",
+      "purpose": [
+        "**反直觉行为，实测记录**：形状不匹配时官方**照样返回成功并给出 7 个算法** —— heuristics 查询本身不做形状一致性校验。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "edge.heuristic_shape_mismatch",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "edge.destroy_null",
+      "symbol": "cublasLtMatmulDescDestroy",
+      "title": "[边界用例] 销毁 NULL 描述符",
+      "purpose": [
+        "**反直觉行为，实测记录**：销毁空句柄官方返回 CUBLAS_STATUS_SUCCESS(0)，不报错。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "edge.destroy_null",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.desc_set_attr_bad_size",
+      "symbol": "cublasLtMatmulDescSetAttribute",
+      "title": "[失败用例] 设置描述符属性时 sizeInBytes 不匹配",
+      "purpose": [
+        "官方文档明确：尺寸不符 → CUBLAS_STATUS_INVALID_VALUE"
+      ],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": null,
+      "impl": "err.desc_set_attr_bad_size",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.pref_set_attr_bad_size",
+      "symbol": "cublasLtMatmulPreferenceSetAttribute",
+      "title": "[失败用例] 设置 preference 属性时 sizeInBytes 不匹配",
+      "purpose": [
+        "官方文档明确：尺寸不符 → CUBLAS_STATUS_INVALID_VALUE"
+      ],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": null,
+      "impl": "err.pref_set_attr_bad_size",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.layout_set_attr_bad_size",
+      "symbol": "cublasLtMatrixLayoutSetAttribute",
+      "title": "[失败用例] 设置布局属性时 sizeInBytes 不匹配",
+      "purpose": [
+        "官方文档明确：尺寸不符 → CUBLAS_STATUS_INVALID_VALUE"
+      ],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": null,
+      "impl": "err.layout_set_attr_bad_size",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.matmul_null_handle",
+      "symbol": "cublasLtMatmul",
+      "title": "[失败用例] 用 NULL handle 调用 cublasLtMatmul",
+      "purpose": [
+        "空 handle 必须报「未初始化」（实测 CUBLAS_STATUS_NOT_INITIALIZED），不得段错误",
+        "⚠️ 官方在**描述符为 NULL** 时会**段错误**（实测，进程直接挂掉）—— 所以本轮不把 desc=NULL 纳入用例：差分测试不能包含让进程崩溃的输入"
+      ],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": null,
+      "impl": "err.matmul_null_handle",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "heur.mlp_fp32_4096",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：MLP 典型形状 fp32：m=n=k=4096",
+      "purpose": "三层 MLP 的最大矩阵；PyTorch nn.Linear 的主力形状",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "mlp_fp32_4096",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.mlp_fp32_4096",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：MLP 典型形状 fp32：m=n=k=4096",
+      "purpose": "三层 MLP 的最大矩阵；PyTorch nn.Linear 的主力形状",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "mlp_fp32_4096",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.mlp_fp16_4096",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：MLP 典型形状 fp16：m=n=k=4096",
+      "purpose": "推理主流 dtype；Tensor Core 路径（algoId 与 fp32 不同）",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "mlp_fp16_4096",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.mlp_fp16_4096",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：MLP 典型形状 fp16：m=n=k=4096",
+      "purpose": "推理主流 dtype；Tensor Core 路径（algoId 与 fp32 不同）",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "mlp_fp16_4096",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.mlp_bf16_4096",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：MLP 典型形状 bf16：m=n=k=4096",
+      "purpose": "训练主流 dtype；与 fp16 走不同的 kernel 家族",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "mlp_bf16_4096",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.mlp_bf16_4096",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：MLP 典型形状 bf16：m=n=k=4096",
+      "purpose": "训练主流 dtype；与 fp16 走不同的 kernel 家族",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "mlp_bf16_4096",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "bf16"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "bf16"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "bf16"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "bf16"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.decode_fp16_m1",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：LLM decode：m=1, n=4096, k=4096 (fp16)",
+      "purpose": "自回归解码每步一次 GEMV；m=1 是极端 skinny 形状",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "decode_fp16_m1",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.decode_fp16_m1",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：LLM decode：m=1, n=4096, k=4096 (fp16)",
+      "purpose": "自回归解码每步一次 GEMV；m=1 是极端 skinny 形状",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "decode_fp16_m1",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.batch128_fp16",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：小 batch：m=128, n=4096, k=4096 (fp16)",
+      "purpose": "小 batch 推理；split-K 策略与 4096 行时完全不同",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "batch128_fp16",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.batch128_fp16",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：小 batch：m=128, n=4096, k=4096 (fp16)",
+      "purpose": "小 batch 推理；split-K 策略与 4096 行时完全不同",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "batch128_fp16",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.small_odd_fp32",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：非对齐小形状：m=n=k=17 (fp32)",
+      "purpose": "奇数尺寸 → 走 split-K / 通用 kernel；tile 边界条件",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "small_odd_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.small_odd_fp32",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：非对齐小形状：m=n=k=17 (fp32)",
+      "purpose": "奇数尺寸 → 走 split-K / 通用 kernel；tile 边界条件",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "small_odd_fp32",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.odd_n33_k65_fp32",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：三边都不对齐：m=17, n=33, k=65 (fp32)",
+      "purpose": "三个维度都非 2 的幂/非 16 对齐 → 暴露对齐相关的 heuristics 差异",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "odd_n33_k65_fp32",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.odd_n33_k65_fp32",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：三边都不对齐：m=17, n=33, k=65 (fp32)",
+      "purpose": "三个维度都非 2 的幂/非 16 对齐 → 暴露对齐相关的 heuristics 差异",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "odd_n33_k65_fp32",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.colmajor_fp32_1024",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：列主序：m=n=k=1024 (fp32, COL major)",
+      "purpose": "cuBLAS 传统是列主序；PyTorch 内部会转置到行主序，但列主序路径仍需覆盖（也是 cuBLAS 经典 API 的约定）",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "colmajor_fp32_1024",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.colmajor_fp32_1024",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：列主序：m=n=k=1024 (fp32, COL major)",
+      "purpose": "cuBLAS 传统是列主序；PyTorch 内部会转置到行主序，但列主序路径仍需覆盖（也是 cuBLAS 经典 API 的约定）",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "colmajor_fp32_1024",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.transA_fp32_1024",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：转置 A：m=n=k=1024 (fp32, ROW major, transA=T)",
+      "purpose": "op(A)=Aᵀ；权重矩阵以转置形式存放的经典场景",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "transA_fp32_1024",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.transA_fp32_1024",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：转置 A：m=n=k=1024 (fp32, ROW major, transA=T)",
+      "purpose": "op(A)=Aᵀ；权重矩阵以转置形式存放的经典场景",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "transA_fp32_1024",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.transB_fp32_1024",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：转置 B：m=n=k=1024 (fp32, ROW major, transB=T)",
+      "purpose": "op(B)=Bᵀ；与 transA 组合是 GEMM 里最常见的两种布局",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "transB_fp32_1024",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.transB_fp32_1024",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：转置 B：m=n=k=1024 (fp32, ROW major, transB=T)",
+      "purpose": "op(B)=Bᵀ；与 transA 组合是 GEMM 里最常见的两种布局",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "transB_fp32_1024",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.gemv_fp32_4096x1",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：N=1 的 GEMV：m=4096, n=1, k=4096 (fp32)",
+      "purpose": "输出只有一列 → 退化为 GEMV；与 m=1 是不同方向",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "gemv_fp32_4096x1",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.gemv_fp32_4096x1",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：N=1 的 GEMV：m=4096, n=1, k=4096 (fp32)",
+      "purpose": "输出只有一列 → 退化为 GEMV；与 m=1 是不同方向",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "gemv_fp32_4096x1",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.ws0_fp32_1024",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：workspace 限制为 0：m=n=k=1024 (fp32)",
+      "purpose": "MAX_WORKSPACE_BYTES=0（官方默认值）会**过滤掉**需要 workspace 的 split-K 算法 → 结果列表直接改变；基线必须记录该参数",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "ws0_fp32_1024",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.ws0_fp32_1024",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：workspace 限制为 0：m=n=k=1024 (fp32)",
+      "purpose": "MAX_WORKSPACE_BYTES=0（官方默认值）会**过滤掉**需要 workspace 的 split-K 算法 → 结果列表直接改变；基线必须记录该参数",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "ws0_fp32_1024",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.compute16f_fp16_1024",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：fp16 计算类型：m=n=k=1024 (fp16, CUBLAS_COMPUTE_16F)",
+      "purpose": "半精度累加器；数值容差必须比 compute_32f 宽（见 tolerance.json）",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "compute16f_fp16_1024",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.compute16f_fp16_1024",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：fp16 计算类型：m=n=k=1024 (fp16, CUBLAS_COMPUTE_16F)",
+      "purpose": "半精度累加器；数值容差必须比 compute_32f 宽（见 tolerance.json）",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "compute16f_fp16_1024",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp16"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "heur.cpu_ref_64",
+      "symbol": "cublasLtMatmulAlgoGetHeuristic",
+      "title": "heuristics：CPU 参考实现校验用：m=n=k=64 (fp32)",
+      "purpose": "形状小到可以在主机上算出逐元素参考值 → 验证 GPU 结果**真的对**",
+      "tags": [
+        "heuristics",
+        "numeric",
+        "string"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "heur.mlpf32",
+      "config": "cpu_ref_64",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "returned_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_tile_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_splitk_num",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_reduction_scheme",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cta_swizzling",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_custom_option",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_stages_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_inner_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_cluster_shape_id",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_workspace_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_state",
+          "kind": "error_code"
+        },
+        {
+          "name": "algo0_waves_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "algo0_blob",
+          "kind": "informational"
+        },
+        {
+          "name": "results_canon",
+          "kind": "string"
+        }
+      ]
+    },
+    {
+      "id": "gemm.cpu_ref_64",
+      "symbol": "cublasLtMatmul",
+      "title": "GEMM：CPU 参考实现校验用：m=n=k=64 (fp32)",
+      "purpose": "形状小到可以在主机上算出逐元素参考值 → 验证 GPU 结果**真的对**",
+      "tags": [
+        "numeric",
+        "gemm"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "gemm.mm",
+      "config": "cpu_ref_64",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "heur_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "algo_count",
+          "kind": "numeric",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_mean",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_l2",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "rerun_identical",
+          "kind": "numeric",
+          "artifact": "rerun_identical"
+        }
+      ]
+    }
+  ]
+}

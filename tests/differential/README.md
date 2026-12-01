@@ -560,5 +560,182 @@ name=0  totalGlobalMem=288  major=360  minor=364  multiProcessorCount=384
   6. real_libs.manifest 格式未变（仍是 3 列），src/forward/forward_manifest.cc 照常解析。
 ```
 
+---
+
+## 14. cuBLAS / cuBLASLt 差分（M2 · `T-m2-cublas-diff` · SA-0015）
+
+> 产出方：**SA-0015**（E4 续作 · 差分框架的维护者）。
+> 产出物：`lib/probe_cublas.py`、`cases/cublas_cases.json`、
+> `baselines/cublas_lt_heuristics.json`、`tolerance.json` 的 cuBLAS 段、
+> `run.sh --target cublas`。
+
+### 14.1 为什么先做差分，而不是先写 GEMM
+
+`AGENTS.md` §4.4 的风险表写着：
+
+> cuBLASLt heuristics | 行为逼近比「实现一个 GEMM」更难 | 先转发 + **差分记录 heuristics 选择结果**
+
+官方 `cublasLtMatmulAlgoGetHeuristic` 返回的 `heuristicResultsArray` 是
+**「按估计计算时间升序」**的算法列表（官方文档原文），**index 0 就是最快的那个**，
+PyTorch 实际就取 index 0。也就是说：**官方在这批形状上选了什么，是行为的一部分**。
+数值能对上但选算法对不上，将来自己实现 GEMM 时既没有对照、也无从诊断。
+
+所以本轮先把官方的选择**抓下来存成基线资产**，再谈实现。
+
+### 14.2 入口
+
+```bash
+# 跑 cuBLAS 差分（不替换任何官方 .so）
+tests/differential/run.sh --target cublas
+
+# 列出用例与代表性配置
+tests/differential/run.sh --target cublas --list-cases
+
+# 重新生成 heuristics 基线资产（官方侧）
+python3 tests/differential/lib/probe_cublas.py baseline \
+    --lib    <官方 libcublas.so.13 绝对路径> \
+    --lt-lib <官方 libcublasLt.so.13 绝对路径> \
+    --cases  tests/differential/cases/cublas_cases.json \
+    --out    tests/differential/baselines/cublas_lt_heuristics.json
+```
+
+结果落在 `tests/differential/out/cublas/`（`results.tsv` / `summary.json` / `summary.md`），
+**与 libcudart 的结果分开**，不动 M1 的流程。
+
+### 14.3 覆盖了什么（42 个用例 / 15 个代表性配置）
+
+| 组 | 用例 | 覆盖 |
+| --- | --- | --- |
+| 隔离 | `iso.symbol_ownership` | **符号归属反查**（见 §14.5） |
+| 隔离 | `iso.lt_version` | cuBLASLt 版本（拿错库 = 版本漂移） |
+| 经典 API | `cublas.handle` | `cublasCreate_v2` / `GetVersion_v2` / `Destroy_v2` |
+| 经典 API | `cublas.sgemm_256` | `cublasSgemm_v2` 的数值差分 |
+| 数值 | `gemm.<config>` ×15 | 同一 GEMM 的输出缓冲（sha256 记录）+ 主机端归约 |
+| 数值 | `gemm.cpu_ref_check` | 与**主机 CPU 参考实现**逐元素比对（64³） |
+| heuristics | `heur.<config>` ×15 | 返回的**每一个**算法的全部公开字段 + index 0 逐字段 |
+| 失败 | `err.*` ×4 | 尺寸不符 / 空 handle → 官方实测错误码 |
+| 边界 | `edge.*` ×5 | 官方**不报错**的反直觉输入（见 §14.6） |
+
+代表性配置（`cases/cublas_cases.json` 的 `configs` 段，是探针与基线资产**共用**的 SSOT）：
+
+| 配置 | 形状 | dtype | 布局 | 为什么选它 |
+| --- | --- | --- | --- | --- |
+| `mlp_fp32_4096` | 4096³ | fp32 | ROW | 三层 MLP 的最大矩阵，`nn.Linear` 主力形状 |
+| `mlp_fp16_4096` | 4096³ | fp16 | ROW | 推理主流 dtype，走 Tensor Core 路径（algoId 与 fp32 不同） |
+| `mlp_bf16_4096` | 4096³ | bf16 | ROW | 训练主流 dtype，与 fp16 不是同一族 kernel |
+| `decode_fp16_m1` | 1×4096×4096 | fp16 | ROW | LLM 自回归解码每步一次 GEMV（极端 skinny） |
+| `batch128_fp16` | 128×4096×4096 | fp16 | ROW | 小 batch 推理，split-K 策略与大 m 完全不同 |
+| `small_odd_fp32` | 17³ | fp32 | ROW | 奇数尺寸 → 走 split-K / 通用 kernel |
+| `odd_n33_k65_fp32` | 17×33×65 | fp32 | ROW | 三边都不对齐 → 暴露对齐相关的 heuristics 差异 |
+| `colmajor_fp32_1024` | 1024³ | fp32 | **COL** | cuBLAS 传统列主序；经典 API 的约定 |
+| `transA_fp32_1024` | 1024³ | fp32 | ROW, transA=T | `op(A)=Aᵀ`，权重以转置形式存放 |
+| `transB_fp32_1024` | 1024³ | fp32 | ROW, transB=T | `op(B)=Bᵀ` |
+| `gemv_fp32_4096x1` | 4096×1×4096 | fp32 | ROW | N=1 → 退化成 GEMV（与 m=1 是不同方向） |
+| `ws0_fp32_1024` | 1024³ | fp32 | ROW, **workspace=0** | workspace 上限会**过滤掉** split-K 算法 → 结果列表直接变 |
+| `compute16f_fp16_1024` | 1024³ | fp16 | ROW, **COMPUTE_16F** | 半精度累加器，数值容差必须比 fp32 宽 |
+| `cpu_ref_64` | 64³ | fp32 | ROW | 小到可以在主机上算参考值 |
+| `sgemm_256` | 256³ | fp32 | ROW | 经典 `cublasSgemm_v2` 用 |
+
+### 14.4 heuristics 基线资产
+
+`baselines/cublas_lt_heuristics.json` 是 M2 最重要的产出。对每个配置记录：
+
+* shape / layout / dtype / compute type / **max_workspace_bytes**（会改变结果列表）；
+* `cublasLtMatmulAlgoGetHeuristic` 返回的**每一个**算法的完整字段：
+  `algoId` / `tile_id` / `splitk_num` / `reduction_scheme` / `cta_swizzling` /
+  `custom_option` / `stages_id` / `inner_shape_id` / `cluster_shape_id` /
+  `workspaceSize` / `state` / `wavesCount` / 64 字节不透明描述的 sha256；
+* **`pytorch_selected`**：明确标出 PyTorch 实际会取的那个（index 0）；
+* 官方侧 `cublasLtMatmul` 的**输出 sha256** 与 sum/mean/max_abs/l2。
+
+> ⚠️ 公开头文件里 `cublasLtMatmulAlgo_t` 是**不透明**的（`uint64_t data[8]`），
+> 所以 `tileRows/tileCols/tileK` 这类字段**取不到**；
+> 官方公开途径是 `cublasLtMatmulAlgoConfigGetAttribute` 的
+> `CUBLASLT_ALGO_CONFIG_*`（本基线用的就是它），
+> 其中 tile 表现为**枚举 id**（`CUBLASLT_MATMUL_TILE_*`）而不是三个尺寸。
+
+### 14.5 防假绿：符号归属反查（**本轮的核心防线**）
+
+差分框架最危险的失效模式：「被测段其实又跑了一遍官方」→ 永远全绿。
+本探针把「符号实际归属哪个文件」做成**检查项**：
+
+| 检查项 | 含义 |
+| --- | --- |
+| `own_lt_matmul` | `cublasLtMatmul` 是不是本侧加载的那个 Lt 文件提供的 |
+| `own_lt_heuristic` | `cublasLtMatmulAlgoGetHeuristic` 同上 |
+| `own_lt_algo_cfg` | `cublasLtMatmulAlgoConfigGetAttribute` 同上 |
+| `own_cublas_create` | `cublasCreate_v2` 是不是本侧加载的那个 cuBLAS 文件提供的 |
+| `lt_bound_via_cublas` | **「cuBLAS → cuBLASLt」的跨库绑定**落在哪份 Lt 上 |
+| `isolation_problem_count` | 隔离问题数（0 = 完好） |
+
+`lt_bound_via_cublas` 用 `dlsym(cuBLAS 句柄, "cublasLtMatmul")` + `dladdr` 实现 ——
+它查的是**「cuBLAS 内部真正会用哪个 Lt」**，正是 §5.1 那个洞的检测点。
+
+**行为**（实测）：
+
+* `--isolation-mode strict`（默认）：只要归属错位 → **拒绝产出结果**（退出码 2/5），
+  绝不给出假绿；
+* `--isolation-mode warn`：继续跑，但把归属写进检查项 —— 比较器会看到
+  基线 1 vs 被测 0 → **判 FAIL**。
+
+> 实测反证：把被测侧 cuBLAS 的 `DT_NEEDED` 改回原名（= SA-0014 修之前的形态），
+> 它的跨库绑定立刻落到**原版 Lt** → strict 模式报
+> 「cuBLAS → cuBLASLt 的跨库绑定指向 …/libcublasLt.so.13，不是本侧的 cuBLASLt 副本」
+> 并拒绝产出；warn 模式下 `lt_bound_via_cublas = 0`、`isolation_problem_count = 1`。
+
+### 14.6 官方**反直觉**的实测行为（用例目录已按实测记录）
+
+差分测试的价值就在这里 —— 行为以**官方实测**为准，不以直觉为准：
+
+| 输入 | 官方实测 | 直觉会以为 |
+| --- | --- | --- |
+| `cublasLtMatrixLayoutCreate(rows=0)` | **SUCCESS(0)** | 报错 |
+| `cublasLtMatrixLayoutCreate(ld < cols)` | **SUCCESS(0)**（不校验 ld） | 报错 |
+| `cublasLtMatmulDescCreate(computeType=9999)` | **SUCCESS(0)**（建描述符时不校验枚举） | 报错 |
+| `*SetAttribute(sizeInBytes 不匹配)` | `INVALID_VALUE(7)` | — |
+| `cublasLtMatmul(NULL handle)` | `NOT_INITIALIZED(1)` | 段错误 |
+| `cublasLtMatmulAlgoGetHeuristic`（形状不匹配） | **SUCCESS(0)**，且照样返回 7 个算法 | 报错 |
+| `cublasLtMatmulDescDestroy(NULL)` | **SUCCESS(0)** | 报错 |
+| `cublasLtMatmul(desc=NULL)` | **段错误**（进程直接挂） | 报错 |
+| `cublasSgemm`（无 `_v2` 后缀的遗留符号） | **SUCCESS(0) 但结果全 0** | 正常计算 |
+
+> ⚠️ 最后两条是**静默错误**，比崩溃更危险：
+> 官方 cuBLASLt 在描述符为 NULL 时**段错误** → 差分用例**不能**包含它
+> （否则整个进程挂掉，后面的用例全跑不了）；
+> 而 `.so` 里那个**无后缀**的 `cublasSgemm` 遗留符号（CUDA 13.0 的
+> `cublas_api.h` **只声明**了 `cublasSgemm_v2`）会返回成功但**结果全 0** ——
+> 转发层若绑到它，框架会拿到一份「全零的 GEMM」而不报任何错。
+
+### 14.7 数值判定：容差而不是 bitwise
+
+`AGENTS.md` §7.3：「所有数值测试必须声明容差；**禁止**把 bitwise 一致当作验收标准」。
+因此：
+
+* 输出缓冲的 **sha256 只记录不判定**（`kind=informational`）；
+* 判定走**按 dtype 分档的容差**（`tolerance.json` → `models.cublas_lt_gemm`）：
+  fp32 `rtol=1e-5, atol=1e-4`；fp16 `rtol=1e-3, atol=1e-2`；bf16 `rtol=1e-2, atol=1e-1`；
+* 但**同一段内跑两次必须逐位一致**（`rerun_identical`，要求完全相等）——
+  这是「同一实现的确定性」，与 `models.resnet50` 的 `official_rerun` 同理，
+  **不是**「计算结果的 bitwise 验收」。
+
+实测：官方 GEMM 在同 shape 下**逐位可复现**（同进程两次、跨进程两次都一致，
+连 64 字节不透明算法描述都一样）；64³ 的结果与主机 fp64 参考实现**完全相等**
+（max abs diff = 0.0）。
+
+### 14.8 环境与坑
+
+* **cuBLASLt 需要 primary context**：用 `cuDevicePrimaryCtxRetain` + `cuCtxSetCurrent`；
+  若用 `cuCtxCreate` 建普通上下文，`cublasLtCreate` 直接返回
+  `CUBLAS_STATUS_ALLOC_FAILED(3)`（实测）。
+* **CUDA 13 的驱动 API 要用 `_v2` 变体**：`cuMemAlloc_v2` / `cuMemFree_v2` /
+  `cuMemcpyHtoD_v2` / `cuMemcpyDtoH_v2`；直接调同名导出的旧符号会**段错误**。
+* **不重定位 `DT_STRTAB`**：新名字长度必须 ≤ 原名。
+* **符号版本**：`libcublas.so.13` 与 `libcublasLt.so.13` 的 `.dynstr` 里
+  `"libcublasLt.so.13"` **各只出现一次**，却同时充当 SONAME / NEEDED /
+  VERDEF / VERNEED 的名字 → 只改 SONAME 会改坏版本定义名 →
+  **库直接加载失败**（`version '…' not found`）。
+  必须**成对**改（子库 SONAME + 父库 NEEDED），且用**同一个**新名字。
+  底层的等长写入由共享实现 `elf_soname.patch_copy()`（SA-0014）保证。
+
 > 免责声明：CUDA、NVIDIA 驱动及相关商标、文档受其各自许可协议约束；
 > 本项目与 NVIDIA 无任何隶属或授权关系。
