@@ -151,6 +151,7 @@ fi
 step "③ 共享规范文件的两分支一致性（§10.1）"
 SHARED="AGENTS.md README.md VERSIONS.md .gitignore .gitattributes \
 docs/adr/ADR-001-转发层机制.md docs/adr/ADR-002-自写内核的承载方式.md \
+docs/adr/ADR-003-本地GEMM的语义边界.md \
 docs/versions/manifest.lock \
 scripts/setup_env.sh scripts/run_all.sh scripts/run_container.sh \
 scripts/new_version_branch.sh scripts/build.sh scripts/integration.sh \
