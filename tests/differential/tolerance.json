@@ -1,0 +1,155 @@
+{
+  "schema": "opencuda/differential-tolerance/v1",
+  "version": 1,
+  "reference": "official",
+  "description": [
+    "OpenCuda 差分测试的唯一容差来源（SSOT）。",
+    "比较器 lib/compare.py 与用例目录 cases/cudart_cases.json 必须引用本文件；",
+    "禁止在测试代码里另写一份容差（AGENTS.md §9.2「不允许测试与矩阵漂移」）。",
+    "键名沿用 docs/versions/manifest.lock 的 replaceable_lib_sonames（逐 soname 逐符号）。",
+    "另有「models」段收录**模型级容差档位**（端到端模型跨约 50 层累积误差，",
+    "不能直接套用单阶段符号档位）—— 见 models 段自身的说明。"
+  ],
+  "rules": {
+    "error_code": {
+      "mode": "exact",
+      "note": [
+        "错误码必须完全一致，不能只比 cudaSuccess vs 非 0（AGENTS.md §9.2）。",
+        "比较器会硬校验本项的 mode 必须是 exact —— 若有人把错误码改成带容差的比较，直接报错退出。"
+      ]
+    },
+    "numeric": {
+      "mode": "abs<=atol+rtol*|reference|",
+      "note": [
+        "数值比较一律走容差，不追求 bitwise 一致（AGENTS.md §7.3）。",
+        "reference = 官方基线一侧的取值。"
+      ]
+    },
+    "bytes": {
+      "mode": "sha256-exact",
+      "note": [
+        "字节缓冲用 sha256 精确比对，但仅用于「纯数据搬运」用例（memcpy 往返）。",
+        "搬运不含任何算术，字节必须一致；数值层面的容差信号由同一缓冲的 sum/mean/max 归约提供。",
+        "这不是把「计算结果 bitwise 一致」当验收标准（AGENTS.md §7.3 禁止的是后者）。"
+      ]
+    },
+    "string": {
+      "mode": "exact",
+      "note": "字符串（设备名、错误名/描述）逐字符比对。"
+    },
+    "informational": {
+      "mode": "record-only",
+      "note": [
+        "只记录、不参与判定（如 event 计时）。",
+        "计时天然不可复现，比它没有意义；性能是 M6 的独立议题（AGENTS.md §7.1）。"
+      ]
+    }
+  },
+  "defaults": {
+    "numeric": { "rtol": 1.0e-06, "atol": 1.0e-06 }
+  },
+  "libraries": {
+    "libcudart.so.13": {
+      "numeric": { "rtol": 0.0, "atol": 0.0 },
+      "note": "本轮差分只覆盖 libcudart（AGENTS.md §1.13 的 M0 验收条件：至少一个 libcudart 符号）。",
+      "symbols": {
+        "cudaRuntimeGetVersion":  { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaDriverGetVersion":   { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaGetDeviceCount":     { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaDeviceGetAttribute": { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaGetDeviceProperties":{ "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaMalloc":             { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaFree":               { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaMemset":             { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaMemcpy":             { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-03 } },
+        "cudaMemcpyAsync":        { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-03 } },
+        "cudaStreamCreate":       { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaStreamDestroy":      { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaStreamSynchronize":  { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaEventCreate":        { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaEventRecord":        { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaEventSynchronize":   { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaEventElapsedTime":   { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaEventDestroy":       { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaGetLastError":       { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaPeekAtLastError":    { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaGetErrorName":       { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaGetErrorString":     { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaSetDevice":          { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaGetDevice":          { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaDeviceSynchronize":  { "numeric": { "rtol": 0.0, "atol": 0.0 } },
+        "cudaDeviceReset":        { "numeric": { "rtol": 0.0, "atol": 0.0 } }
+      }
+    },
+    "libcublas.so.13":     { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
+    "libcublasLt.so.13":   { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
+    "libcufft.so.12":      { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
+    "libcurand.so.10":     { "numeric": { "rtol": 0.0, "atol": 0.0 }, "symbols": {} },
+    "libcusparse.so.12":   { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
+    "libcusolver.so.12":   { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
+    "libcufile.so.0":      { "numeric": { "rtol": 0.0, "atol": 0.0 }, "symbols": {} },
+    "libnvrtc.so.13":      { "numeric": { "rtol": 0.0, "atol": 0.0 }, "symbols": {} },
+    "libnvjitlink.so.13":  { "numeric": { "rtol": 0.0, "atol": 0.0 }, "symbols": {} },
+    "libnvtx.so.13":       { "numeric": { "rtol": 0.0, "atol": 0.0 }, "symbols": {} },
+    "libcupti.so.13":      { "numeric": { "rtol": 0.0, "atol": 0.0 }, "symbols": {} },
+    "libcudnn.so.9":       { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
+    "libnccl.so.2":        { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} },
+    "libcusparseLt.so.0":  { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} }
+  },
+  "models": {
+    "resnet50_imagenet1k_v1": {
+      "logits": { "rtol": 1.0e-05, "atol": 1.0e-03 },
+      "features": { "rtol": 1.0e-05, "atol": 1.0e-05 },
+      "top1_class": { "exact": true },
+      "top5_prob": { "rtol": 1.0e-03, "atol": 1.0e-04 },
+
+      "artifacts_index": {
+        "logits": "numeric",
+        "features": "numeric",
+        "top1_class": "exact",
+        "top5_prob": "numeric"
+      },
+      "numeric_rule": "abs<=atol+rtol*|reference|  （与 rules.numeric.mode 逐字一致 —— 不另起一套比较规则）",
+      "official_rerun": { "rtol": 0.0, "atol": 0.0, "exact": true },
+      "official_rerun_note": [
+        "官方 ↔ 官方 复跑必须**逐位一致**（bit-exact）；上面的容差只用于「官方 ↔ OpenCuda」的跨实现比较。",
+        "与 AGENTS.md §7.3「禁止把 bitwise 一致当作验收标准」不冲突：那条约束针对的是**计算结果**，",
+        "而「同一份官方实现的两次复跑」本来就必须是确定性的 —— 这里比较的是**同一实现的确定性**，不是数值精度。"
+      ],
+      "derivation": {
+        "source": "tests/models/resnet50_imagenet1k_v1.json",
+        "key": "tolerance.derivation",
+        "note": [
+          "推导依据在 E5 的规格文件里（它用「本次运行实际加载的库」反查本文件的逐库逐符号档位，",
+          "取上界后按 artifact 性质分档）。本文件**只引用、不复制**那份推导 —— 避免出现第二份容差真相。",
+          "若 E5 的声明与本文件不一致，请报告给 PM，由 PM 裁决（E4 不改 tests/models/，那是 E5 的白名单）。"
+        ]
+      },
+      "entry_shape": {
+        "numeric": "{\"rtol\": <float>, \"atol\": <float>}  → 按 rules.numeric 的规则比较",
+        "exact": "{\"exact\": true} → 逐位/逐字符一致，不设容差（离散结果）"
+      },
+      "note": [
+        "本段由 PM 决策采用（Option ①）：模型级档位必须落在**这一份**文件里，",
+        "否则会出现「E5 规格文件一份 + E4 容差文件一份」两份真相，违反 AGENTS.md §9.2。",
+        "artifact 的档位以**模型条目的顶层键**给出（logits / features / top1_class / top5_prob），",
+        "这样 E5 的 run_baseline.py（values.update(model_entry)）能**自动优先采用**本段，",
+        "不需要改动 E5 的任何代码 —— 这是「前向兼容」的既定约定（见 E5 规格 tolerance.note）。",
+        "其余键（artifacts_index / numeric_rule / official_rerun / derivation / note）是元信息，",
+        "不参与数值判定。"
+      ]
+    }
+  },
+  "coverage": {
+    "note": [
+      "本文件同时是 coverage.csv 的 tolerance 字段的上游（AGENTS.md §9.2）。",
+      "E4 不写 coverage.csv（那是 PM 的白名单，AGENTS.md §1.5 第 9 步）。",
+      "PM 更新 coverage.csv 时应从本文件取值，避免两处漂移。"
+    ],
+    "libcudart.so.13": {
+      "cudaMalloc": "rtol=0,atol=0",
+      "cudaMemcpy": "rtol=1e-05,atol=1e-03",
+      "cudaMemcpyAsync": "rtol=1e-05,atol=1e-03"
+    }
+  }
+}

@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""libcudart 差分探针（E4 · 差分测试框架 Agent）。
+
+作用
+----
+用**绝对路径**加载**一份** CUDA Runtime 共享对象，执行一条**固定且确定**的调用
+序列，把每次调用的返回值与输出记录成 JSON。比较器随后拿「官方基线」与
+「被测实现」两份 JSON 做逐项比对（`lib/compare.py`）。
+
+设计约束
+--------
+1. **按绝对路径加载**：框架必须能分别加载「官方那份」和「被测那份」，
+   不能依赖 ``LD_LIBRARY_PATH`` 的隐式解析顺序。
+2. **同一调用序列**：所有用例由 ``cases/cudart_cases.json`` 驱动，
+   探针产出的检查项必须与目录**逐项一致**（多一项 / 少一项 / 类型不符 → 判 FAIL），
+   杜绝「用例与实现漂移」。
+3. **只测公开行为**：调用的是公开头文件里声明的 API；不反编译、不看实现细节
+   （净室，`AGENTS.md` §7.2）。
+4. **可判定性**：每项检查都带一个 kind —— ``error_code``（完全一致）/
+   ``numeric``（带容差）/ ``bytes`` / ``string`` / ``informational``（只记录）。
+5. **防假阴性**：加载后用 ``dladdr()`` 反查**真正被加载**的那个文件路径；
+   若两次加载拿到的是同一个对象（例如 glibc 按 DT_SONAME 去重），
+   上层会立刻发现并中止，而不是「跑两遍基线还全绿」。
+
+用法
+----
+    python3 probe_cudart.py --lib /abs/path/libcudart.so.13 --out result.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import math
+import os
+import struct
+import sys
+import traceback
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+# ── CUDA 13.0 公开 ABI 常量 ───────────────────────────────────────────────
+# 来源：/usr/local/cuda-13.0/include/driver_types.h（公开头文件，只抄声明/枚举值）
+CUDA_MEMCPY_HOST_TO_HOST = 0
+CUDA_MEMCPY_HOST_TO_DEVICE = 1
+CUDA_MEMCPY_DEVICE_TO_HOST = 2
+CUDA_MEMCPY_DEVICE_TO_DEVICE = 3
+CUDA_MEMCPY_DEFAULT = 4
+
+# cudaDevAttr*（driver_types.h）
+ATTR_MAX_THREADS_PER_BLOCK = 1
+ATTR_WARP_SIZE = 10
+ATTR_CLOCK_RATE = 13
+ATTR_MULTI_PROCESSOR_COUNT = 16
+ATTR_INTEGRATED = 18
+ATTR_COMPUTE_MODE = 20
+ATTR_CONCURRENT_KERNELS = 31
+ATTR_MEMORY_CLOCK_RATE = 36
+ATTR_GLOBAL_MEMORY_BUS_WIDTH = 37
+ATTR_L2_CACHE_SIZE = 38
+ATTR_ASYNC_ENGINE_COUNT = 40
+ATTR_COMPUTE_CAPABILITY_MAJOR = 75
+ATTR_COMPUTE_CAPABILITY_MINOR = 76
+
+# struct cudaDeviceProp（driver_types.h, CUDA 13.0）
+# 字段偏移由 gcc + offsetof 实测得出（见 README「ABI 常量与其实测方式」）：
+#   sizeof(struct cudaDeviceProp) = 1008
+#   name=0  totalGlobalMem=288  major=360  minor=364  multiProcessorCount=384
+CUDA_DEVICE_PROP_SIZE = 1008
+OFF_NAME = 0
+OFF_TOTAL_GLOBAL_MEM = 288
+OFF_MAJOR = 360
+OFF_MINOR = 364
+OFF_MULTI_PROCESSOR_COUNT = 384
+
+# ── 探针参数（固定，保证两侧调用序列完全一致）────────────────────────────
+N_MEM = 4096
+N_F32 = 1024
+N_ASYNC = 4096
+N_WORK_BYTES = 1 << 20
+
+
+class MissingSymbol(RuntimeError):
+    """被测库没有导出该符号。"""
+
+
+class ProbeError(RuntimeError):
+    """探针自身的问题（加载失败 / 用例执行异常）。"""
+
+
+# ── 检查项构造 ───────────────────────────────────────────────────────────
+def err(name: str, rc: int) -> Tuple[str, str, Any]:
+    return (name, "error_code", int(rc))
+
+
+def num(name: str, value: Any) -> Tuple[str, str, Any]:
+    return (name, "numeric", float(value))
+
+
+def byt(name: str, payload: bytes) -> Tuple[str, str, Any]:
+    return (name, "bytes", {"sha256": hashlib.sha256(payload).hexdigest(), "len": len(payload)})
+
+
+def strv(name: str, value: str) -> Tuple[str, str, Any]:
+    return (name, "string", value)
+
+
+def inf(name: str, value: Any) -> Tuple[str, str, Any]:
+    return (name, "informational", value)
+
+
+# ── dladdr：确认「真正被加载」的是哪个文件 ───────────────────────────────
+class _DlInfo(ctypes.Structure):
+    _fields_ = [
+        ("dli_fname", ctypes.c_char_p),
+        ("dli_fbase", ctypes.c_void_p),
+        ("dli_sname", ctypes.c_char_p),
+        ("dli_saddr", ctypes.c_void_p),
+    ]
+
+
+def _dladdr_fname(address: int) -> Optional[str]:
+    """返回该函数地址所属的共享对象文件路径（用于证明两份库确实是两个对象）。"""
+    try:
+        libc = ctypes.CDLL(None)
+        dladdr = libc.dladdr
+    except (OSError, AttributeError):
+        try:
+            dladdr = ctypes.CDLL("libdl.so.2").dladdr
+        except (OSError, AttributeError):
+            return None
+    dladdr.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DlInfo)]
+    dladdr.restype = ctypes.c_int
+    info = _DlInfo()
+    if dladdr(ctypes.c_void_p(address), ctypes.byref(info)) == 0:
+        return None
+    if not info.dli_fname:
+        return None
+    return info.dli_fname.decode("utf-8", "replace")
+
+
+# ── 符号绑定 ─────────────────────────────────────────────────────────────
+class Api:
+    """按需绑定 CUDA Runtime 符号，缺失时给出明确错误。"""
+
+    def __init__(self, lib: ctypes.CDLL) -> None:
+        self.lib = lib
+        self._cache: Dict[str, Any] = {}
+
+    def fn(self, name: str, argtypes: Sequence[Any], restype: Any = ctypes.c_int) -> Any:
+        if name in self._cache:
+            return self._cache[name]
+        try:
+            func = getattr(self.lib, name)
+        except AttributeError as exc:
+            raise MissingSymbol(
+                f"被测库未导出符号 {name} —— 差分测试无法进行（这是替换面/ABI 的硬问题）"
+            ) from exc
+        func.argtypes = list(argtypes)
+        func.restype = restype
+        self._cache[name] = func
+        return func
+
+    # 常用符号（集中声明，避免用例里散落原型）
+    def cudaRuntimeGetVersion(self):  # noqa: N802
+        return self.fn("cudaRuntimeGetVersion", [ctypes.POINTER(ctypes.c_int)])
+
+    def cudaDriverGetVersion(self):  # noqa: N802
+        return self.fn("cudaDriverGetVersion", [ctypes.POINTER(ctypes.c_int)])
+
+    def cudaGetDeviceCount(self):  # noqa: N802
+        return self.fn("cudaGetDeviceCount", [ctypes.POINTER(ctypes.c_int)])
+
+    def cudaGetDeviceProperties(self):  # noqa: N802
+        return self.fn("cudaGetDeviceProperties", [ctypes.c_void_p, ctypes.c_int])
+
+    def cudaDeviceGetAttribute(self):  # noqa: N802
+        return self.fn(
+            "cudaDeviceGetAttribute", [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int]
+        )
+
+    def cudaMalloc(self):  # noqa: N802
+        return self.fn("cudaMalloc", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t])
+
+    def cudaFree(self):  # noqa: N802
+        return self.fn("cudaFree", [ctypes.c_void_p])
+
+    def cudaMemset(self):  # noqa: N802
+        return self.fn("cudaMemset", [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t])
+
+    def cudaMemcpy(self):  # noqa: N802
+        return self.fn("cudaMemcpy", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int])
+
+    def cudaMemcpyAsync(self):  # noqa: N802
+        return self.fn(
+            "cudaMemcpyAsync",
+            [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p],
+        )
+
+    def cudaStreamCreate(self):  # noqa: N802
+        return self.fn("cudaStreamCreate", [ctypes.POINTER(ctypes.c_void_p)])
+
+    def cudaStreamDestroy(self):  # noqa: N802
+        return self.fn("cudaStreamDestroy", [ctypes.c_void_p])
+
+    def cudaStreamSynchronize(self):  # noqa: N802
+        return self.fn("cudaStreamSynchronize", [ctypes.c_void_p])
+
+    def cudaEventCreate(self):  # noqa: N802
+        return self.fn("cudaEventCreate", [ctypes.POINTER(ctypes.c_void_p)])
+
+    def cudaEventRecord(self):  # noqa: N802
+        return self.fn("cudaEventRecord", [ctypes.c_void_p, ctypes.c_void_p])
+
+    def cudaEventSynchronize(self):  # noqa: N802
+        return self.fn("cudaEventSynchronize", [ctypes.c_void_p])
+
+    def cudaEventElapsedTime(self):  # noqa: N802
+        return self.fn("cudaEventElapsedTime", [ctypes.POINTER(ctypes.c_float), ctypes.c_void_p, ctypes.c_void_p])
+
+    def cudaEventDestroy(self):  # noqa: N802
+        return self.fn("cudaEventDestroy", [ctypes.c_void_p])
+
+    def cudaGetLastError(self):  # noqa: N802
+        return self.fn("cudaGetLastError", [])
+
+    def cudaPeekAtLastError(self):  # noqa: N802
+        return self.fn("cudaPeekAtLastError", [])
+
+    def cudaGetErrorName(self):  # noqa: N802
+        return self.fn("cudaGetErrorName", [ctypes.c_int], ctypes.c_char_p)
+
+    def cudaGetErrorString(self):  # noqa: N802
+        return self.fn("cudaGetErrorString", [ctypes.c_int], ctypes.c_char_p)
+
+    def cudaSetDevice(self):  # noqa: N802
+        return self.fn("cudaSetDevice", [ctypes.c_int])
+
+    def cudaDeviceSynchronize(self):  # noqa: N802
+        return self.fn("cudaDeviceSynchronize", [])
+
+    def clear_last_error(self) -> None:
+        """用例之间清掉粘滞错误，保证调用序列与两侧完全一致。"""
+        try:
+            self.cudaGetLastError()
+        except MissingSymbol:
+            pass
+
+
+# ── 用例实现 ─────────────────────────────────────────────────────────────
+CaseImpl = Callable[[Api], List[Tuple[str, str, Any]]]
+
+
+def case_runtime_version(api: Api) -> List[Tuple[str, str, Any]]:
+    v = ctypes.c_int(0)
+    rc = api.cudaRuntimeGetVersion()(ctypes.byref(v))
+    return [err("rc", rc), num("runtime_version", v.value)]
+
+
+def case_runtime_driver_version(api: Api) -> List[Tuple[str, str, Any]]:
+    v = ctypes.c_int(0)
+    rc = api.cudaDriverGetVersion()(ctypes.byref(v))
+    return [err("rc", rc), num("driver_version", v.value)]
+
+
+def case_device_count(api: Api) -> List[Tuple[str, str, Any]]:
+    n = ctypes.c_int(0)
+    rc = api.cudaGetDeviceCount()(ctypes.byref(n))
+    return [err("rc", rc), num("count", n.value)]
+
+
+def case_device_properties(api: Api) -> List[Tuple[str, str, Any]]:
+    buf = ctypes.create_string_buffer(CUDA_DEVICE_PROP_SIZE)
+    rc = api.cudaGetDeviceProperties()(buf, 0)
+    raw = buf.raw
+    name = raw[OFF_NAME:OFF_NAME + 256].split(b"\x00", 1)[0].decode("utf-8", "replace")
+    return [
+        err("rc", rc),
+        strv("name", name),
+        num("major", struct.unpack_from("<i", raw, OFF_MAJOR)[0]),
+        num("minor", struct.unpack_from("<i", raw, OFF_MINOR)[0]),
+        num("sm_count", struct.unpack_from("<i", raw, OFF_MULTI_PROCESSOR_COUNT)[0]),
+        num("total_global_mem", struct.unpack_from("<Q", raw, OFF_TOTAL_GLOBAL_MEM)[0]),
+    ]
+
+
+_ATTRS = [
+    ("cc_major", ATTR_COMPUTE_CAPABILITY_MAJOR),
+    ("cc_minor", ATTR_COMPUTE_CAPABILITY_MINOR),
+    ("sm_count", ATTR_MULTI_PROCESSOR_COUNT),
+    ("max_threads_per_block", ATTR_MAX_THREADS_PER_BLOCK),
+    ("warp_size", ATTR_WARP_SIZE),
+    ("clock_rate_khz", ATTR_CLOCK_RATE),
+    ("memory_clock_khz", ATTR_MEMORY_CLOCK_RATE),
+    ("bus_width_bits", ATTR_GLOBAL_MEMORY_BUS_WIDTH),
+    ("l2_cache_bytes", ATTR_L2_CACHE_SIZE),
+    ("concurrent_kernels", ATTR_CONCURRENT_KERNELS),
+    ("async_engine_count", ATTR_ASYNC_ENGINE_COUNT),
+    ("integrated", ATTR_INTEGRATED),
+    ("compute_mode", ATTR_COMPUTE_MODE),
+]
+
+
+def case_device_attributes(api: Api) -> List[Tuple[str, str, Any]]:
+    out: List[Tuple[str, str, Any]] = []
+    ok = 0
+    first_rc: Optional[int] = None
+    values: Dict[str, int] = {}
+    for name, attr in _ATTRS:
+        v = ctypes.c_int(0)
+        rc = api.cudaDeviceGetAttribute()(ctypes.byref(v), attr, 0)
+        if first_rc is None:
+            first_rc = rc
+        if rc == 0:
+            ok += 1
+            values[name] = v.value
+        else:
+            values[name] = 0
+    out.append(err("rc", first_rc if first_rc is not None else -1))
+    out.append(num("attr_ok_count", ok))
+    for name, _ in _ATTRS:
+        out.append(num(name, values[name]))
+    return out
+
+
+def case_malloc_memset_copy(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    p = ctypes.c_void_p(0)
+    rc_m = api.cudaMalloc()(ctypes.byref(p), N_MEM)
+    rc_s = -1
+    rc_c = -1
+    buf = (ctypes.c_ubyte * N_MEM)()
+    if rc_m == 0:
+        rc_s = api.cudaMemset()(p, 0x5A, N_MEM)
+        rc_c = api.cudaMemcpy()(buf, p, N_MEM, CUDA_MEMCPY_DEVICE_TO_HOST)
+        api.cudaFree()(p)
+    return [
+        err("rc", rc_c),
+        err("malloc_rc", rc_m),
+        err("memset_rc", rc_s),
+        err("memcpy_rc", rc_c),
+        num("ptr_nonnull", 1 if p.value else 0),
+        byt("buffer", bytes(buf)),
+    ]
+
+
+def case_roundtrip_f32(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    host = (ctypes.c_float * N_F32)()
+    for i in range(N_F32):
+        host[i] = ((i * 37) % 251 - 125) / 8.0
+    nbytes = ctypes.sizeof(host)
+    d = ctypes.c_void_p(0)
+    rc_m = api.cudaMalloc()(ctypes.byref(d), nbytes)
+    rc_h = -1
+    rc_d = -1
+    out = (ctypes.c_float * N_F32)()
+    if rc_m == 0:
+        rc_h = api.cudaMemcpy()(d, host, nbytes, CUDA_MEMCPY_HOST_TO_DEVICE)
+        rc_d = api.cudaMemcpy()(out, d, nbytes, CUDA_MEMCPY_DEVICE_TO_HOST)
+        api.cudaFree()(d)
+    vals = list(out)
+    total = math.fsum(vals)
+    return [
+        err("rc", rc_d),
+        err("h2d_rc", rc_h),
+        err("d2h_rc", rc_d),
+        byt("buffer", bytes(out)),
+        num("sum", total),
+        num("mean", total / N_F32),
+        num("max_abs", max((abs(v) for v in vals), default=0.0)),
+    ]
+
+
+def case_async_stream_copy(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    host = (ctypes.c_ubyte * N_ASYNC)()
+    for i in range(N_ASYNC):
+        host[i] = (i * 31) & 0xFF
+    d = ctypes.c_void_p(0)
+    stream = ctypes.c_void_p(0)
+    rc_m = api.cudaMalloc()(ctypes.byref(d), N_ASYNC)
+    rc_sc = api.cudaStreamCreate()(ctypes.byref(stream))
+    rc_h = -1
+    rc_d = -1
+    rc_sync = -1
+    out = (ctypes.c_ubyte * N_ASYNC)()
+    if rc_m == 0 and rc_sc == 0:
+        rc_h = api.cudaMemcpyAsync()(d, host, N_ASYNC, CUDA_MEMCPY_HOST_TO_DEVICE, stream)
+        rc_d = api.cudaMemcpyAsync()(out, d, N_ASYNC, CUDA_MEMCPY_DEVICE_TO_HOST, stream)
+        rc_sync = api.cudaStreamSynchronize()(stream)
+        api.cudaStreamDestroy()(stream)
+        api.cudaFree()(d)
+    return [
+        err("rc", rc_sync),
+        err("stream_create_rc", rc_sc),
+        err("h2d_rc", rc_h),
+        err("d2h_rc", rc_d),
+        err("sync_rc", rc_sync),
+        byt("buffer", bytes(out)),
+        num("sum", float(sum(out))),
+    ]
+
+
+def case_stream_event_timing(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    e0 = ctypes.c_void_p(0)
+    e1 = ctypes.c_void_p(0)
+    rc_e0 = api.cudaEventCreate()(ctypes.byref(e0))
+    rc_e1 = api.cudaEventCreate()(ctypes.byref(e1))
+    rc_r0 = api.cudaEventRecord()(e0, None)
+    d = ctypes.c_void_p(0)
+    if api.cudaMalloc()(ctypes.byref(d), N_WORK_BYTES) == 0:
+        api.cudaMemset()(d, 1, N_WORK_BYTES)
+        api.cudaDeviceSynchronize()()
+        api.cudaFree()(d)
+    rc_r1 = api.cudaEventRecord()(e1, None)
+    rc_s = api.cudaEventSynchronize()(e1)
+    ms = ctypes.c_float(0.0)
+    rc_el = api.cudaEventElapsedTime()(ctypes.byref(ms), e0, e1)
+    api.cudaEventDestroy()(e0)
+    api.cudaEventDestroy()(e1)
+    return [
+        err("rc", rc_el),
+        err("event_create_rc", rc_e0 if rc_e0 == 0 else rc_e1),
+        err("record_rc", rc_r1),
+        err("sync_rc", rc_s),
+        inf("elapsed_ms", float(ms.value)),
+    ]
+
+
+def case_mem_malloc_zero(api: Api) -> List[Tuple[str, str, Any]]:
+    """官方 CUDA 13.0 对 size=0 **返回 cudaSuccess**（实测，非假设）。
+
+    这是最容易「按直觉写错」的一处：实现者很容易理所当然地认为 size=0 必须报错。
+    差分测试的价值就在这里 —— 以官方实测行为为准，而不是以直觉为准
+    （AGENTS.md §6.1 第 5 条：行为以「官方实现 + 容差」为准）。
+    """
+    api.clear_last_error()
+    p = ctypes.c_void_p(0)
+    rc = api.cudaMalloc()(ctypes.byref(p), 0)
+    return [err("rc", rc), num("ptr_nonnull", 1 if p.value else 0)]
+
+
+def case_err_malloc_oversized(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    p = ctypes.c_void_p(0)
+    rc = api.cudaMalloc()(ctypes.byref(p), 1 << 62)
+    if rc == 0 and p.value:  # 官方竟然成功 → 立刻释放，避免占显存
+        api.cudaFree()(p)
+    return [err("rc", rc)]
+
+
+def case_err_set_invalid_device(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    rc = api.cudaSetDevice()(9999)
+    api.cudaSetDevice()(0)  # 复位，保证后续用例的调用序列一致
+    return [err("rc", rc)]
+
+
+def case_err_memcpy_invalid_direction(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    src = (ctypes.c_ubyte * 16)()
+    dst = (ctypes.c_ubyte * 16)()
+    rc = api.cudaMemcpy()(dst, src, 16, 99)
+    return [err("rc", rc)]
+
+
+def case_err_memcpy_null_pointer(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    rc = api.cudaMemcpy()(None, None, 16, CUDA_MEMCPY_HOST_TO_DEVICE)
+    return [err("rc", rc)]
+
+
+def case_err_last_error(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    p = ctypes.c_void_p(0)
+    api.cudaMalloc()(ctypes.byref(p), 0)  # 触发一次失败
+    peek = api.cudaPeekAtLastError()()
+    get1 = api.cudaGetLastError()()
+    get2 = api.cudaGetLastError()()
+    return [
+        err("rc", get1),
+        err("peek_rc", peek),
+        err("get_rc", get1),
+        err("get_again_rc", get2),
+    ]
+
+
+def case_err_error_name_and_string(api: Api) -> List[Tuple[str, str, Any]]:
+    api.clear_last_error()
+    name = api.cudaGetErrorName()(1)
+    message = api.cudaGetErrorString()(1)
+    rc = api.cudaGetLastError()()
+    return [
+        err("rc", rc),
+        strv("name", name.decode("utf-8", "replace") if name else ""),
+        strv("message", message.decode("utf-8", "replace") if message else ""),
+    ]
+
+
+def case_err_device_sync_after_invalid_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaSetDevice(9999) 失败后，当前设备**不变**，随后的同步仍然成功（实测）。
+
+    记录两件事：set 本身必须报 cudaErrorInvalidDevice(101)，
+    且同步必须仍返回成功 —— 若实现把运行时留在非法状态，这里就会暴露。
+    """
+    api.clear_last_error()
+    rc_set = api.cudaSetDevice()(9999)
+    rc = api.cudaDeviceSynchronize()()
+    api.cudaSetDevice()(0)
+    return [err("rc", rc), err("set_rc", rc_set)]
+
+
+CASE_IMPLS: Dict[str, CaseImpl] = {
+    "runtime.version": case_runtime_version,
+    "runtime.driver_version": case_runtime_driver_version,
+    "device.count": case_device_count,
+    "device.properties": case_device_properties,
+    "device.attributes": case_device_attributes,
+    "mem.malloc_memset_copy": case_malloc_memset_copy,
+    "mem.roundtrip_f32": case_roundtrip_f32,
+    "mem.async_stream_copy": case_async_stream_copy,
+    "stream.event_timing": case_stream_event_timing,
+    "mem.malloc_zero_size": case_mem_malloc_zero,
+    "err.malloc_oversized": case_err_malloc_oversized,
+    "err.set_invalid_device": case_err_set_invalid_device,
+    "err.memcpy_invalid_direction": case_err_memcpy_invalid_direction,
+    "err.memcpy_null_pointer": case_err_memcpy_null_pointer,
+    "err.last_error_propagation": case_err_last_error,
+    "err.error_name_and_string": case_err_error_name_and_string,
+    "err.device_sync_after_invalid_device": case_err_device_sync_after_invalid_device,
+}
+
+
+# ── 探针主体 ─────────────────────────────────────────────────────────────
+def sha256_file(path: str) -> Optional[str]:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def run_probe(lib_path: str, catalogue: Dict[str, Any]) -> Dict[str, Any]:
+    """加载 lib_path 并执行目录里的全部用例，返回结果文档。"""
+    real = os.path.realpath(lib_path)
+    try:
+        lib = ctypes.CDLL(lib_path, mode=os.RTLD_NOW | os.RTLD_LOCAL)
+    except OSError as exc:
+        raise ProbeError(f"无法加载 {lib_path}: {exc}") from exc
+
+    api = Api(lib)
+    identity: Dict[str, Any] = {
+        "requested_path": lib_path,
+        "real_path": real,
+        "sha256": sha256_file(real),
+        "size": os.path.getsize(real) if os.path.exists(real) else None,
+    }
+    # dladdr 反查：证明「真正被加载」的是哪份文件
+    try:
+        probe_sym = api.fn("cudaGetDeviceCount", [ctypes.POINTER(ctypes.c_int)])
+        addr = ctypes.cast(probe_sym, ctypes.c_void_p).value
+        identity["dladdr_fname"] = _dladdr_fname(addr) if addr else None
+        identity["dladdr_fbase"] = None
+    except Exception as exc:  # pragma: no cover - 只用于诊断
+        identity["dladdr_fname"] = None
+        identity["dladdr_error"] = str(exc)
+
+    cases_out: List[Dict[str, Any]] = []
+    for spec in catalogue["cases"]:
+        cid = spec["id"]
+        impl = CASE_IMPLS.get(cid)
+        record: Dict[str, Any] = {
+            "id": cid,
+            "library": spec.get("library", catalogue.get("library")),
+            "symbol": spec["symbol"],
+            "title": spec.get("title", cid),
+            "expect": spec.get("expect", "success"),
+            "expect_error_code": spec.get("expect_error_code"),
+            "tags": spec.get("tags", []),
+            "status": "ok",
+            "error": None,
+            "checks": {},
+        }
+        if impl is None:
+            record["status"] = "error"
+            record["error"] = f"探针没有实现该用例：{cid}"
+            cases_out.append(record)
+            continue
+        try:
+            results = impl(api)
+        except MissingSymbol as exc:
+            record["status"] = "error"
+            record["error"] = str(exc)
+            cases_out.append(record)
+            continue
+        except Exception as exc:  # noqa: BLE001 - 用例异常必须留证据
+            record["status"] = "error"
+            record["error"] = f"{type(exc).__name__}: {exc}"
+            record["traceback"] = traceback.format_exc()
+            cases_out.append(record)
+            continue
+        for name, kind, value in results:
+            record["checks"][name] = {"kind": kind, "value": value}
+        cases_out.append(record)
+
+    return {
+        "schema": "opencuda/differential-probe/v1",
+        "library_under_test": identity,
+        "catalogue_version": catalogue.get("version"),
+        "cases": cases_out,
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="libcudart 差分探针")
+    ap.add_argument("--lib", required=True, help="要加载的 CUDA Runtime 共享对象绝对路径")
+    ap.add_argument("--cases", required=True, help="用例目录 JSON")
+    ap.add_argument("--out", required=True, help="结果 JSON 输出路径")
+    args = ap.parse_args(argv)
+
+    with open(args.cases, "r", encoding="utf-8") as fh:
+        catalogue = json.load(fh)
+
+    try:
+        doc = run_probe(args.lib, catalogue)
+    except (ProbeError, MissingSymbol) as exc:
+        print(f"[probe] 致命错误：{exc}", file=sys.stderr)
+        return 2
+
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2, ensure_ascii=False, sort_keys=False)
+        fh.write("\n")
+    print(f"[probe] {args.lib} -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

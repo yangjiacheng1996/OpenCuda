@@ -1,0 +1,293 @@
+{
+  "schema": "opencuda/differential-cases/v1",
+  "version": 1,
+  "library": "libcudart.so.13",
+  "description": [
+    "libcudart 差分用例目录（SSOT）。",
+    "probe_cudart.py 按本目录执行用例并记录检查项；compare.py 按本目录 + tolerance.json 判定。",
+    "「checks」列出该用例必须产出的检查项；探针若少产/多产/类型不符 → 直接判 FAIL（防止用例与实现漂移）。",
+    "expect_error_code 是「官方实现实测到的错误码」（AGENTS.md §11.4 判定顺序第 3 级：差分测试的实测行为）。",
+    "比较器会同时校验：(a) 被测侧错误码 == 官方基线错误码（完全一致）；",
+    "                (b) 官方基线错误码 == 本目录的 expect_error_code（官方基线自检）。"
+  ],
+  "kinds": {
+    "error_code": "cudaError_t 返回值 —— 完全一致，不带容差",
+    "numeric": "数值输出 —— 按 tolerance.json 的 rtol/atol 判定",
+    "bytes": "字节缓冲 —— sha256 精确比对（纯数据搬运用例）",
+    "string": "字符串 —— 逐字符比对",
+    "informational": "只记录不判定（如计时）"
+  },
+  "cases": [
+    {
+      "id": "runtime.version",
+      "symbol": "cudaRuntimeGetVersion",
+      "title": "CUDA Runtime 版本",
+      "purpose": "确认被测库确实是 CUDA 13.0 运行时（版本号漂移 = 拿错库）",
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "runtime_version", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.driver_version",
+      "symbol": "cudaDriverGetVersion",
+      "title": "Driver API 版本",
+      "purpose": "确认两侧连的是同一个宿主驱动（WSL 宿主注入的 617.14）",
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "driver_version", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "device.count",
+      "symbol": "cudaGetDeviceCount",
+      "title": "可见设备数",
+      "purpose": "设备枚举行为一致",
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "count", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "device.properties",
+      "symbol": "cudaGetDeviceProperties",
+      "title": "设备属性（struct cudaDeviceProp）",
+      "purpose": [
+        "ABI 敏感点：结构体布局一旦不一致，major/minor/name 会直接读错（AGENTS.md §11.3）。",
+        "本用例用官方头文件实测出的字段偏移读取，不复制结构体定义。"
+      ],
+      "tags": ["numeric", "string", "abi"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "name", "kind": "string" },
+        { "name": "major", "kind": "numeric" },
+        { "name": "minor", "kind": "numeric" },
+        { "name": "sm_count", "kind": "numeric" },
+        { "name": "total_global_mem", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "device.attributes",
+      "symbol": "cudaDeviceGetAttribute",
+      "title": "设备属性（cudaDeviceGetAttribute 子集）",
+      "purpose": "不依赖结构体布局的设备能力查询；数值逐项比对",
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "attr_ok_count", "kind": "numeric" },
+        { "name": "cc_major", "kind": "numeric" },
+        { "name": "cc_minor", "kind": "numeric" },
+        { "name": "sm_count", "kind": "numeric" },
+        { "name": "max_threads_per_block", "kind": "numeric" },
+        { "name": "warp_size", "kind": "numeric" },
+        { "name": "clock_rate_khz", "kind": "numeric" },
+        { "name": "memory_clock_khz", "kind": "numeric" },
+        { "name": "bus_width_bits", "kind": "numeric" },
+        { "name": "l2_cache_bytes", "kind": "numeric" },
+        { "name": "concurrent_kernels", "kind": "numeric" },
+        { "name": "async_engine_count", "kind": "numeric" },
+        { "name": "integrated", "kind": "numeric" },
+        { "name": "compute_mode", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "mem.malloc_memset_copy",
+      "symbol": "cudaMalloc",
+      "title": "cudaMalloc → cudaMemset → cudaMemcpy 往返",
+      "purpose": "最基础的内存路径；输出缓冲逐字节比对",
+      "tags": ["numeric", "bytes"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "malloc_rc", "kind": "error_code" },
+        { "name": "memset_rc", "kind": "error_code" },
+        { "name": "memcpy_rc", "kind": "error_code" },
+        { "name": "ptr_nonnull", "kind": "numeric" },
+        { "name": "buffer", "kind": "bytes" }
+      ]
+    },
+    {
+      "id": "mem.roundtrip_f32",
+      "symbol": "cudaMemcpy",
+      "title": "float32 H2D/D2H 往返 + 主机端归约",
+      "purpose": [
+        "数值信号：同一缓冲的 sum/mean/max_abs 走容差判定（AGENTS.md §7.3 不追 bitwise）。",
+        "字节信号：纯搬运，sha256 精确。"
+      ],
+      "tags": ["numeric", "bytes"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "h2d_rc", "kind": "error_code" },
+        { "name": "d2h_rc", "kind": "error_code" },
+        { "name": "buffer", "kind": "bytes" },
+        { "name": "sum", "kind": "numeric" },
+        { "name": "mean", "kind": "numeric" },
+        { "name": "max_abs", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "mem.async_stream_copy",
+      "symbol": "cudaMemcpyAsync",
+      "title": "非默认流上的异步拷贝",
+      "purpose": "流语义 + 异步完成序；错误码链必须逐段一致",
+      "tags": ["numeric", "bytes", "async"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "stream_create_rc", "kind": "error_code" },
+        { "name": "h2d_rc", "kind": "error_code" },
+        { "name": "d2h_rc", "kind": "error_code" },
+        { "name": "sync_rc", "kind": "error_code" },
+        { "name": "buffer", "kind": "bytes" },
+        { "name": "sum", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "stream.event_timing",
+      "symbol": "cudaEventElapsedTime",
+      "title": "流 / 事件基本语义",
+      "purpose": "事件记录与同步的错误码链；耗时只记录不判定",
+      "tags": ["error_code", "async"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "event_create_rc", "kind": "error_code" },
+        { "name": "record_rc", "kind": "error_code" },
+        { "name": "sync_rc", "kind": "error_code" },
+        { "name": "elapsed_ms", "kind": "informational" }
+      ]
+    },
+    {
+      "id": "mem.malloc_zero_size",
+      "symbol": "cudaMalloc",
+      "title": "cudaMalloc(size=0) —— 官方实测返回 cudaSuccess",
+      "purpose": [
+        "**反直觉行为，实测记录**：官方 CUDA 13.0 对 size=0 返回 cudaSuccess（不是报错）。",
+        "实现者很容易「按直觉」写成报错 —— 差分测试的价值就在这里：行为以官方实测为准，不以直觉为准。",
+        "同时记录 ptr_nonnull（官方返回的指针是否为 NULL）。"
+      ],
+      "tags": ["numeric", "edge_case"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "ptr_nonnull", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "err.malloc_oversized",
+      "symbol": "cudaMalloc",
+      "title": "[失败用例] cudaMalloc(size=2^62)",
+      "purpose": "超大分配必须报内存分配失败，而不是崩溃或伪造成功",
+      "tags": ["error_code", "failure"],
+      "expect": "error",
+      "expect_error_code": 2,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.set_invalid_device",
+      "symbol": "cudaSetDevice",
+      "title": "[失败用例] cudaSetDevice(9999)",
+      "purpose": "非法设备号必须报 cudaErrorInvalidDevice",
+      "tags": ["error_code", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.memcpy_invalid_direction",
+      "symbol": "cudaMemcpy",
+      "title": "[失败用例] cudaMemcpy(kind=99)",
+      "purpose": "非法拷贝方向必须报 cudaErrorInvalidMemcpyDirection",
+      "tags": ["error_code", "failure"],
+      "expect": "error",
+      "expect_error_code": 21,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.memcpy_null_pointer",
+      "symbol": "cudaMemcpy",
+      "title": "[失败用例] cudaMemcpy(dst=NULL, src=NULL)",
+      "purpose": "空指针拷贝必须报错，不得段错误",
+      "tags": ["error_code", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.last_error_propagation",
+      "symbol": "cudaGetLastError",
+      "title": "[失败用例] 失败后的 last-error 语义",
+      "purpose": [
+        "官方实现：peek 看到错误、get 看到并清零、再 get 看到 0。",
+        "框架依赖精确的 cudaError_t 判定分支，错误码被吞掉会让错误在更远的地方爆炸（AGENTS.md §6.2）。"
+      ],
+      "tags": ["error_code", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "peek_rc", "kind": "error_code" },
+        { "name": "get_rc", "kind": "error_code" },
+        { "name": "get_again_rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.error_name_and_string",
+      "symbol": "cudaGetErrorName",
+      "title": "错误名 / 错误描述文本",
+      "purpose": "字符串逐字符比对；错误码的「人可读形态」也属于公开行为",
+      "tags": ["string", "error_code"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "name", "kind": "string" },
+        { "name": "message", "kind": "string" }
+      ]
+    },
+    {
+      "id": "err.device_sync_after_invalid_device",
+      "symbol": "cudaDeviceSynchronize",
+      "title": "非法设备失败后，当前设备不变 → 随后的同步仍成功",
+      "purpose": [
+        "**实测记录**：cudaSetDevice(9999) 报 cudaErrorInvalidDevice(101)，但当前设备**不变**，",
+        "随后的 cudaDeviceSynchronize() 仍然返回 cudaSuccess。",
+        "若实现把运行时留在非法状态（同步也报错），本用例会立刻暴露 —— 所以这里同时比对 set_rc 与 rc。"
+      ],
+      "tags": ["error_code", "failure", "edge_case"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "set_rc", "kind": "error_code" }
+      ]
+    }
+  ]
+}
