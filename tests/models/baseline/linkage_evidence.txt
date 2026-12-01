@@ -1,0 +1,71 @@
+==============================================================
+ OpenCuda · E5 —— 链接方式与加载路径证据
+==============================================================
+venv          : /home/lucy/opencuda-venv
+libtorch_cuda : /home/lucy/opencuda-venv/lib/python3.12/site-packages/torch/lib/libtorch_cuda.so
+
+--- [1] readelf -d libtorch_cuda.so | grep NEEDED -------------------------
+ 0x0000000000000001 (NEEDED)             Shared library: [libtorch_nvshmem.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc10_cuda.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcudart.so.13]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcusparse.so.12]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcufft.so.12]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcufile.so.0]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcusparseLt.so.0]
+ 0x0000000000000001 (NEEDED)             Shared library: [libnccl.so.2]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcurand.so.10]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcublas.so.13]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcublasLt.so.13]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcudnn.so.9]
+ 0x0000000000000001 (NEEDED)             Shared library: [libnvrtc.so.13]
+ 0x0000000000000001 (NEEDED)             Shared library: [libdl.so.2]
+ 0x0000000000000001 (NEEDED)             Shared library: [librt.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libpthread.so.0]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc10.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libtorch_cpu.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-x86-64.so.2]
+
+--- [2] RPATH / RUNPATH ---------------------------------------------------
+ 0x000000000000000f (RPATH)              Library rpath: [$ORIGIN/../../nvidia/cudnn/lib:$ORIGIN/../../nvidia/nvshmem/lib:$ORIGIN/../../nvidia/nccl/lib:$ORIGIN/../../nvidia/cusparselt/lib:$ORIGIN/../../nvidia/cu13/lib:$ORIGIN]
+
+--- [3] 本地定义的 cudart 符号数（0 = 纯动态链接，无静态内嵌）-------------
+0
+  => 结论：cudart 符号**未**在本地定义 => 替换官方 libcudart.so.13 对 PyTorch 有效
+
+--- [4] 进程实际加载的 CUDA 库路径 ----------------------------------------
+  [可替换面 · pip 落位]  PyTorch 真正加载的是这里：
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcublas.so.13
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcudart.so.13
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcufft.so.12
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcufile.so.0
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcupti.so.13
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcurand.so.10
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcusolver.so.12
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcusparse.so.12
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libnvJitLink.so.13
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libnvrtc-builtins.so.13.0
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libnvrtc.so.13
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cusparselt/lib/libcusparseLt.so.0
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/nccl/lib/libnccl.so.2
+     /home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/nvshmem/lib/libnvshmem_host.so.3
+
+  [不可替换 · WSL 宿主驱动]  Driver API 在这里：
+     /usr/lib/wsl/drivers/nvcvi.inf_amd64_de1e40aabfb30afd/libcuda.so.1.1
+     /usr/lib/wsl/lib/libcuda.so.1
+
+  => 结论：CUDA Runtime / CUDA-X 全部落在 site-packages/nvidia/*/lib/（pip 落位），
+     不是 /usr/local/cuda-13.0/（apt 落位），也不是容器镜像里的那份。
+
+--- [5] compat 目录红线（不得进库搜索路径）---------------------------------
+  存在: /usr/local/cuda-13.0/compat  —— 确认它**不在** LD_LIBRARY_PATH / ld.so.conf 中
+  [ OK ] LD_LIBRARY_PATH 不含 compat
+
+==============================================================
+ 证据采集完成
+==============================================================

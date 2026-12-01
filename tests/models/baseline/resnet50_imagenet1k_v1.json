@@ -1,0 +1,412 @@
+{
+  "schema": "opencuda.baseline.result/1",
+  "id": "resnet50_imagenet1k_v1",
+  "title": "torchvision ResNet-50 / IMAGENET1K_V1 推理基线",
+  "milestone": "M0",
+  "side": "official",
+  "baseline_kind": "official_cuda_13.0",
+  "fingerprint": {
+    "generated_at_utc": "2026-12-01T02:17:39Z",
+    "host": "localhost",
+    "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "python_version": "3.12.3",
+    "torch_version": "2.14.1+cu130",
+    "torch_vision_cuda": "13.0",
+    "torchvision_version": "0.29.1+cu130",
+    "cudnn_version": 92400,
+    "cuda_available": true,
+    "cuda_device_count": 1,
+    "seed": 20261201,
+    "weights_path": "/home/lucy/.cache/torch/hub/checkpoints/resnet50-0676ba61.pth",
+    "weights_sha256": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
+    "spec_sha256": "f05d40e5dce6cb79e0f01cf5e8aaae371ed16649b9e76128150a9307b8ec46c6",
+    "volatile_fields": [
+      "generated_at_utc",
+      "raw_head"
+    ],
+    "determinism_flags": {
+      "cudnn_benchmark": false,
+      "cudnn_deterministic": true,
+      "cudnn_allow_tf32": false,
+      "matmul_allow_tf32": false,
+      "cudnn_conv_fp32_precision": "ieee",
+      "declared_in_spec": {
+        "cudnn_benchmark": false,
+        "cudnn_deterministic": true,
+        "cudnn_allow_tf32": false,
+        "cudnn_conv_fp32_precision": "ieee",
+        "matmul_allow_tf32": false,
+        "note": "基线固定用「真 fp32」：TF32 会把 logits 改变约 5e-3 量级（实测），不适合作为数值对照的黄金参考。标志位全部写进运行指纹，E4 必须用同样的设置。"
+      },
+      "applied": {
+        "cudnn_benchmark": false,
+        "cudnn_deterministic": true,
+        "cudnn_allow_tf32": false,
+        "matmul_allow_tf32": false,
+        "cudnn_conv_fp32_precision": "ieee"
+      }
+    },
+    "gpu_name": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "gpu_total_memory_mib": 8187,
+    "gpu_compute_cap": "8.9",
+    "gpu_multiprocessors": 36,
+    "raw_head": "Tue Dec  1 10:17:39 2026       \n+-----------------------------------------------------------------------------------------+\n| NVIDIA-SMI 615.78.02              KMD Version: 617.14        CUDA UMD Version: 13.4     |\n+-----------------------------------------+------------------------+----------------------+\n| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |\n| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |\n|                                         |                        |               MIG M. |\n|=========================================+========================+======================|\n|   0  NVIDIA GeForce RTX 4070 ...    On  |   00000000:01:00.0  On |                  N/A |\n| N/A   46C    P0             14W /   80W |    3508MiB /   8188MiB |     14%      Default |\n|                                         |                        |                  N/A |\n+-----------------------------------------+------------------------+----------------------+",
+    "nvidia_smi_version": "615.78.02",
+    "driver_kmd_version": "617.14",
+    "driver_cuda_umd_version": "13.4",
+    "gpu_total_memory": "8188 MiB",
+    "driver_version": "617.14",
+    "replaceable_libs_loaded": [
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcublas.so.13",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcudart.so.13",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcufft.so.12",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcufile.so.0",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcupti.so.13",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcurand.so.10",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcusolver.so.12",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcusparse.so.12",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libnvJitLink.so.13",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libnvrtc-builtins.so.13.0",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libnvrtc.so.13",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn_engines_precompiled.so.9",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn_engines_runtime_compiled.so.9",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn_engines_tensor_ir.so.9",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn_graph.so.9",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn_heuristic.so.9",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn_ops.so.9",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cusparselt/lib/libcusparseLt.so.0",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/nccl/lib/libnccl.so.2",
+      "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/nvshmem/lib/libnvshmem_host.so.3"
+    ],
+    "driver_libs_loaded": [
+      "/usr/lib/wsl/drivers/nvcvi.inf_amd64_de1e40aabfb30afd/libcuda.so.1.1",
+      "/usr/lib/wsl/lib/libcuda.so.1"
+    ]
+  },
+  "inputs_meta": {
+    "synthetic_noise": {
+      "kind": "synthetic",
+      "seed": 20261201,
+      "purpose": "数值差分主基线：零外部依赖、逐字节可复现。",
+      "asset": null
+    },
+    "dog": {
+      "kind": "image_file",
+      "seed": 20261201,
+      "purpose": "语义锚点：确认「模型 + 权重 + 预处理」接线正确，top-1 应命中一个已知 ImageNet 类。",
+      "asset": {
+        "url": "https://github.com/pytorch/hub/raw/master/images/dog.jpg",
+        "sha256": "f3f87bb8ab3c26c7ecfd3ac60421d7f32b0503d1d6c5baf8bac42ed93d86351a",
+        "size_bytes": 661378,
+        "cache_filename": "dog.jpg",
+        "cache_dir": "${OPENCUDA_MODEL_CACHE:-~/.cache/opencuda/models}",
+        "commit_to_repo": false,
+        "note": "PyTorch Hub 官方示例图（SVT dogs 照片）。上游 URL 是分支名而非 commit sha，下载脚本按 sha256 强校验 —— 上游若变动会显式失败而不是悄悄换基线。"
+      }
+    }
+  },
+  "results": {
+    "synthetic_noise": {
+      "input_sha256": "6cf24dd1860c6aa8de4e7cb52432f90cccb26c7c14b647032ab93b13049730d3",
+      "input_shape": [
+        1,
+        3,
+        224,
+        224
+      ],
+      "input_dtype": "float32",
+      "input_seed": 20261201,
+      "input_mean": 0.22936856746673584,
+      "input_std": 1.2907519340515137,
+      "logits": {
+        "shape": [
+          1,
+          1000
+        ],
+        "sha256": "8a32140d95b86bede51968c2e87d66cbf480c72293ebf3d42568325c81b4afda",
+        "min": -5.326612949371338,
+        "max": 9.405326843261719,
+        "mean": 5.727767984353704e-06,
+        "std": 1.971313714981079
+      },
+      "features": {
+        "shape": [
+          1,
+          2048,
+          1,
+          1
+        ],
+        "sha256": "4820d32082bb85fcab9e005cab2b5a8ec1bd7b1a3b6495c9a5945c7d00a5bd0c",
+        "min": 0.0,
+        "max": 4.7560553550720215,
+        "mean": 0.29158738255500793,
+        "std": 0.4512847363948822
+      },
+      "top5": [
+        {
+          "rank": 1,
+          "index": 904,
+          "class": "window screen",
+          "probability": 0.5523205995559692,
+          "logit": 9.405326843261719
+        },
+        {
+          "rank": 2,
+          "index": 828,
+          "class": "strainer",
+          "probability": 0.04200273007154465,
+          "logit": 6.828932762145996
+        },
+        {
+          "rank": 3,
+          "index": 599,
+          "class": "honeycomb",
+          "probability": 0.03720174729824066,
+          "logit": 6.707553863525391
+        },
+        {
+          "rank": 4,
+          "index": 490,
+          "class": "chain mail",
+          "probability": 0.029376748949289322,
+          "logit": 6.471401691436768
+        },
+        {
+          "rank": 5,
+          "index": 794,
+          "class": "shower curtain",
+          "probability": 0.024571683257818222,
+          "logit": 6.292792797088623
+        }
+      ]
+    },
+    "dog": {
+      "input_sha256": "791a0f0caae0b9e4a81d7ad9fe3db67514bc2f67fbff71fb4d29f6cd66ff011d",
+      "input_shape": [
+        1,
+        3,
+        224,
+        224
+      ],
+      "input_dtype": "float32",
+      "input_seed": 20261201,
+      "input_mean": 0.31697192788124084,
+      "input_std": 1.4922995567321777,
+      "logits": {
+        "shape": [
+          1,
+          1000
+        ],
+        "sha256": "f29cfd4c83c2cfbe32a9ee3133c1d3962250b5647f44cd4aee3f86f35ffdd87d",
+        "min": -5.55359411239624,
+        "max": 12.77558708190918,
+        "mean": 7.503986580559285e-06,
+        "std": 1.989251971244812
+      },
+      "features": {
+        "shape": [
+          1,
+          2048,
+          1,
+          1
+        ],
+        "sha256": "c0e2eb483423d7c3433146b4ce641381f8591583f7b33af257a4324b0195663a",
+        "min": 0.0,
+        "max": 3.081660509109497,
+        "mean": 0.40771645307540894,
+        "std": 0.3721661865711212
+      },
+      "top5": [
+        {
+          "rank": 1,
+          "index": 258,
+          "class": "Samoyed",
+          "probability": 0.8732957243919373,
+          "logit": 12.77558708190918
+        },
+        {
+          "rank": 2,
+          "index": 259,
+          "class": "Pomeranian",
+          "probability": 0.03027084656059742,
+          "logit": 9.413497924804688
+        },
+        {
+          "rank": 3,
+          "index": 270,
+          "class": "white wolf",
+          "probability": 0.01967114582657814,
+          "logit": 8.982465744018555
+        },
+        {
+          "rank": 4,
+          "index": 261,
+          "class": "keeshond",
+          "probability": 0.011073539033532143,
+          "logit": 8.40787124633789
+        },
+        {
+          "rank": 5,
+          "index": 248,
+          "class": "Eskimo dog",
+          "probability": 0.009204262867569923,
+          "logit": 8.222979545593262
+        }
+      ]
+    }
+  },
+  "tolerance": {
+    "canonical_source": "tests/differential/tolerance.json",
+    "canonical_source_owner": "E4（差分测试框架 Agent）",
+    "schema": "opencuda/differential-tolerance/v1",
+    "note": [
+      "E4 的 tolerance.json 是权威口径（逐库逐符号），本文件只声明『模型级』档位。",
+      "run_baseline.py 运行时自动读取 E4 的文件，并用『本次运行实际加载的库』反查逐库容差，",
+      "把对照结果写进基线文件的 tolerance_resolved.library_alignment —— 那就是口径对齐凭证。",
+      "若 E4 后续在文件里增加 models.<id> 段，本脚本会自动优先采用，无需改动本文件。"
+    ],
+    "numeric_rule": "abs<=atol+rtol*|reference|  （与 E4 rules.numeric.mode 逐字一致）",
+    "default": {
+      "logits": {
+        "rtol": 1e-05,
+        "atol": 0.001
+      },
+      "features": {
+        "rtol": 1e-05,
+        "atol": 1e-05
+      },
+      "top1_class": {
+        "exact": true
+      },
+      "top5_prob": {
+        "rtol": 0.001,
+        "atol": 0.0001
+      }
+    },
+    "derivation": {
+      "logits": "取 E4 对本次实际加载的库给出的最宽档位：rtol=1e-05（libcublas/libcublasLt/libcudnn 的库级档）、atol=1e-03（libcudart 的 cudaMemcpy/cudaMemcpyAsync 符号级档）",
+      "features": "avgpool 之前的特征只经过 conv 栈（cuDNN）+ 运行时调度（cudart），不经过 memcpy 搬运 → 取库级档 rtol=1e-05, atol=1e-05",
+      "top1_class": "类别判定必须完全一致（对齐 E4 rules.error_code.mode = exact 的口径：离散结果不设容差）",
+      "top5_prob": "概率空间的独立档位：logits 的绝对档位经 softmax 后在 p≈0.5 处约放大 2 倍（p(1-p) 因子），故放宽一档",
+      "accumulation": "端到端模型跨约 50 层累积误差，模型级档位不严于 E4 的单阶段上界"
+    },
+    "official_rerun": {
+      "note": "官方 ↔ 官方 复跑必须 **逐位一致**（bit-exact）；上面的容差只用于「官方 ↔ OpenCuda」的跨实现比较。",
+      "rtol": 0.0,
+      "atol": 0.0
+    }
+  },
+  "tolerance_resolved": {
+    "source": "/mnt/d/workspace/github/OpenCuda/tests/differential/tolerance.json",
+    "values": {
+      "logits": {
+        "rtol": 1e-05,
+        "atol": 0.001
+      },
+      "features": {
+        "rtol": 1e-05,
+        "atol": 1e-05
+      },
+      "top1_class": {
+        "exact": true
+      },
+      "top5_prob": {
+        "rtol": 0.001,
+        "atol": 0.0001
+      }
+    },
+    "library_alignment": {
+      "rule_numeric_mode": "abs<=atol+rtol*|reference|",
+      "rule_error_code_mode": "exact",
+      "defaults_numeric": {
+        "rtol": 1e-06,
+        "atol": 1e-06
+      },
+      "involved_libraries": {
+        "libcublas.so.13": {
+          "rtol": 1e-05,
+          "atol": 1e-05,
+          "level": "library"
+        },
+        "libcublasLt.so.13": {
+          "rtol": 1e-05,
+          "atol": 1e-05,
+          "level": "library"
+        },
+        "libcudart.so.13": {
+          "rtol": 1e-05,
+          "atol": 0.001,
+          "level": "symbol:cudaMemcpy"
+        },
+        "libcufft.so.12": {
+          "rtol": 1e-05,
+          "atol": 1e-05,
+          "level": "library"
+        },
+        "libcufile.so.0": {
+          "rtol": 0.0,
+          "atol": 0.0,
+          "level": "library"
+        },
+        "libcupti.so.13": {
+          "rtol": 0.0,
+          "atol": 0.0,
+          "level": "library"
+        },
+        "libcurand.so.10": {
+          "rtol": 0.0,
+          "atol": 0.0,
+          "level": "library"
+        },
+        "libcusolver.so.12": {
+          "rtol": 1e-05,
+          "atol": 1e-05,
+          "level": "library"
+        },
+        "libcusparse.so.12": {
+          "rtol": 1e-05,
+          "atol": 1e-05,
+          "level": "library"
+        },
+        "libnvrtc.so.13": {
+          "rtol": 0.0,
+          "atol": 0.0,
+          "level": "library"
+        },
+        "libcudnn.so.9": {
+          "rtol": 1e-05,
+          "atol": 1e-05,
+          "level": "library"
+        },
+        "libcusparseLt.so.0": {
+          "rtol": 1e-05,
+          "atol": 1e-05,
+          "level": "library"
+        },
+        "libnccl.so.2": {
+          "rtol": 1e-05,
+          "atol": 1e-05,
+          "level": "library"
+        }
+      },
+      "unmapped_sonames": [
+        "libcudnn_engines_precompiled.so.9",
+        "libcudnn_engines_runtime_compiled.so.9",
+        "libcudnn_engines_tensor_ir.so.9",
+        "libcudnn_graph.so.9",
+        "libcudnn_heuristic.so.9",
+        "libcudnn_ops.so.9",
+        "libnvJitLink.so.13",
+        "libnvrtc-builtins.so.13.0",
+        "libnvshmem_host.so.3"
+      ],
+      "effective_numeric": {
+        "rtol": 1e-05,
+        "atol": 0.001
+      },
+      "note": "模型级容差的依据：取 E4 对「本次运行实际加载的库」给出的最宽档位；端到端模型会跨 ~50 层累积，因此模型级数值档位不严于该上界。"
+    }
+  }
+}
