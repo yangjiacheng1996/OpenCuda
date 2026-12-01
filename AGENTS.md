@@ -87,8 +87,14 @@
 > （WDDM 下 `nvidia-smi` 的 per-process 显存一律显示 `N/A`，只能用 Windows 性能计数器
 > `GPU Process Memory` 才查得到 —— **别再凭猜测归因**）。
 >
-> → 顺带：**真正该回收的是 NVIDIA Overlay 的 1.7 GB**（NVIDIA App → 设置 → 覆盖 → 关闭），
-> 这比「停 ComfyUI」对本项目的帮助大得多 —— 因为 ComfyUI 压根不在这台机器上。
+> → 顺带：当时还发现 **`NVIDIA Overlay.exe` 占 1762 MB** —— 是桌面程序里最大的一个。
+>   关闭位置：**NVIDIA App → 设置 → 功能 → 「NVIDIA 信息浮窗」**（不是「覆盖」—— PM 一开始
+>   就把菜单名写错了）。实测关掉后该进程**立即退出**、显存立刻回收，无需重启。
+>   这比「停 ComfyUI」对本项目的帮助大得多 —— 因为 ComfyUI 压根不在这台机器上。
+>
+> **记忆点**：WDDM 下 `nvidia-smi` 的 per-process 显存一律显示 `N/A`，
+> 只有 Windows 性能计数器 `GPU Process Memory(*)\Dedicated Usage` 查得到
+> （实例名形如 `pid_<PID>_luid_...`）。**归因显存必须先查计数器，不要凭印象下结论。**
 >
 > **唯一能让进程「关机后自己回来」的机制是 Windows 快速启动**（`HiberbootEnabled=1`）：
 > 它把内核会话写进休眠映像，开机时整个恢复 → **在自启项里根本查不到**。
