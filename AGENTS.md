@@ -108,7 +108,7 @@
 | 角色 | 数量 | 职责 | 明确禁止 |
 | --- | --- | --- | --- |
 | **人类** | 1 | **只通过 `.harness/` 目录与 PM 交互**：在此写需求、指令、决策与验收意见；阅读 PM 写入 `.harness/weekly_reports/` 的周报 | 直接指挥或对话 Sub Agent；直接管理 Sub Agent 会话 |
-| **项目经理（PM）** | 1 个会话 | **全权负责 Sub Agent 调度**；接收人类指令（来自 `.harness/`）；维护任务台账；独占构建打包调度权；独占测试调度权；统一更新覆盖率矩阵；**每周向 `.harness/weekly_reports/` 写周报** | 亲自编写实现代码；擅自变更需求 / 范围 / 红线；擅自 push / 合并 / 建 PR；**把汇报只留在对话里而不落盘** |
+| **项目经理（PM）** | 1 个会话 | **全权负责 Sub Agent 调度**；接收人类指令（来自 `.harness/`）；维护任务台账；**维护 Sub Agent 登记表**（[§1.15](#115-sub-agent-登记表)）；独占构建打包调度权；独占测试调度权；统一更新覆盖率矩阵；**每周向 `.harness/weekly_reports/` 写周报** | 亲自编写实现代码；擅自变更需求 / 范围 / 红线；擅自 push / 合并 / 建 PR；**把汇报只留在对话里而不落盘** |
 | **实现 Sub Agent** | N（并行） | 交付**一个** CUDA 函数的实现 + 单元测试 + 差分测试代码 + 交付说明 | 编译、打包、未经产品经理同意自行执行测试；与其他 Sub Agent 通信；修改白名单外文件；自行 commit / push |
 | **非开发者型 Sub Agent** | M0 为 5 个（见 [§1.13](#113-非开发者型-sub-agent-清单)） | 执行**一项专属的非实现类任务**（环境与版本锁定 / 容器化 / 调用图采集 / 差分测试框架 / 官方基线复现）；与实现 Sub Agent **平级** | 实现 CUDA API 函数；跨出自身任务书白名单；自行编译、打包或测试 |
 | **构建 / 打包 Agent** | 1 | 唯一执行编译与打包；回报编译日志与产物路径 / 校验和 | 修改源码语义；执行测试；自行扩大构建范围 |
@@ -158,7 +158,8 @@
 每份任务书**必须**包含以下字段，缺一不可：
 
 ```text
-【任务 ID】   T-<符号名>
+【任务 ID】   T-<符号名> 或 E<n>-<名字>        ← 与 §1.15 登记表的 task 字段一致
+【登记 ID】   SA-xxxx                        ← 由 PM 在派单前分配并写入 docs/agents/registry.jsonl
 【目标符号】 <精确签名，含参数语义与错误码要求>
 【允许修改】 <明确的文件 / 目录白名单>
 【前置依赖】 <已完成的符号白名单>；白名单外的依赖视为不可用
@@ -183,6 +184,9 @@
   ```
 
 - **禁止**在交付说明里写"我测试通过了"——Sub Agent 没有测试权（R5）。
+- **交付说明里必须写清**：改了哪些文件、实现了哪些符号、**踩到了什么坑**（`pitfalls`）。
+  PM 会把这些回填进 [§1.15 登记表](#115-sub-agent-登记表) 的 `files` / `symbols` / `pitfalls` 字段 ——
+  **「坑」是最贵的知识**，不写下来就等于没发生过。
 - **需要测试时**：向 PM 提交**测试申请**（测试目标、依赖符号、期望观察点、需要的构建配置），由 PM 排期。
 
 ### 1.8 测试协调协议（PM 执行）
@@ -386,7 +390,42 @@ PM 批准测试
 | 任务粒度上限（~1 万行 `src`） | [§4.3 任务拆解与执行纪律](#43-任务拆解与执行纪律) |
 | 红线（不得逆向、不得改 `LICENSE` 等） | [§7 项目约束](#7-项目约束) |
 | 人机交互通道与周报格式 | [§1.11 人机交互通道](#111-人机交互通道harness-目录) |
+| Sub Agent 登记表（谁做了什么、踩过什么坑） | [§1.15 Sub Agent 登记表](#115-sub-agent-登记表) · [`docs/agents/`](docs/agents/README.md) |
 | 当前分支的版本基线 | [`BASELINE.md`](BASELINE.md) |
+
+### 1.15 Sub Agent 登记表
+
+> **为什么需要**：M1 起会有成百上千个 Sub Agent。「某个符号是谁做的」「某个文件被谁改过」
+> 「出问题时该找谁」「哪些 Agent 的产物可以复用」—— 没有登记表就全靠翻会话历史。
+
+**位置**：[`docs/agents/registry.jsonl`](docs/agents/registry.jsonl)（一行一个 JSON，**只追加**）
+· 说明与字段定义 [`docs/agents/README.md`](docs/agents/README.md)
+· 查询助手 [`docs/agents/query.py`](docs/agents/query.py)
+
+**核心是 `session` 字段**：同一个 Sub Agent 会话可以被 follow-up 续上，
+所以后来的 Agent **不必从零重建上下文**，直接找当年干活的那一个。
+
+**PM 的义务**（与 §1.2 的职责一致，此处给出可执行步骤）：
+
+1. **派单前**：先在 `registry.jsonl` 追加一行（`status:"dispatched"`），拿到 `session` 后回填 `id`；
+   **同时**在 `coverage.csv` 的 `owner` 列填该 `id`。
+2. **验收后**：回填 `status:"done"`、`verified:true`、`finished`、实际 `commits`、
+   以及验收过程中发现的 `pitfalls`（**后来者必须知道的教训** —— 这是最贵的知识）。
+3. **失败/回退**：`status:"failed"` / `"reverted"`，并在 `pitfalls` 写明原因。
+4. **只追加，不重写历史行**（与 §1.11 周报「只追加不重写」同一规矩）。
+
+**常用查询**：
+
+```bash
+python3 docs/agents/query.py --symbol cudaMalloc     # 谁做过这个符号
+python3 docs/agents/query.py --file tests/differential/  # 谁碰过这个文件
+python3 docs/agents/query.py --session ses_xxx      # 某个会话干了什么
+python3 docs/agents/query.py --status doing         # 现在谁在干什么
+python3 docs/agents/query.py --pitfall              # 谁踩过坑（复用知识）
+```
+
+**Sub Agent 侧**：不写登记表（避免并发写冲突）；但**交付说明里必须写清**
+它改了哪些文件、实现了哪些符号、踩到了什么坑 —— 这些由 PM 回填进登记表。
 
 ---
 
@@ -525,6 +564,8 @@ library,symbol,calls,priority,dtypes,shapes,status,owner,impl_path,test_path,tol
 - **先写测试，再写实现。** 每个任务的验收标准必须先固化成可自动执行的测试（单元测试 + 差分测试），模型才能自我迭代到通过。
 - **一次只认领一个原子符号族**（如"memory 一组"），避免大任务造成上下文溢出。
 - **认领即登记**：开工就把 `owner` 填上、状态置 `doing`（如需扩展状态集，在本文档同步），防止重复劳动。
+  **`owner` 填的是 Sub Agent 登记表里的句柄 `SA-xxxx`（不是 session ID）**；认领前先查
+  [§1.15 Sub Agent 登记表](#115-sub-agent-登记表) —— 若该符号已被某个未失败的 Agent 认领，**不要并行重复实现**。
 
 ### 4.4 风险登记（每次提交前复核）
 
@@ -728,13 +769,17 @@ OpenCuda/
 ├── CMakeLists.txt                  # 顶层构建
 ├── docs/
 │   ├── architecture.md             # 架构详述（分层、转发层、ABI 约束）
-│   ├── callgraph/                  # 调用图原始数据
+│   ├── callgraph/                  # 调用图原始数据【分支数据】
 │   │   ├── coverage.csv            # ★ SSOT：覆盖率矩阵
 │   │   └── <model>-<framework>.json
 │   ├── versions/                   # 机器可读的版本锁定清单
 │   │   └── manifest.lock           # key=value + # source:（E1 产出）
+│   ├── agents/                     # Sub Agent 登记表【分支数据】
+│   │   ├── registry.jsonl          # ★ 一行一个 Agent（含 session / 坑）
+│   │   ├── README.md               # 字段定义与写入规约
+│   │   └── query.py                # 查询助手
 │   ├── adr/                        # 架构决策记录（ADR-NNN-标题.md）
-│   └── reports/                    # 覆盖率 / 性能 / 兼容性报告
+│   └── reports/                    # 覆盖率 / 性能 / 兼容性报告【分支数据】
 ├── include/opencuda/               # 对外头文件（与官方 API 签名保持一致）
 ├── src/
 │   ├── common/                     # 错误码、日志、ABI 辅助、版本
@@ -834,6 +879,15 @@ origin/main                # 共享规范主线：AGENTS.md / BASELINE.md 模板
 ├── 13_0                    # CUDA 13.0 基线 = main 的共享规范 + 本分支的 BASELINE.md
 └── ...
 ```
+
+> **`docs/` 的两类文件要分清**（避免 §10.1 的「逐字节相同」与实际冲突）：
+>
+> | 类别 | 目录 | 归属 |
+> | --- | --- | --- |
+> | **规范类**（模板、架构文档、ADR、版本 manifest、脚本） | `docs/architecture.md`、`docs/adr/`、`docs/versions/`、`scripts/` | **`main` 拥有**，各分支逐字节相同 |
+> | **分支数据类**（随本分支的实测结果变化） | `docs/callgraph/`（含 `coverage.csv`）、`docs/reports/`、`docs/agents/` | **分支各自维护**，不要求逐字节相同 |
+>
+> 分支数据类在 §10.1 的「只多一份 `BASELINE.md`」之外**另有例外**，特此写明。
 
 - 分支名格式 `<major>_<minor>`，与 `VERSIONS.md` 中的 CUDA 版本一一对应；
 - **工作分支 = 版本分支**：PM 与所有 Sub Agent **只在版本分支上工作**（当前 `13_0`）。
