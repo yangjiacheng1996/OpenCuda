@@ -614,13 +614,28 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 
 这是全项目最关键的机制，规范如下：
 
-- **改名而非覆盖**：把官方库复制/软链为带后缀的名字（如 `libcudart.so.13.0.real`），OpenCuda 产物占用原 soname；
+- **改名而非覆盖**：把官方库复制为带后缀的名字（如 `libcudart.so.13.0.real`），OpenCuda 产物占用原 soname；
 - **绝对路径加载**：`dlopen("<abs>/libcudart.so.13.0.real", RTLD_NOW | RTLD_LOCAL)`，避免 `RTLD_NEXT` 语义陷阱与符号递归；
 - **懒加载 + 缓存**：`dlsym` 结果缓存，避免每次调用重复查找；
 - **明确的错误语义**：转发调用失败时，**必须**透传官方错误码，不要伪造成功；
 - **可观测**：转发层统计每个符号的调用次数，直接喂给覆盖率矩阵的 `calls` 字段 —— **转发层同时就是覆盖率探针**；
 - **禁止在转发层内做任何 ABI 变更**：结构体布局、枚举值、错误码数值必须与官方严格一致。
 
+> ⚠️ **「改名」必须包含改掉副本的 `DT_SONAME`，不只是改文件名。**
+>
+> **实测（2026-12-01，PM 在本机验证）**：转发层两种形态都能跑通 —— 官方件只改文件名、或复制后改掉 `DT_SONAME`，
+> 我们的实现都能被框架正确绑定并转发到官方（`cudaGetDeviceCount` 返回 `rc=0 count=1`）。
+> 但**必须**用后者，原因是 **soname 冲突**：
+>
+> | 形态 | 进程里同时存在的 soname | 后果 |
+> | --- | --- | --- |
+> | 只改文件名 | `libcudart.so.13` **出现两次** | 之后任何按 soname 的解析（`NEEDED libcudart.so.13`、裸名 `dlopen`）都可能命中**官方那份** → **我们的转发被静默绕过，框架行为毫无变化** —— 正是最难排查的那种「假绿」 |
+> | 复制 + 改 `DT_SONAME` | 官方件是唯一名（如 `libcuRT.so.13`） | `NEEDED libcudart.so.13` **只可能**解析到我们的实现，行为确定 |
+>
+> **实现约束**：`DT_STRTAB` 不做重定位，所以新 soname 的长度必须 **≤** 原名
+> （`libcudart.so.13` → 最多 16 字节）。**直接复用 `tests/differential/lib/elf_soname.py` 的
+> `patch_soname()`** —— 它已经处理好长度检查、只改字符串不动代码段、以及异常路径。
+>
 > ⚠️ **前提：目标程序必须「动态链接」`libcudart.so.13`，转发层才可能生效。**
 > 实测（CUDA 13.0 / nvcc V13.0.88）：**`nvcc` 默认静态链接 CUDA Runtime**
 > （`readelf -d` 里**没有** `libcudart.so.13` 的 NEEDED 条目，cudart 符号被内嵌进可执行文件、
@@ -628,8 +643,8 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 > 必须满足以下之一才有转发机会：
 >
 > 1. 编译侧显式 `-cudart shared`；
-> 2. 目标本来就是动态链接（**待 E5 实测**：PyTorch / TF / JAX 的 wheel 里 `libtorch_cuda.so` 等
->    是否有 `NEEDED libcudart.so.13`）；
+> 2. 目标本来就是动态链接（**已实测**：PyTorch 2.14.1+cu130 的 `libtorch_cuda.so` 是动态链接的，
+>    `NEEDED libcudart.so.13`，且 `nm -D` 无本地 cudart 符号 → 转发对它有效）；
 > 3. 或把官方 `.so` 换成**静态库**重新链接目标（改 wheel 内的 `.so`）。
 >
 > **E5（官方基线复现）必须先做 `readelf -d <target>.so | grep NEEDED` 确认链接方式**，
