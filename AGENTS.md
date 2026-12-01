@@ -74,32 +74,6 @@
 
 > **PM 是 Sub Agent 的唯一指挥者（R11）**：人类不直接管理 Sub Agent，PM 全权负责调度。
 
-> **PM 不得在本项目的任何自动化里启动 ComfyUI。**
->
-> ComfyUI 跑在**另一台机器**（台式机 / RTX 3090），**当前这台是开发与验证机**
-> （笔记本 / RTX 4070 Laptop / 8 GB 显存）—— 显存要留给 CUDA 测试。
->
-> **实测教训（2026-12-01）**：这台机器上**并没有** ComfyUI 在跑，也没有它的任何自启项
-> （注册表 Run / 启动文件夹 / 191 个 `.lnk` / 全部计划任务 + 任务 XML 原文 / WMI 订阅 /
-> Windows 服务 / 两个 WSL 发行版的 systemd·cron·profile —— 全部查过，都没有）。
-> `D:\ComfyUI_windows_portable` 是 **54 天前**装完就没再用过的遗留目录。
-> 那 3.1 GB 显存的真正归属是：**`NVIDIA Overlay.exe` 1762 MB + `dwm.exe` 1228 MB**
-> （WDDM 下 `nvidia-smi` 的 per-process 显存一律显示 `N/A`，只能用 Windows 性能计数器
-> `GPU Process Memory` 才查得到 —— **别再凭猜测归因**）。
->
-> → 顺带：当时还发现 **`NVIDIA Overlay.exe` 占 1762 MB** —— 是桌面程序里最大的一个。
->   关闭位置：**NVIDIA App → 设置 → 功能 → 「NVIDIA 信息浮窗」**（不是「覆盖」—— PM 一开始
->   就把菜单名写错了）。实测关掉后该进程**立即退出**、显存立刻回收，无需重启。
->   这比「停 ComfyUI」对本项目的帮助大得多 —— 因为 ComfyUI 压根不在这台机器上。
->
-> **记忆点**：WDDM 下 `nvidia-smi` 的 per-process 显存一律显示 `N/A`，
-> 只有 Windows 性能计数器 `GPU Process Memory(*)\Dedicated Usage` 查得到
-> （实例名形如 `pid_<PID>_luid_...`）。**归因显存必须先查计数器，不要凭印象下结论。**
->
-> **唯一能让进程「关机后自己回来」的机制是 Windows 快速启动**（`HiberbootEnabled=1`）：
-> 它把内核会话写进休眠映像，开机时整个恢复 → **在自启项里根本查不到**。
-> 这条已记入 `.harness/weekly_reports/2026-W49.md` §23，是否关闭由人类决定。
-
 **实现 Sub Agent**
 
 | 可以自主做 | 必须先问 PM | 禁止做 |
@@ -110,66 +84,35 @@
 
 ### 0.4 配额纪律（派单前必查）
 
-> **为什么需要这一节**：Agent 撞上 Token Plan 上限时的中断是**静默且昂贵**的 ——
-> 它可能已经跑了几十分钟、写了文件、甚至准备提交，然后被一刀切断。
-> 本轮 M1 就有 **3 个 Agent** 这样死的（2 个文件已落盘但未验证，1 个零产出）。
-> **额度是外部约束，PM 必须主动管理，不能等 Agent 报错才知道。**
+> **额度是外部约束，PM 必须主动管理** —— Agent 撞上上限时的中断是**静默且昂贵**的
+> （可能已经跑了几十分钟、写了文件、准备提交，然后被一刀切断）。
+> **不能等 Agent 报错才知道。**
 
-#### 查法（零模型 token 消耗）
+**查法**（纯 HTTP，**零模型 token 消耗**）：
 
 ```bash
-python3 tools/quota/minimax_quota.py            # 一屏摘要
-python3 tools/quota/minimax_quota.py --quiet    # 只出一行（最省，派单前用这个）
-python3 tools/quota/minimax_quota.py --json     # 机器可读
+python3 tools/quota/minimax_quota.py --quiet    # 派单前用这个
 ```
-
-脚本走 MiniMax 官方接口 `GET https://api.minimaxi.com/v1/token_plan/remains`，
-**纯 HTTP，不消耗任何模型 token**（用模型查额度等于用额度查额度）。
-Key 从环境变量 `MINIMAX_API_KEY` 或 OpenCode 的 `~/.local/share/opencode/auth.json`
-读取 —— **不入库、不写盘**。
-
-#### 阈值与动作（人类指定，2026-12-01）
 
 | 退出码 | 判定 | PM 的动作 |
 | --- | --- | --- |
 | `0` | `DISPATCH_OK` | 正常派单 |
-| `1` | `HOLD_DISPATCH` | **5 小时窗口已用 ≥ 80%** → **不再派新任务**；当前正在跑的任务**继续跑到结束**；等下一个刷新点再派 |
-| `2` | `STOP_ALL` | **周额度耗尽** → **全部停止**（连当前任务也不再接新活） |
-| `3` | 查询失败 | 按「额度未知」保守处理：**暂停派单**，先排查网络/鉴权 |
+| `1` | `HOLD_DISPATCH` | **5 小时窗口已用 ≥ 80%** → **停止派新单**；当前任务**跑完为止**；等下一个刷新点 |
+| `2` | `STOP_ALL` | **周额度耗尽** → **全部停止** |
+| `3` | 查询失败 | 按「额度未知」**保守处理**：暂停派单，先排查 |
 
-#### 额度窗口的实测事实
+**操作纪律**：
 
-| 项 | 值 | 依据 |
-| --- | --- | --- |
-| 5 小时窗口 | 每日 **0 / 5 / 10 / 15 / 20** 点整切换 | API 的 `start_time`/`end_time`（实测 `10:00 → 15:00`） |
-| 周窗口 | **周一 00:00 → 下周一 00:00** | API 的 `weekly_start_time`/`weekly_end_time`（实测 2026-11-30 Monday → 2026-12-07 Monday） |
-| 周加成 | `weekly_boost_permille = 1500` → **1.5 倍** | API 返回值 |
-
-#### ⚠️ 字段语义陷阱（必须知道，否则判据会反）
-
-| 字段 | 真实含义 | 坑 |
-| --- | --- | --- |
-| `current_interval_usage_count` | **剩余量**，不是已用量 | 名字骗人；多个第三方脚本都栽在这 |
-| `current_interval_total_count` | 窗口总次数 | 对 `general`（文本模型）**返回 0** —— 配额未 provision（已知 issue #48） |
-| **`current_interval_remaining_percent`** | **剩余百分比** | ✅ **唯一可靠判据** |
-| **`current_weekly_remaining_percent`** | **剩余百分比** | ✅ **唯一可靠判据** |
-
-**判定规则**：一律用 `*_remaining_percent`；「已用%」= `100 - 剩余%`。
-次数型额度（video / image 等）才用 `total_count` / `usage_count`。
-
-> **实测交叉验证**：video 模型 `total=3, usage=0, remaining_percent=100`
-> → 证实 `usage_count` 是**剩余量**（不是已用）。
-> 同时也证实 `general` 的 count 字段全是 0 → **对它必须用百分比**。
-
-#### PM 的操作纪律
-
-1. **派单前**查一次（`--quiet` 一行，成本可忽略）；
+1. **派单前**查一次（成本可忽略）；
 2. **每派完一批**再查一次 —— 一个 Agent 跑完可能吃掉大量额度；
-3. 判定为 `HOLD_DISPATCH` 时，**明确告诉人类「已停止派单，等 15:00 刷新点」**，
-   并在周报里记一笔；
-4. **不要**因为「想赶进度」而在额度不足时硬派 —— 静默中断的代价远大于等待；
-5. 若额度不足但有**非 Sub Agent** 的活（PM 自己的调度、验收、文档、跑测试），
-   **照做** —— 那些不消耗额外额度。
+3. 判定为 `HOLD_DISPATCH` 时**明确告诉人类**「已停止派单，等 <刷新点>」，并在周报里记一笔；
+4. **不要**因为「想赶进度」在额度不足时硬派 —— 静默中断的代价远大于等待；
+5. 额度不足时，**PM 自己的活照做**（调度、验收、文档、跑测试都不消耗额外额度）。
+
+> 额度窗口的实测边界、字段语义陷阱（`usage_count` 是**剩余量**不是已用量、
+> `total_count` 对文本模型返回 0）→ 见 `tools/quota/README.md`。
+> **判据一律用 `*_remaining_percent`。**
+
 
 ---
 
@@ -281,8 +224,7 @@ Key 从环境变量 `MINIMAX_API_KEY` 或 OpenCode 的 `~/.local/share/opencode/
 - **禁止**在交付说明里写"我测试通过了"——Sub Agent 没有测试权（R5）。
   **但允许自行编译并运行「纯单元测试」** —— 前提是**不替换任何官方库、不跑差分与集成测试**、
   不触碰需要排他锁的全局状态（R7）。
-  （校准依据：2026-12-01 的 `SA-0007` 自行编译并跑了 23 个单元测试，结果正确、风险为零，
-  但确实超出了当时任务书的措辞 —— 故把规则明确写成上面的样子，而不是一刀切禁止。）
+  （这条是**校准后**的规则，不是原始授权 —— 详见登记表里 `SA-0007` 的记录。）
 - **交付说明里必须写清**：改了哪些文件、实现了哪些符号、**踩到了什么坑**（`pitfalls`）。
   PM 会把这些回填进 [§1.15 登记表](#115-sub-agent-登记表) 的 `files` / `symbols` / `pitfalls` 字段 ——
   **「坑」是最贵的知识**，不写下来就等于没发生过。
@@ -378,9 +320,9 @@ PM 批准测试
 **周报模板**（`.harness/weekly_reports/README.md` 中保存同一份）：
 
 ```markdown
-# OpenCuda 周报 · 2026-W48
+# OpenCuda 周报 · YYYY-Www
 
-> 分支：13_0 · 里程碑：M1 · 周期：2026-11-23 ~ 2026-11-29
+> 分支：<版本分支> · 里程碑：<M0–M6> · 周期：<起> ~ <止>
 
 ## 1. 结论先行
 - 本周状态：<绿 / 黄 / 红>，一句话结论
@@ -722,7 +664,7 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 
 > ⚠️ **「改名」必须包含改掉副本的 `DT_SONAME`，不只是改文件名。**
 >
-> **实测（2026-12-01，PM 在本机验证）**：转发层两种形态都能跑通 —— 官方件只改文件名、或复制后改掉 `DT_SONAME`，
+> **实测**：转发层两种形态都能跑通 —— 官方件只改文件名、或复制后改掉 `DT_SONAME`，
 > 我们的实现都能被框架正确绑定并转发到官方（`cudaGetDeviceCount` 返回 `rc=0 count=1`）。
 > 但**必须**用后者，原因是 **soname 冲突**：
 >
@@ -732,9 +674,16 @@ NVIDIA 官方内核模块 / GSP 固件 / GPU（保留）
 > | 复制 + 改 `DT_SONAME` | 官方件是唯一名（如 `libcuRT.so.13`） | `NEEDED libcudart.so.13` **只可能**解析到我们的实现，行为确定 |
 >
 > **实现约束**：`DT_STRTAB` 不做重定位，所以新 soname 的长度必须 **≤** 原名
-> （`libcudart.so.13` → 最多 16 字节）。**直接复用 `tests/differential/lib/elf_soname.py` 的
+> （`libcudart.so.13` = 最多 16 字节）→ **直接复用 `tests/differential/lib/elf_soname.py` 的
 > `patch_soname()`** —— 它已经处理好长度检查、只改字符串不动代码段、以及异常路径。
 >
+> ⚠️ **多库依赖时，副本的 `DT_NEEDED` 也必须一并改**（M2 实测追加）：
+> 若被转发的库 `NEEDED` 另一个可替换库（如 `libcublas.so.13` → `libcublasLt.so.13`），
+> 只改 `DT_SONAME` 会让加载器把**原版**依赖拉进进程 → 进程里两份实现、符号名相同代码不同
+> → **差分变成「官方 vs 官方」，永远全绿 = 假绿**。
+> 副本旁还需建「新 soname 同名」的符号链接（链接器按**文件名**找依赖）。
+> 详见 `docs/adr/ADR-001-转发层机制.md` §5.3 / §5.4。
+
 > ⚠️ **前提：目标程序必须「动态链接」`libcudart.so.13`，转发层才可能生效。**
 > 实测（CUDA 13.0 / nvcc V13.0.88）：**`nvcc` 默认静态链接 CUDA Runtime**
 > （`readelf -d` 里**没有** `libcudart.so.13` 的 NEEDED 条目，cudart 符号被内嵌进可执行文件、
@@ -1018,37 +967,30 @@ origin/main                # 共享规范主线：AGENTS.md / BASELINE.md 模板
 
 > ⚠️ **并行 Agent 工作期间，PM 禁止切换分支。**
 >
-> `git switch <branch>` 会把**目标分支没有的目录从工作区删掉** ——
-> 版本分支上有 `src/` `tests/` `include/` `tools/` `CMakeLists.txt` `docs/adr/`，
-> 而 `main` 上没有 → 切过去 = **删掉正在被 Agent 写入的文件**。
+> `git switch <branch>` 会把**目标分支没有的目录从工作区删掉**
+> （版本分支有 `src/` `tests/` `include/` `tools/` `CMakeLists.txt` `docs/adr/`，
+> `main` 上没有）→ **删掉正在被 Agent 写入的文件**。
 >
-> **实测事故（2026-12-01）**：PM 为把 `scripts/build.sh` 提到 `main` 执行了 `git switch main`，
-> 正在写 `src/libcudart/device/` 的 Agent 的工作目录被 git 删除；
-> 虽经校验与恢复（逐目录核查 + blob hash 比对）未造成丢失，但这是**可避免**的。
->
-> **正确做法：用 git plumbing** 把改动提到 `main`，**完全不碰工作区**：
+> **正确做法：用 git plumbing 把改动提到 `main`** —— 它只动 refs 与对象库，
+> **完全不碰工作区**：
 >
 > ```bash
-> # 1. 取目标文件的 blob（来自版本分支）
-> BLOB=$(git rev-parse "13_0:docs/adr/ADR-001-xxx.md")
-> # 2. 用临时索引构造新 tree（不改工作区）
+> BLOB=$(git hash-object -w <file>)                       # -w：必须写进对象库
 > export GIT_INDEX_FILE=$(mktemp); rm -f "$GIT_INDEX_FILE"
 > git read-tree main
-> git update-index --add --cacheinfo "100644,$BLOB,docs/adr/ADR-001-xxx.md"
+> git update-index --add --cacheinfo "100644,$BLOB,<file>"
 > TREE=$(git write-tree)
-> # 3. 生成提交并更新 ref
-> COMMIT=$(git commit-tree "$TREE" -p "$(git rev-parse main)" -m "...")
-> git update-ref refs/heads/main "$COMMIT" "$(git rev-parse main)"
+> TIP=$(git rev-parse main)
+> COMMIT=$(git commit-tree "$TREE" -p "$TIP" -F - <<<"$MSG")
+> git update-ref refs/heads/main "$COMMIT" "$TIP"
 > ```
 >
-> > **WSL 侧的坑**：WSL 里的 git **没有** `user.name` / `user.email`（Windows 侧有）→
-> > `git commit-tree` 直接失败。解法是从现有提交里**读**身份，不新增全局配置：
-> > `export GIT_AUTHOR_NAME="$(git log -1 --format=%an 13_0)"`（`GIT_AUTHOR_EMAIL` /
-> > `GIT_COMMITTER_*` 同理）。
->
-> **另一条硬规则**：`docs/adr/` 属**规范类** → 由 `main` 拥有。
-> ADR 若在版本分支上新建，**必须**同步到 `main`（用上面的 plumbing），
-> 否则违反「各分支逐字节相同」。
+> - **`git hash-object` 必须加 `-w`**，否则 `write-tree` 报 `invalid object`；
+> - **WSL 侧的 git 没有 `user.name`/`user.email`**（Windows 侧有）→ `commit-tree` 失败。
+>   从现有提交里**读**身份，不新增全局配置：
+>   `export GIT_AUTHOR_NAME="$(git log -1 --format=%an 13_0)"`；
+> - **`docs/adr/` 属「规范类」→ 由 `main` 拥有**。ADR 若在版本分支上新建，
+>   **必须**同步到 `main`（用上面的 plumbing），否则违反「各分支逐字节相同」。
 
 - 分支名格式 `<major>_<minor>`，与 `VERSIONS.md` 中的 CUDA 版本一一对应；
 - **工作分支 = 版本分支**：PM 与所有 Sub Agent **只在版本分支上工作**（当前 `13_0`）。
