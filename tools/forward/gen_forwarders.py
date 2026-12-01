@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""OpenCuda · 转发层 · 兜底桩生成器
+
+为什么需要它
+------------
+`AGENTS.md` §3.1：「未实现的函数转发给官方库，保证框架不被单个缺失符号阻塞」。
+
+M1 只有 5 个 Agent 各自实现少数几个符号（cudaGetDevice / cudaMalloc /
+cudaMemcpyAsync / cudaStreamSynchronize / __cudaLaunchKernel 等），
+而框架（PyTorch 的 libtorch_cuda.so + libc10_cuda.so）实测引用了
+**85 个** libcudart 符号（实测：readelf --dyn-syms 的 UND 列表）。
+如果只导出已实现的 5 个，框架在**动态链接阶段**就会因为找不到
+`cudaGetDeviceProperties` 之类的符号而直接起不来 ——
+「框架不被单个缺失符号阻塞」这条要求就落空了。
+
+所以本脚本为**尚未被本项目实现**的官方公开符号生成**弱符号**转发桩：
+
+    extern "C" __attribute__((weak)) cudaError_t cudaGetDeviceProperties(
+        struct cudaDeviceProp* prop, int device) {
+      using Fn = decltype(&::cudaGetDeviceProperties);
+      return opencuda::forward::ForwardCudart<Fn>(
+          "cudaGetDeviceProperties", prop, device);
+    }
+
+**弱符号（weak）** 是关键：后续 Agent 在 `src/libcudart/` 里写自己的
+强实现时，同名强符号会**覆盖**弱符号（链接器规则），两者可以共存，
+不需要任何协调、也不需要「谁先谁后」的顺序。
+
+签名从哪来
+----------
+**官方公开头文件**（`cuda_runtime_api.h` / `crt/host_runtime.h`）。
+只解析**声明**，不反编译、不复制实现 —— 净室要求（`AGENTS.md` §7.2）。
+
+与 E3 的 `gen_interposer.py` 的关系
+-----------------------------------
+E3 的生成器（`tools/callgraph/gen_interposer.py`）从同一批官方头文件派生
+`LD_PRELOAD` 拦截器。两者的**头文件解析**部分逻辑高度相似，但产物用途不同：
+
+| | E3 的拦截器 | 本脚本的兜底桩 |
+| --- | --- | --- |
+| 形态 | 独立 `.so`，`LD_PRELOAD` 注入 | 编进本项目的 `libcudart.so.13` |
+| 解析符号 | `dlsym(RTLD_NEXT, ...)`（E3 已知此路在局部依赖下失效） | 本项目的转发层（绝对路径 + 缓存） |
+| 用途 | 覆盖率采集（旁路观测） | 替换官方库时提供完整导出面 |
+
+**本脚本不修改 E3 的文件**（那是 E3 的白名单，`AGENTS.md` §1.3 R1）：
+它复用 E3 暴露的解析入口（`import gen_interposer`），
+把「解析」与「生成」分开。
+
+用法
+----
+    python3 tools/forward/gen_forwarders.py \
+        --official-lib /abs/path/libcudart.so.13 \
+        --cuda-include /usr/local/cuda-13.0/targets/x86_64-linux/include \
+        --out build/generated/opencuda_forwarders.cc
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# ── 复用 E3 的头文件解析（不修改 E3 的文件）──────────────────────────────────
+_INTERPOSER_PATH = os.path.join(_REPO_ROOT, "tools", "callgraph", "gen_interposer.py")
+
+if not os.path.exists(_INTERPOSER_PATH):
+    sys.stderr.write("[gen_forwarders] 找不到 %s —— 无法复用头文件解析。\n" % _INTERPOSER_PATH)
+    raise SystemExit(2)
+
+import importlib.util  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("opencuda_gen_interposer", _INTERPOSER_PATH)
+_interposer = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_interposer)  # type: ignore[union-attr]
+
+parse_declaration = _interposer.parse_declaration
+preprocess = _interposer.preprocess
+exported_symbols = _interposer.exported_symbols
+
+# ── 本项目自己实现的符号（这些不生成弱桩）────────────────────────────────────
+#
+# **自动发现**：扫描 `src/libcudart/**` 下的 .cc 文件，取出其中定义的
+# `extern "C" <CUDA 符号名>(` 定义。
+#
+# 为什么必须**自动**而不是手写名单：
+#   * 手写名单会与实际代码**漂移** —— 名单里有、代码里没有的那个符号，
+#     就会**一个导出都没有** → 框架链接时找不到它 → 直接起不来
+#     （实测：本文件第一版把 cudaMalloc 等列进名单，而 src/libcudart/ 还空着，
+#      结果 libcudart.so.13 少导出 145 个官方符号，其中 41 个被框架直接引用）。
+#   * 自动发现让「谁负责这个符号」始终等于「谁真的写了它」。
+#
+# 自动发现的判据：形如 `extern "C" <返回类型> <符号名>(` 的**定义**
+# （后面紧跟 `{` 或换行 + `{`）。头文件里的声明不算。
+#
+# 补充：即使强实现与弱桩同名，链接器也是选强实现 —— 但我们仍然排除，
+# 因为「一个符号由谁负责」应该是**可查的事实**，而不是靠链接顺序的巧合。
+DEFAULT_IMPLEMENTED: Set[str] = set()
+
+
+def discover_implemented(impl_dir: str) -> Set[str]:
+    """扫描 src/libcudart/ 下已实现的 CUDA 符号。
+
+    判据：`extern "C" <type> <name>(` 且**后面是定义**（不是分号）。
+    """
+    found: Set[str] = set()
+    if not os.path.isdir(impl_dir):
+        return found
+
+    # 定义形如：extern "C" cudaError_t cudaMalloc(void** p, size_t n) {
+    # 也可能没有 extern "C"（C++ 里靠头文件的 extern "C" 块）。
+    define_re = re.compile(
+        r"^\s*(?:extern\s+\"C\"\s+)?"
+        r"(?:[A-Za-z_][\w:<>,\s\*&]*?)\s+"      # 返回类型
+        r"([A-Za-z_]\w*)\s*\([^;{]*\)\s*\{",      # 符号名 + 参数 + '{'
+        re.MULTILINE)
+
+    for root, _dirs, files in os.walk(impl_dir):
+        for name in sorted(files):
+            if not name.endswith((".cc", ".cu")):
+                continue
+            path = os.path.join(root, name)
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            for match in define_re.finditer(text):
+                sym = match.group(1)
+                # 只认 CUDA 家族的符号。
+                if sym.startswith("cuda") or sym.startswith("__cuda"):
+                    found.add(sym)
+    return found
+
+# 官方头文件里我们需要的那些（按 include 分组）。
+#
+# 只用**公开** API 头。逐个说明为什么是它：
+#
+#   cuda_runtime_api.h     —— CUDA Runtime API 主体（300+ 个公开入口）
+#   cuda_profiler_api.h    —— cudaProfilerStart / cudaProfilerStop
+#   cuda_gl_interop.h      —— cudaGL* 系列（GL 互操作）
+#   cuda_egl_interop.h     —— cudaEGL* 系列（EGL 互操作）
+#   cuda_runtime.h         —— 补充 cudaVDPAU* 等在别处的声明
+#
+# 刻意**不**包含 `crt/device_functions.h` / `crt/host_runtime.h`：
+#   * 它们是**内部头文件**，包含时会触发 NVIDIA 的 `#warning`；
+#   * 在纯 g++ 下 `crt/device_functions.h` 会因 `__DEVICE_HOST_FUNCTIONS_STATIC_DECL__`
+#     未定义而**编译失败**（实测）；
+#   * 它们里的 `__cuda*` 声明被 `#if defined(__CUDACC__)` /
+#     `#if !defined(__CUDA_INTERNAL_COMPILATION__)` 挡住，本来也解析不到。
+#
+# `__cuda*` 那批内部入口的签名由 `include/opencuda/cuda_runtime_internal.h`
+# 提供（本项目自己抄写的**声明**，逐字对齐官方，见该文件的出处注释）。
+_HEADERS: List[Tuple[str, str]] = [
+    ("cuda_runtime_api.h", "cuda_runtime_api.h"),
+    ("cuda_profiler_api.h", "cuda_profiler_api.h"),
+    ("cuda_gl_interop.h", "cuda_gl_interop.h"),
+    ("cuda_egl_interop.h", "cuda_egl_interop.h"),
+    ("cuda_runtime.h", "cuda_runtime.h"),
+]
+
+# 这些符号的签名要**手写**：它们的声明不在可解析的头文件里，
+# 或者用了数组形参/非常规签名。手写时必须逐字对齐官方声明。
+#
+# 取值与 `include/opencuda/cuda_runtime_internal.h` 一致 ——
+# 那个头文件是「声明」的单一事实来源，这里只是把同样的签名再写一遍
+# （生成器要在**不**包含项目头文件的前提下工作）。
+_MANUAL_SIGNATURES: Dict[str, str] = {
+    "__cudaGetKernel":
+        "cudaError_t __cudaGetKernel(cudaKernel_t* kernel, const void* func)",
+    "__cudaLaunchKernel":
+        "cudaError_t __cudaLaunchKernel(cudaKernel_t kernel, dim3 gridDim, dim3 blockDim, "
+        "void** args, size_t sharedMem, cudaStream_t stream)",
+    "__cudaLaunchKernel_ptsz":
+        "cudaError_t __cudaLaunchKernel_ptsz(cudaKernel_t kernel, dim3 gridDim, dim3 blockDim, "
+        "void** args, size_t sharedMem, cudaStream_t stream)",
+    "__cudaPopCallConfiguration":
+        "cudaError_t __cudaPopCallConfiguration(dim3* gridDim, dim3* blockDim, "
+        "size_t* sharedMem, void* stream)",
+    "__cudaPushCallConfiguration":
+        "unsigned __cudaPushCallConfiguration(dim3 gridDim, dim3 blockDim, size_t sharedMem, "
+        "struct CUstream_st* stream)",
+    "__cudaRegisterFatBinary":
+        "void** __cudaRegisterFatBinary(void* fatCubin)",
+    "__cudaRegisterFatBinaryEnd":
+        "void __cudaRegisterFatBinaryEnd(void** fatCubinHandle)",
+    "__cudaUnregisterFatBinary":
+        "void __cudaUnregisterFatBinary(void** fatCubinHandle)",
+    "__cudaRegisterVar":
+        "void __cudaRegisterVar(void** fatCubinHandle, char* hostVar, char* deviceAddress, "
+        "const char* deviceName, int ext, size_t size, int constant, int global)",
+    "__cudaRegisterFunction":
+        "void __cudaRegisterFunction(void** fatCubinHandle, const char* hostFun, char* deviceFun, "
+        "const char* deviceName, int thread_limit, uint3* tid, uint3* bid, "
+        "dim3* bDim, dim3* gDim, int* wSize)",
+    "__cudaRegisterManagedVar":
+        "void __cudaRegisterManagedVar(void** fatCubinHandle, void** hostVarPtrAddress, "
+        "char* deviceAddress, const char* deviceName, int ext, size_t size, "
+        "int constant, int global)",
+    "__cudaInitModule":
+        "char __cudaInitModule(void** fatCubinHandle)",
+}
+
+# 不能生成桩的符号：返回结构体/类（无法安全 trampoline）、变参、或本身是宏。
+_SKIP_PATTERNS = [
+    re.compile(r"\bstruct\b"), re.compile(r"\bclass\b"), re.compile(r"\bunion\b"),
+]
+
+
+def is_generatable(ret_type: str, params: Sequence) -> bool:
+    """判断这个声明能否安全地生成转发桩。"""
+    for pattern in _SKIP_PATTERNS:
+        if pattern.search(ret_type):
+            return False
+    for p in params:
+        if pattern.search(p.type):
+            return False
+        if "..." in p.type:
+            return False
+    return True
+
+
+# `_ptsz` / `_ptds` 变体后缀。
+#
+# 官方头文件里 `__CUDART_API_PTSZ(api)` / `__CUDART_API_PTDS(api)` 会把
+# `cudaMemcpy` 变成 `cudaMemcpy_ptds`（per-thread default stream 变体），
+# **但只在 `CUDA_API_PER_THREAD_DEFAULT_STREAM` 被定义时**才生效 ——
+# 而本项目编译时没定义它，所以预处理后的头文件里**只有基础名**的声明。
+#
+# 官方 .so 两种都导出（实测 nm -D：cudaMemcpy 与 cudaMemcpy_ptds 并存），
+# 且签名**完全相同** —— 后缀只改变「默认流」的语义，参数列表不变。
+# 所以这里按「基础名的签名」机械地生成变体桩。
+_VARIANT_SUFFIXES = ("_ptsz", "_ptds")
+
+
+def base_name_of_variant(symbol: str) -> Optional[str]:
+    """若 symbol 是 `_ptsz`/`_ptds` 变体，返回基础名；否则返回 None。"""
+    for suffix in _VARIANT_SUFFIXES:
+        if symbol.endswith(suffix) and len(symbol) > len(suffix):
+            return symbol[:-len(suffix)]
+    return None
+
+
+def normalize_type(type_text: str) -> str:
+    """把头文件里的类型写法整理成能直接编译的形式。
+
+    只做**机械**变换（去 `const` 冗余、空格规整、加指针间距），
+    不改语义 —— 语义由编译器的类型检查兜底。
+    """
+    text = type_text.strip()
+    # 头文件里常见 `void *p` / `void* p` 两种写法，统一成 `void*`。
+    text = re.sub(r"\s*\*\s*", "* ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def build_signature(ret_type: str, name: str, params: Sequence) -> Optional[str]:
+    """生成 C++ 函数签名文本。返回 None 表示不适合生成。"""
+    ret = normalize_type(ret_type)
+    if not ret:
+        return None
+    if params:
+        args = ", ".join("%s %s" % (normalize_type(p.type), p.name) for p in params)
+    else:
+        args = "void"
+    return "%s %s(%s)" % (ret, name, args)
+
+
+def build_forwarder(symbol: str, ret_type: str, params: Sequence) -> Optional[str]:
+    """生成一个弱符号转发桩的完整文本。"""
+    signature = build_signature(ret_type, symbol, params)
+    if signature is None:
+        return None
+
+    # 拆出参数名列表（用于调用）。
+    arg_names = ", ".join(p.name for p in params) if params else ""
+
+    lines = []
+    lines.append("// 自动生成的兜底转发桩 —— 由 tools/forward/gen_forwarders.py 生成。")
+    lines.append("// 弱符号：本项目在 src/libcudart/ 里的强实现会**自动覆盖**它。")
+    lines.append("// 签名取自官方公开头文件，只抄声明（净室，AGENTS.md §7.2）。")
+    lines.append('extern "C" __attribute__((weak)) %s {' % signature)
+    lines.append("  using Fn = decltype(&::%s);" % symbol)
+    lines.append('  return opencuda::forward::ForwardCudart<Fn>("%s"%s);'
+                 % (symbol, (", " + arg_names) if arg_names else ""))
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="生成转发层的兜底转发桩")
+    ap.add_argument("--official-lib", required=True,
+                    help="官方 libcudart.so.13 的绝对路径（只读其公开导出符号表）")
+    ap.add_argument("--cuda-include", required=True, help="CUDA 公开头文件目录")
+    ap.add_argument("--repo-root", default=_REPO_ROOT, help="仓库根目录")
+    ap.add_argument("--out", required=True, help="输出的 .cc 路径")
+    ap.add_argument("--impl-dir", default="",
+                    help="本项目自己的实现目录（用于自动发现已实现的符号）；"
+                         "默认 <repo-root>/src/libcudart")
+    ap.add_argument("--implemented", default="",
+                    help="额外的「已由本项目实现」符号名（逗号分隔），与自动发现合并")
+    args = ap.parse_args(argv)
+
+    if not args.impl_dir:
+        args.impl_dir = os.path.join(args.repo_root, "src", "libcudart")
+
+    implemented: Set[str] = set(DEFAULT_IMPLEMENTED)
+    implemented |= discover_implemented(args.impl_dir)
+    if args.implemented:
+        implemented.update(s.strip() for s in args.implemented.split(",") if s.strip())
+
+    include_dirs = [os.path.abspath(args.cuda_include)]
+
+    # 官方 .so 真实导出的符号（公开符号表；不是逆向，只是 nm -D）。
+    exported = exported_symbols(args.official_lib)
+    if not exported:
+        sys.stderr.write("[gen_forwarders] 官方库没有导出任何符号: %s\n" % args.official_lib)
+        return 2
+
+    # 解析头文件，拿声明。
+    declarations: Dict[str, Tuple[str, list]] = {}
+    for header, rel in _HEADERS:
+        header_path = os.path.join(args.cuda_include, rel)
+        if not os.path.exists(header_path):
+            sys.stderr.write("[gen_forwarders] 跳过缺失头文件: %s\n" % header_path)
+            continue
+        try:
+            text = preprocess(header, include_dirs)
+        except RuntimeError as exc:
+            sys.stderr.write("[gen_forwarders] 预处理 %s 失败: %s\n" % (header, exc))
+            continue
+
+        for stmt in _interposer.iter_statements(_interposer.strip_linkage_braces(text)):
+            parsed = parse_declaration(stmt)
+            if parsed is None:
+                continue
+            ret_type, name, params = parsed
+            if name in declarations:
+                continue
+            declarations[name] = (ret_type, params)
+
+    # 生成桩。
+    generated: List[str] = []
+    skipped: List[str] = []
+
+    for symbol in sorted(exported):
+        if symbol in implemented:
+            continue
+        if symbol in _MANUAL_SIGNATURES:
+            # 手写签名：参数名从我们自己写的声明里取。
+            text = _MANUAL_SIGNATURES[symbol]
+            m = re.match(r"(.+?)\s+([A-Za-z_]\w*)\((.*)\)$", text)
+            if m is None:
+                skipped.append(symbol)
+                continue
+            ret_type = m.group(1)
+            raw_params = m.group(3)
+            params = []
+            if raw_params.strip():
+                for idx, raw in enumerate(raw_params.split(",")):
+                    raw = raw.strip()
+                    parts = raw.rsplit(" ", 1)
+                    if len(parts) == 2:
+                        params.append(_Param(parts[0], parts[1]))
+                    else:
+                        params.append(_Param(raw, "a%d" % idx))
+            forwarder = build_forwarder(symbol, ret_type, params)
+            if forwarder is not None:
+                generated.append(forwarder)
+            else:
+                skipped.append(symbol)
+            continue
+
+        if symbol not in declarations:
+            # 可能是 `_ptsz` / `_ptds` 变体：签名与基础名完全相同，
+            # 按基础名的声明生成。
+            base = base_name_of_variant(symbol)
+            if base is not None and base in declarations:
+                ret_type, params = declarations[base]
+                forwarder = build_forwarder(symbol, ret_type, params)
+                if forwarder is not None:
+                    generated.append(forwarder)
+                    continue
+                skipped.append(symbol + " (变体签名构造失败)")
+                continue
+            skipped.append(symbol + " (无公开声明)")
+            continue
+
+        ret_type, params = declarations[symbol]
+        if not is_generatable(ret_type, params):
+            skipped.append(symbol + " (签名不适合 trampoline)")
+            continue
+
+        forwarder = build_forwarder(symbol, ret_type, params)
+        if forwarder is None:
+            skipped.append(symbol + " (签名构造失败)")
+            continue
+        generated.append(forwarder)
+
+    # 写出。
+    out_path = os.path.abspath(args.out)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+
+    header = [
+        "// OpenCuda · 转发兜底桩（自动生成，勿手工编辑）",
+        "//",
+        "// 生成器：tools/forward/gen_forwarders.py",
+        "// 官方库：%s" % args.official_lib,
+        "//",
+        "// 机制：每个未实现的官方公开符号都得到一个**弱符号**转发桩，",
+        "//       调用时经转发层转发给官方改名副本。",
+        "//       本项目在 src/libcudart/ 里的强实现会**自动覆盖**同名弱符号。",
+        "//",
+        "// 签名取自官方公开头文件，只抄声明（AGENTS.md §7.2 净室要求）。",
+        "// `__cuda*` 那批内部入口的声明见 opencuda/cuda_runtime_internal.h。",
+        "//",
+        "",
+        "#include <cuda_runtime_api.h>",
+        "#include \"opencuda/cuda_runtime_internal.h\"",
+        "",
+        "#include \"forward/forward_dispatch.h\"",
+        "",
+        "namespace {",
+        "",
+        "// 抑制「未使用的静态库目标」告警：本文件只提供弱符号定义。",
+        "inline void opencuda_forwarders_keep() {}",
+        "",
+        "}  // namespace",
+        "",
+    ]
+    body = "\n\n".join(generated)
+    footer = [
+        "",
+        "namespace {",
+        "void (*const opencuda_forwarders_anchor)() = &opencuda_forwarders_keep;",
+        "}  // namespace",
+        "",
+    ]
+
+    with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(header))
+        if body:
+            fh.write(body + "\n")
+        fh.write("\n".join(footer))
+
+    print("[gen_forwarders] 生成 %d 个兜底桩，跳过 %d 个 → %s"
+          % (len(generated), len(skipped), out_path))
+    if implemented:
+        print("[gen_forwarders] 已由本项目实现（不生成弱桩）：%s"
+              % ", ".join(sorted(implemented)))
+    if skipped:
+        # 跳过项要可见：它们是「框架可能引用、但我们没有导出」的符号，
+        # 会导致动态链接失败。AGENTS.md §1.9：不隐藏失败。
+        print("[gen_forwarders] 跳过的符号（可能造成链接失败）：")
+        for item in skipped[:40]:
+            print("  - %s" % item)
+        if len(skipped) > 40:
+            print("  ...（其余 %d 条省略）" % (len(skipped) - 40))
+    return 0
+
+
+class _Param:
+    """最小参数记录（与 E3 的 Param 同形）。"""
+
+    __slots__ = ("type", "name")
+
+    def __init__(self, type_: str, name: str):
+        self.type = type_
+        self.name = name
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
