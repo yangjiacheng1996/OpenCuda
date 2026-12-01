@@ -148,6 +148,14 @@ python3 tools/quota/minimax_quota.py --quiet    # 派单前用这个
 > → ⚠️ PowerShell 的文本管道会破坏 UTF-8 与 blob 哈希 → 含中文的输出一律走脚本文件
 > （`docs/agents/README.md` §3）。
 
+> ⚠️ **额度检查要在「能找到 `auth.json` 的那一侧」跑**（实测踩过）：
+> OpenCode 的凭据在 **Windows** 家目录，**WSL 的 `~` 是 `/home/<user>` → 那里没有**。
+> 若在 WSL 里查额度 → 永远「找不到 Key」→ 退出码 3 → 被判成「额度未知」→
+> **自动化会永远不派单**（形同虚设，且不报错）。
+> → `tools/quota/minimax_quota.py` 已同时支持两侧（会去 `/mnt/c/Users/*` 找）；
+> → 但**冷启动更快**的做法是额度检查直接用 Windows 侧：
+> `python tools/quota/minimax_quota.py --quiet`（在仓库根执行）。
+
 
 ---
 
