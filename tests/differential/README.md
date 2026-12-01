@@ -67,9 +67,11 @@ tests/differential/
 ├── README.md                  本文件
 ├── .gitignore                 忽略 out/ 与 __pycache__/
 ├── cases/
-│   └── cudart_cases.json      用例目录（SSOT）：用例 id / 符号 / 期望错误码 / 检查项清单
+│   ├── cudart_cases.json      用例目录（SSOT）：用例 id / 符号 / 期望错误码 / 检查项清单
+│   └── cublas_cases.json      同上（cuBLAS / cuBLASLt，M2）
 ├── lib/
 │   ├── probe_cudart.py        探针：按绝对路径加载一份 CUDA Runtime，跑固定调用序列
+│   ├── probe_cublas.py        探针：同一进程内跑「基线」与「被测」两段（§14 · §16）
 │   ├── compare.py             比较器：按 tolerance.json 逐项判定
 │   ├── selftest_compare.py    比较器自检：证明判定有判别力（不是橡皮图章）
 │   ├── diff_driver.py         驱动器：同一进程内跑「基线」与「被测」两段
@@ -665,11 +667,13 @@ python3 tests/differential/lib/probe_cublas.py baseline \
 | `own_lt_heuristic` | `cublasLtMatmulAlgoGetHeuristic` 同上 |
 | `own_lt_algo_cfg` | `cublasLtMatmulAlgoConfigGetAttribute` 同上 |
 | `own_cublas_create` | `cublasCreate_v2` 是不是本侧加载的那个 cuBLAS 文件提供的 |
-| `lt_bound_via_cublas` | **「cuBLAS → cuBLASLt」的跨库绑定**落在哪份 Lt 上 |
+| `lt_bound_via_cublas` | **cuBLAS 侧触达的 cuBLASLt 实现是不是官方原件**（1 = 不是） |
+| `official_leak_count` | 进程里混进的**官方原件**个数（必须为 0） |
 | `isolation_problem_count` | 隔离问题数（0 = 完好） |
 
-`lt_bound_via_cublas` 用 `dlsym(cuBLAS 句柄, "cublasLtMatmul")` + `dladdr` 实现 ——
-它查的是**「cuBLAS 内部真正会用哪个 Lt」**，正是 §5.1 那个洞的检测点。
+> ⚠️ **本节已被 §16 修订**：`lt_bound_via_cublas` 的判据在 **M2 多产物模式**
+> 下被**绝对化**（不再是「归属本侧准备好的 Lt 文件」，而是「不是官方原件」）。
+> 旧判据在桩拓扑下与真问题脱钩 —— 详见 §16.2。
 
 **行为**（实测）：
 
@@ -682,6 +686,8 @@ python3 tests/differential/lib/probe_cublas.py baseline \
 > 它的跨库绑定立刻落到**原版 Lt** → strict 模式报
 > 「cuBLAS → cuBLASLt 的跨库绑定指向 …/libcublasLt.so.13，不是本侧的 cuBLASLt 副本」
 > 并拒绝产出；warn 模式下 `lt_bound_via_cublas = 0`、`isolation_problem_count = 1`。
+>
+> 该反证在 §16.5 用 `--fault-inject leaked-original-lt` **固化**为可复跑的脚本。
 
 ### 14.6 官方**反直觉**的实测行为（用例目录已按实测记录）
 
@@ -789,17 +795,20 @@ VERNEED  libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)
 > 实测 GNU ld 里 `global:` 优先于后面的 `local:`（同一节点内先匹配 global 的
 > 即为 global），`local:` **减不掉**东西。
 
-### 15.3 对差分框架的影响：**零**
+### 15.3 对差分框架的影响：替换流程**零**，隔离判据**一处**
 
 | 框架机制 | 是否受影响 | 原因 |
 | --- | --- | --- |
 | 替换 / 还原 / 三重校验 | **否** | `replace_libs.py` 按**文件名**逐个替换，本实现侧三个文件各换各的 |
 | 同进程双段隔离 | **否** | `diff_driver.py` 用 `elf_soname.patch_soname()` 给**副本**改唯一 soname，与产物数量无关 |
-| `probe_cudart.py` / `probe_cublas.py` | **否** | 探针按**绝对路径**加载指定的那一份库 |
-| 产物目录 `OPENCUDA_IMPL_LIB_DIR` | **是（唯一变化）** | 现在必须同时放**三个**产物，见下 |
+| `probe_cudart.py` | **否** | 探针按**绝对路径**加载指定的那一份库 |
+| `probe_cublas.py` | **是** | 探针的**隔离判据**原来用「相对本侧的代理指标」，在桩拓扑下失效 → **必须绝对化**（见 §16） |
+| 产物目录 `OPENCUDA_IMPL_LIB_DIR` | **是** | 现在必须同时放**三个**产物，见下 |
 
-**唯一要改的是「产物目录里放什么」**：`build.sh` 把三个产物摆到
-`$BUILD_DIR/lib/`（差分框架的默认 `OPENCUDA_IMPL_LIB_DIR`）：
+**要改的是两处**：
+
+1. **产物目录里放什么**：`build.sh` 把三个产物摆到
+   `$BUILD_DIR/lib/`（差分框架的默认 `OPENCUDA_IMPL_LIB_DIR`）：
 
 ```text
 ~/opencuda-build/lib/
@@ -808,8 +817,12 @@ VERNEED  libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)
 └── libcublasLt.so.13
 ```
 
+2. **隔离判据**：`probe_cublas.py` 的「cuBLAS → cuBLASLt 绑定」判据必须从
+   「相对本侧的代理指标」改成**绝对判据**（§16）—— 否则用本实现当被测侧时
+   会误判 P0（SA-0018 修的就是这个）。
+
 `replace_libs.py` 的 `replace --source-dir <dir>` 会把该目录下的每个文件
-按**同名**覆盖到 pip 落位 → 三个产物各就各位，**无需改框架一行代码**。
+按**同名**覆盖到 pip 落位 → 三个产物各就各位，**替换 / 还原流程无需改代码**。
 
 ### 15.4 改名副本：**三个必须一起造**
 
@@ -859,6 +872,266 @@ SA-0017 交付前做了一次**独立核对**（不依赖框架的自述）：
   cublasLt* 落在 libcublasLt.so.13 里却不在的     : 0 个
   cublas*（非 Lt）落在 libcublas.so.13 里却不在的 : 0 个
 ```
+
+---
+
+## 16. 隔离判据的**绝对化**（SA-0018 · `T-fix-isolation-model` · E4 续作）
+
+> 产出方：**SA-0018**（E4 续作 · T-fix-isolation-model）。
+> 本节记录：M2 多产物落地后，探针的隔离判据为什么必须改、改成什么、
+> 以及**怎么证明改完的检查仍有分辨力**（三条反证的实测输出）。
+
+### 16.1 现象：多产物模式下误判 P0
+
+M2 的三个产物落地后，把**本实现**当被测侧跑差分，探针立刻报 P0：
+
+```text
+[ OK ] 被测侧：…/cublas-subject/libcublas.so.13（kind=opencuda）
+[FAIL] 隔离失效：两段可能加载到同一个对象，或「cuBLAS 与 cuBLASLt」漏到了别处的 Lt 实现
+[FAIL] cuBLAS 两段差分运行失败（退出码 5）
+```
+
+而**同一个探针**在 M0 自检模式（被测侧 = 官方副本）下是 PASS 的。
+
+### 16.2 根因：判据用的是**代理指标**，不是真问题
+
+真问题只有一个：
+
+> **基线侧与被测侧会不会落到同一个实现上？**
+
+旧判据问的是另一个问题 ——「`dlsym(cuBLAS 句柄, "cublasLtMatmul")` 命中的那个 Lt，
+是不是**本侧准备好的 Lt 文件**」。这是个**相对**判据（相对于本侧），
+在两种拓扑下含义完全不同：
+
+| 拓扑 | 被测侧的 `libcublas.so.13` | `dlsym(它, "cublasLtMatmul")` 命中谁 | 旧判据 |
+| --- | --- | --- | --- |
+| **M0 自检模式** | 官方 cuBLAS 的**副本** | 顺着它的 `DT_NEEDED` → **本侧准备好的 Lt 副本** | 成立 ✅ |
+| **M2 多产物模式** | 本项目的**转发桩** | **解析不到**（桩不导出 Lt 符号、也不 `NEEDED` Lt） | 失效 ❌ → 误判 P0 |
+
+> 实测（`nm -D --defined-only`）：本项目的 `libcublas.so.13` 导出 **0** 个
+> `cublasLt*` 符号；转发层是按**绝对路径** `dlopen` 改名副本
+> （`libcuBL.so.13` → `NEEDED libcuBLt.so.13`）来转发 Lt 调用的，
+> 所以 `dlsym(cuBLAS 句柄, "cublasLtMatmul")` 什么也解析不到
+> → 归属是 `None` → 旧判据判「不是本侧的 Lt 副本」→ P0。
+
+**代理指标与真问题脱钩了**：桩拓扑下「本侧准备好的 Lt 文件」就是桩自己，
+拿它当「隔离完好」的证据毫无意义。
+
+### 16.3 新的（绝对）判据
+
+判据全部改成**绝对**的 —— 不再问「相对本侧是什么」，只问「是不是官方原件」：
+
+| # | 判据 | 问的问题 | 落地方式 |
+| --- | --- | --- | --- |
+| 1 | **归属自洽** | 被调用的符号落在本侧加载的文件里吗？ | `dladdr(dlsym(句柄, 符号))` == 本侧文件（原有 `own_*`） |
+| 2 | **执行对象不是官方原件** | 本侧**真正执行**的实现是官方原件吗？ | 执行文件与「官方原件」的 **inode** 比对 + 文件名比对 |
+| 3 | **进程无官方原件** | 进程里混进官方原件了吗？ | `dl_iterate_phdr` 枚举已加载对象 → 文件名撞上官方 soname **或** inode 等于官方原件 即判 FAIL |
+| 4 | **Lt 绑定不落原版** | cuBLAS 侧触达的 Lt 是官方原件吗？ | M0 拓扑：绑定必须是本侧 Lt 副本；桩拓扑：退回判据 3 |
+| 5 | **两侧对象互异** | 两侧落到同一个实现了吗？ | 跨侧比较用 **inode（dev/ino）** —— 硬链接也算同一个文件 |
+| 6 | **两侧源文件不同** | 被测侧与基线侧指向同一个文件吗？ | 被测侧源文件与基线侧源文件的 inode 比对 |
+
+判据 3 的「文件名撞上官方 soname」这一条是关键：**官方原件、以及任何「按官方
+名字被加载器找到」的副本，文件名必然等于官方 soname**（加载器就是按这个名字
+找库的）；而隔离后的副本一律带**唯一的新名字**（`oc_*` 隔离副本 /
+`libcuBL*` 改名副本 / `*.real` 实体文件），绝不会撞上官方名字。
+→ 「文件名撞上官方 soname」≡「官方原件被拉进进程」≡ 假绿风险。
+
+**这道防线正是 SA-0017 踩过的坑**：改名副本必须**成套**准备 ——
+若 `libcuBL.so.13` 的 `DT_NEEDED` 仍写原名 `libcublasLt.so.13`，
+加载器就把**原版 Lt** 拉进进程 → 两份 Lt 实现 → 差分变成「官方 vs 官方」→
+永远全绿（假绿）。
+
+### 16.4 拓扑差异与「复查」
+
+| 拓扑 | cuBLAS → Lt 的绑定方式 | 探针怎么判 |
+| --- | --- | --- |
+| M0 自检模式 | `DT_NEEDED` 直连本侧 Lt 副本 | 绑定归属必须是本侧 Lt 副本 |
+| M2 多产物模式 | 转发层按**绝对路径** `dlopen` 改名副本 | 绑定解析不到 → 退回「进程里没有官方原件」 |
+
+> ⚠️ **必须复查一次**：转发层是**懒加载** —— 改名副本是**跑用例的过程中**
+> 才被 `dlopen` 的，官方原件可能**这时**才被拉进进程。
+> 所以 `run_probe()` 在跑完用例后会**再查一次**隔离（`IsolationError` 的
+> 「P0·复查」分支）。只查一次会漏掉新拓扑下最典型的那个洞。
+
+### 16.5 三条反证（**检查没有被削弱**的证据）
+
+探针新增 `--fault-inject`（**仅**用于反证，生产路径永远是 `none`）：
+
+| 开关 | 故意弄坏什么 | 预期 |
+| --- | --- | --- |
+| `leaked-original-lt` | 被测侧副本的 `DT_NEEDED` **不改名** → 加载器按官方原名找库 → **官方原件 Lt** 进进程 | FAIL |
+| `shared-soname` | 被测侧副本沿用**基线侧**的 soname → glibc 按 soname 去重 → 被测段其实还是基线段 | FAIL |
+
+实测输出（CUDA 13.0 / `13_0` 分支 / 2026-12-02）：
+
+```text
+# 反证 A（M0 拓扑）：被测侧 DT_NEEDED 改回原版 → 原版 Lt 进进程 → FAIL
+  [退出码 5]
+  [probe] 隔离失效（P0）——差分结果会是假绿，拒绝产出结果：
+    - 进程里出现了官方原件 …/iso/isolated/subj/libcublasLt.so.13（soname=libcublasLt.so.13）
+      —— 隔离被打破：官方实现与被测实现会落到同一份代码上
+    - cuBLAS → cuBLASLt 的绑定落在了本侧世界之外（归属=…/subj/libcublasLt.so.13，
+      绑定方式=dlsym(cuBLAS)）（DT_NEEDED 未跟着改名 → 进程里存在两份 Lt 实现 → 假绿）
+
+# 反证 A（新拓扑）：改名副本的 NEEDED 没跟着改名 → 原版 Lt 进进程 → FAIL
+  故障版副本的 NEEDED： Shared library: [libcublasLt.so.13]      ← 没跟着改名
+  [退出码 5]
+  [probe] 隔离失效（P0·复查）——差分结果会是假绿，拒绝产出结果：
+    - 进程里出现了官方原件 /tmp/oc-fault-real/libcublasLt.so.13（soname=libcublasLt.so.13）
+      —— 隔离被打破：官方实现与被测实现会落到同一份代码上
+    - cuBLAS → cuBLASLt 的绑定落在了本侧世界之外（归属=None，绑定方式=forward-stub）
+
+# 反证 B：被测侧与基线侧指向同一个文件（硬链接）→ FAIL
+    …/nvidia/cu13/lib/libcublas.so.13 dev=2112 ino=149949
+    /tmp/oc-fault/b1/libcublas.so.13            dev=2112 ino=149949   ← 同一个 inode
+  [退出码 5]
+  !! P0：被测侧与基线侧指向同一个文件 —— 差分必然全绿（假绿）
+
+# 反证 B'：被测侧副本沿用基线侧 soname（glibc 去重）→ FAIL
+  [退出码 5]
+  [probe] 隔离失效（P0）——差分结果会是假绿，拒绝产出结果：
+    - cuBLAS → cuBLASLt 的绑定落在了本侧世界之外（归属=…/base/oc_lt_base，
+      绑定方式=dlsym(cuBLAS)）
+
+# 对照 C：M0 自检模式（被测侧 = 官方副本）→ PASS
+  [退出码 0]
+```
+
+复跑方式（不依赖仓库里的任何脚本，全部是 `probe_cublas.py` 的既有参数）：
+
+```bash
+V=~/opencuda-venv-diff
+CULIB=$V/lib/python3.12/site-packages/nvidia/cu13/lib
+W=/tmp/oc-fault; mkdir -p $W/a0/subject
+cp $CULIB/libcublas.so.13 $CULIB/libcublasLt.so.13 $W/a0/subject/
+python3 tests/differential/lib/probe_cublas.py two-segment \
+  --baseline-lib $CULIB/libcublas.so.13 --baseline-lt-lib $CULIB/libcublasLt.so.13 \
+  --subject-lib $W/a0/subject/libcublas.so.13 \
+  --subject-lt-lib $W/a0/subject/libcublasLt.so.13 \
+  --cases tests/differential/cases/cublas_cases.json \
+  --out-dir $W/a0/out --work-dir $W/a0/iso \
+  --isolation-mode strict --fault-inject leaked-original-lt   # 期望退出码 5
+```
+
+### 16.5.1 A'（新拓扑）的完整可复现步骤（**逐字**）
+
+> 这条反证要在**改名副本区**上动手脚：造一份**故障版**改名区，
+> 让转发层按**绝对路径** `dlopen` 它。
+> 只拷 **54 MB**（cuBLAS），cuBLASLt 用软链借共享区那份 → **不需要**再拷 541 MB。
+
+```bash
+cd /mnt/d/workspace/github/OpenCuda
+
+VENV=~/opencuda-venv-diff
+CULIB="$VENV/lib/python3.12/site-packages/nvidia/cu13/lib"
+IMPL=~/opencuda-build-multi/lib
+SHARED=~/opencuda-build-multi/cuda-real
+FAULT=/tmp/oc-fault-real
+WORK=/tmp/oc-fault-a-new
+
+rm -rf "$FAULT" "$WORK"; mkdir -p "$FAULT" "$WORK/subject"
+
+# ① 造「故障版改名副本区」
+#    ★ 关键：改 SONAME 但【不传 needed_map】⇒ 副本的 DT_NEEDED 与 VERNEED
+#      仍然写着官方原名 libcublasLt.so.13
+python3 - "$CULIB/libcublas.so.13" "$FAULT/libcublas.so.13.real" <<'PY'
+import sys
+sys.path.insert(0, "tests/differential/lib")
+import elf_soname
+info = elf_soname.patch_copy(sys.argv[1], sys.argv[2], "libcuBL.so.13")
+print("  副本 SONAME :", info["old_soname"], "->", info["new_soname"])
+print("  副本 NEEDED :", info["needed_after"])
+PY
+#    cuBLASLt 副本不参与本故障 → 软链借共享区那份正牌改名副本（省 541 MB）
+ln -s "$SHARED/libcublasLt.so.13.real" "$FAULT/libcublasLt.so.13.real"
+ln -s "libcublas.so.13.real"            "$FAULT/libcuBL.so.13"
+ln -s "libcublasLt.so.13.real"          "$FAULT/libcuBLt.so.13"
+#    ★ 故障本体：官方原名 libcublasLt.so.13 → 【官方原件】
+ln -s "$CULIB/libcublasLt.so.13"        "$FAULT/libcublasLt.so.13"
+cat > "$FAULT/real_libs.manifest" <<EOF
+libcublas.so.13 $FAULT/libcublas.so.13.real libcuBL.so.13
+libcublasLt.so.13 $FAULT/libcublasLt.so.13.real libcuBLt.so.13
+EOF
+
+# ② 被测侧 = 本项目的产物
+cp -f "$IMPL/libcublas.so.13"   "$WORK/subject/libcublas.so.13"
+cp -f "$IMPL/libcublasLt.so.13" "$WORK/subject/libcublasLt.so.13"
+
+# ③ 跑探针（期望退出码 5 = P0 隔离失效）
+OPENCUDA_REAL_LIB_DIR="$FAULT" "$VENV/bin/python" \
+  tests/differential/lib/probe_cublas.py two-segment \
+  --baseline-lib "$CULIB/libcublas.so.13" \
+  --baseline-lt-lib "$CULIB/libcublasLt.so.13" \
+  --subject-lib "$WORK/subject/libcublas.so.13" \
+  --subject-lt-lib "$WORK/subject/libcublasLt.so.13" \
+  --cases tests/differential/cases/cublas_cases.json \
+  --out-dir "$WORK/out" --work-dir "$WORK/iso" \
+  --isolation-mode strict
+echo "退出码 $?"        # 期望 5
+```
+
+实测输出：
+
+```text
+  副本 SONAME : libcublas.so.13 -> libcuBL.so.13
+  副本 NEEDED : ['libcublasLt.so.13', 'librt.so.1', ...]      ← ★ 没跟着改名
+=== 退出码 5（期望 5）===
+[probe] 隔离失效（P0·复查）——差分结果会是假绿，拒绝产出结果：
+  - 进程里出现了官方原件 /tmp/oc-fault-real/libcublasLt.so.13（soname=libcublasLt.so.13）
+    —— 隔离被打破：官方实现与被测实现会落到同一份代码上
+  - cuBLAS → cuBLASLt 的绑定落在了本侧世界之外（归属=None，绑定方式=forward-stub）
+```
+
+**泄漏是真的**（不只是文件名撞车）—— 该场景下进程里实测到：
+
+```text
+  /tmp/oc-fault-real/libcublas.so.13.real   soname=libcuBL.so.13     dev=2112 ino=167959
+  /tmp/oc-fault-real/libcublasLt.so.13       soname=libcublasLt.so.13 dev=2112 ino=152558  ★ 官方 soname
+```
+
+### 16.5.2 为什么「原版 Lt 泄漏」只能从 NEEDED 那条路发生（**版本节点给了硬保证**）
+
+官方 `libcublas.so.13` 的 `VERNEED` 要求版本节点 **`libcublasLt.so.13`**；
+改名副本把 `DT_NEEDED` 与 `VERNEED` 一起改名后，要求的版本节点变成
+**`libcuBLt.so.13`** —— **只有正牌改名副本**提供它。
+官方原件只提供 `libcublasLt.so.13` → 版本校验失败 → `dlopen` **直接失败**
+（响亮失败，不是假绿）。
+
+所以：
+
+| 构造 | 结果 | 为什么 |
+| --- | --- | --- |
+| **NEEDED 没改名**（A'） | **静默泄漏 → 被判 FAIL** | 副本要求的版本节点仍是 `libcublasLt.so.13` → 官方原件**满足**它 → 版本校验通过 → 官方原件静默进进程；且它是以**官方原名**被加载的 → 文件名撞上官方 soname → 判据抓住 |
+| NEEDED 已改名 + 把 `libcuBLt.so.13` 指向官方原件 | **完全无效（rc=0）** | 加载器**先按 soname 查已加载对象** → 转发层已经把正牌改名副本（soname `libcuBLt.so.13`）加载了 → 直接命中 → 官方原件**根本没被碰** |
+| NEEDED 已改名 + 官方原件顶替改名副本（且改名副本尚未加载） | `dlopen` 失败（响亮） | 版本节点不匹配：`version 'libcuBLt.so.13' not found` |
+
+> ⚠️ 另一个常见的「造错」：改名区里的实体文件叫 **`libcublasLt.so.13.real`**，
+> **不是** `libcuBLt.so.13.real`（后者是旁边的**符号链接**）。
+> 删错名字 → 什么都没删 → 自然 rc=0。
+
+### 16.6 新拓扑下的运行方式（**多了 `OPENCUDA_REAL_LIB_DIR`**）
+
+被测侧是本实现时，转发层要按**绝对路径** `dlopen` 改名副本，
+所以必须告诉它**改名区**在哪（`scripts/integration.sh` 也是这么做的）：
+
+```bash
+OPENCUDA_REAL_LIB_DIR=~/opencuda-build-multi/cuda-real \
+OPENCUDA_IMPL_LIB_DIR=~/opencuda-build-multi/lib \
+  bash tests/differential/run.sh --target cublas
+```
+
+> ⚠️ **不设 `OPENCUDA_REAL_LIB_DIR` 会怎样**（实测）：转发层找不到改名副本 →
+> 每个转发调用都返回错误码 500 → 差分**判 FAIL（0/42）**。
+> 这是**响亮失败**，不是假绿 —— 但它会掩盖真正的差分结论，
+> 所以跑新拓扑时**必须**设这个变量。
+
+### 16.7 本节新增的已知限制
+
+| # | 限制 | 影响 / 规避 |
+| --- | --- | --- |
+| 12 | **「内容相同但文件不同」判不出来**：被测侧是官方库的**副本**（M0 自检模式）时，两侧跑的是同一份代码，差分必然全绿 —— 探针**不判 FAIL** | 这是 M0 自检模式的**声明式**前提（`run.sh` 会打印 `kind=official_copy`）。真正的防假绿保证来自判据 1–6；**若要判「被测侧其实是官方代码」，需要框架知道被测侧的「身份」** —— 那要改 `run.sh`（把 `subject_kind` 传给探针），超出 SA-0018 的白名单 |
+| 13 | **判据 3 用「文件名 + inode」而不是 `DT_SONAME`** | 官方原件、以及任何「按官方名字被加载器找到」的副本，文件名必然等于官方 soname；官方原件被**软链接**成别的名字时由 **inode** 认出。仍有一种理论情形判不出：有人**手工**造出「NEEDED 已改名、但 VERNEED 版本名仍是官方名」的 ELF（官方库的这三个名字共用同一个 strtab 槽位，用本项目的工具造不出来）—— 那种情形要读 `DT_SONAME` 才能判，需要额外解析 541 MB 的 ELF（实测 0.72 s / 峰值 1.07 GB），性价比不划算 |
+| 14 | **「复查」发生在跑完用例之后** | 严格模式下仍在产出结果**之前**中止（退出码 5），不会产出「全绿」的假结果；但那一次运行的用例耗时已经付出 |
 
 > 免责声明：CUDA、NVIDIA 驱动及相关商标、文档受其各自许可协议约束；
 > 本项目与 NVIDIA 无任何隶属或授权关系。

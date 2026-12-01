@@ -277,6 +277,87 @@ def _same_file(a: Optional[str], b: Optional[str]) -> bool:
         return False
 
 
+def _file_identity(path: Optional[str]) -> Optional[Tuple[int, int]]:
+    """返回 ``(st_dev, st_ino)`` —— 判「是不是同一个文件」的权威依据。
+
+    为什么不能只用 realpath 比较：
+      realpath 只能认出「同一条路径」，认不出**硬链接**
+      （同一个 inode、两个路径名）。而「差分两侧落到同一个文件」
+      恰恰是假绿最隐蔽的一种形态（测试侧其实还是基线）。
+      → 跨侧比较一律用 inode（dev/ino），路径只作辅助说明。
+    """
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _same_inode(a: Optional[str], b: Optional[str]) -> bool:
+    """两个路径是否指向**同一个文件**（硬链接也算）。"""
+    ia = _file_identity(a)
+    ib = _file_identity(b)
+    if ia is None or ib is None:
+        return False
+    return ia == ib
+
+
+class _DlPhdrInfo(ctypes.Structure):
+    """``struct dl_phdr_info`` 的最小镜像（只用到 ``dlpi_name``）。"""
+
+    _fields_ = [
+        ("dlpi_addr", ctypes.c_void_p),
+        ("dlpi_name", ctypes.c_char_p),
+        ("dlpi_phdr", ctypes.c_void_p),
+        ("dlpi_phnum", ctypes.c_uint16),
+        ("dlpi_adds", ctypes.c_uint64),
+        ("dlpi_subs", ctypes.c_uint64),
+        ("dlpi_tls_modid", ctypes.c_size_t),
+    ]
+
+
+_DL_ITERATE_CB = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.POINTER(_DlPhdrInfo), ctypes.c_size_t, ctypes.c_void_p)
+
+
+def _loaded_shared_objects() -> List[str]:
+    """枚举本进程**已加载**的共享对象（路径列表）。
+
+    用 ``dl_iterate_phdr`` 而不是 ``/proc/self/maps``：
+      · 前者只列真正被加载的 ELF 共享对象，不会把普通文件映射算进来；
+      · 后者的路径可能是被截断的（> 4096 字符时写成 "… (deleted)"）。
+
+    这是「进程里有没有混进官方原件」这条判据的数据来源。
+    """
+    try:
+        libc = ctypes.CDLL(None)
+        fn = libc.dl_iterate_phdr
+    except (OSError, AttributeError):
+        return []
+    try:
+        fn.argtypes = [_DL_ITERATE_CB, ctypes.c_void_p]
+        fn.restype = ctypes.c_int
+    except (AttributeError, TypeError):
+        return []
+
+    out: List[str] = []
+
+    def _collect(info, _size, _data):  # noqa: ANN001 - ctypes 回调
+        name = info.contents.dlpi_name
+        if name:
+            out.append(name.decode("utf-8", "replace"))
+        return 0
+
+    cb = _DL_ITERATE_CB(_collect)
+    try:
+        fn(cb, None)
+    except Exception:  # noqa: BLE001 - 诊断用，取不到就当没有
+        return out
+    return out
+
+
 def _sha256_file(path: str) -> Optional[str]:
     try:
         h = hashlib.sha256()
@@ -680,13 +761,51 @@ def algo_blob(algo: _LtAlgo) -> bytes:
 
 # ── 探针主体：加载库 + 跑用例 ────────────────────────────────────────────
 class Segment:
-    """一侧（官方基线 / 被测）的全部状态。"""
+    """一侧（官方基线 / 被测）的全部状态。
 
-    def __init__(self, cublas_path: str, lt_path: str, isolation_mode: str) -> None:
+    两种拓扑（SA-0018 · 2026-12-02）
+    ------------------------------
+    * **M0 自检模式**：被测侧 = 官方库的**副本**。
+      隔离靠「改名副本 + 改 DT_NEEDED」；cuBLAS → Lt 的绑定是
+      **DT_NEEDED 直连**（``dlsym(cuBLAS 句柄, "cublasLtMatmul")`` 能命中）。
+    * **M2 多产物模式**：被测侧 = 本项目的**转发桩**。
+      桩**不导出** Lt 符号、也**不** NEEDED Lt —— 转发层按**绝对路径**
+      dlopen 改名副本（``libcuBL.so.13`` → NEEDED ``libcuBLt.so.13``）。
+      于是 ``dlsym(cuBLAS 句柄, "cublasLtMatmul")`` **解析不到任何东西**。
+
+    旧判据为什么失效
+    ----------------
+    旧判据是「cuBLAS 句柄上 dlsym 出来的 Lt 归属，必须等于**本侧准备好的
+    Lt 文件**」。这是个**相对**判据（相对于本侧），在 M2 桩拓扑下：
+      · 本侧准备好的 Lt 文件**就是桩自己**；
+      · 而桩不导出 Lt 符号 → dlsym 解析不到 → 归属是 ``None`` → 误判 P0。
+    换句话说：旧判据把「相对本侧的归属」当成了「隔离完好」的代理指标，
+    而这个代理在桩拓扑下与真问题**脱钩**了。
+
+    真问题与新的（绝对）判据
+    ----------------------
+    真问题只有一个：**基线侧与被测侧会不会落到同一个实现上**。
+    为此本类回答四个**绝对**问题（与拓扑无关）：
+
+    1. **归属自洽**：被调用的符号落在本侧加载的文件里吗？
+    2. **不是官方原件**：本侧**真正执行**的实现是官方原件吗？（不是）
+    3. **进程无原版**：进程里混进官方原件了吗？（没有）
+    4. **Lt 绑定不落原版**：cuBLAS 侧触达的 Lt 是官方原件吗？（不是）
+
+    这四条在任何拓扑下都是同一句话，所以不再需要「按拓扑分叉的判据」。
+    """
+
+    def __init__(self, cublas_path: str, lt_path: str, isolation_mode: str,
+                 official_sonames: Optional[Sequence[str]] = None,
+                 official_files: Optional[Sequence[str]] = None) -> None:
         self.cublas_path = cublas_path
         self.lt_path = lt_path
         self.isolation_mode = isolation_mode
         self.warnings: List[str] = []
+        # 「官方原件」的锚点：soname 集合 + 文件路径集合。
+        # 两者都由 cmd_two_segment 从**基线侧源库**推出（基线侧 = 官方原件）。
+        self.official_sonames = {s for s in (official_sonames or ()) if s}
+        self.official_files = [p for p in (official_files or ()) if p]
 
         # 先加载 Lt，再加载 cuBLAS —— cuBLAS 的 DT_NEEDED 会解析到同目录的 Lt 副本
         try:
@@ -736,17 +855,130 @@ class Segment:
 
         # 「cuBLAS → cuBLASLt」的跨库绑定：dlsym(cuBLAS 句柄, "cublasLtMatmul")
         # 会顺着 DT_NEEDED 找到真正被 cuBLAS 使用的那个 Lt 实现。
+        #
+        # ⚠️ 在 **M2 桩拓扑**下本侧的 cuBLAS 是转发桩：它既不导出 Lt 符号，
+        #    也不 NEEDED Lt（转发层按绝对路径 dlopen 改名副本）→ 这里解析不到，
+        #    ``owner`` 是 None。这**不是**隔离故障，而是拓扑差异 ——
+        #    判定改由 lt_binding_isolated() 给出（绝对判据）。
         dep_addr = _symbol_addr(self.cublas.lib, "cublasLtMatmul")
         dep_owner = _dladdr_fname(dep_addr) if dep_addr else None
         info["_dep_cublas_to_lt"] = {
             "owner": dep_owner,
+            "resolved": dep_addr is not None,
+            # 旧判据（相对本侧）：在桩拓扑下没有意义，保留仅作诊断记录。
             "owned_by_lt_under_test": _same_file(dep_owner, lt_real),
         }
         return info
 
+    # ── 本侧真正执行的实现 ──────────────────────────────────────────────
+    @property
+    def exec_cb_file(self) -> Optional[str]:
+        """本侧**真正执行**的 cuBLAS 实现所在文件（dladdr 反查）。"""
+        return self.ownership.get("cublasCreate_v2", {}).get("owner")
+
+    @property
+    def exec_lt_file(self) -> Optional[str]:
+        """本侧**真正执行**的 cuBLASLt 实现所在文件（dladdr 反查）。"""
+        return self.ownership.get("cublasLtMatmul", {}).get("owner")
+
+    # ── 绝对判据 1：官方原件 ────────────────────────────────────────────
+    def _is_official_file(self, path: Optional[str]) -> bool:
+        """该路径是不是「官方原件」。
+
+        两种认定方式（任一成立即算）：
+          · **inode 相同** —— 就是官方原件本身（硬链接也算）；
+          · **文件名撞上官方 soname** —— 加载器就是按这个名字找库的，
+            能被这样找到的文件必然是「按官方身份」被加载的那一份。
+        """
+        if not path:
+            return False
+        if os.path.basename(path) in self.official_sonames:
+            return True
+        for official in self.official_files:
+            if _same_inode(path, official):
+                return True
+        return False
+
+    # ── 绝对判据 2：进程里没有混入官方原件 ──────────────────────────────
+    def official_leaks(self) -> List[str]:
+        """进程里加载的、**就是官方原件**的共享对象。
+
+        两条认定方式（任一成立即算泄漏）：
+
+        1. **文件名等于官方 soname** —— 官方原件、以及任何「按官方名字被加载器
+           找到」的副本，文件名必然等于官方 soname（加载器就是按这个名字找库
+           的）；而隔离后的副本一律带**唯一的新名字**（``oc_*`` 隔离副本 /
+           ``libcuBL*`` 改名副本 / ``*.real`` 实体文件），绝不会撞上官方名字。
+        2. **inode 等于官方原件** —— 官方原件被**软链接**成别的名字时
+           （例如把 ``libcuBLt.so.13`` 指向官方原件），文件名就不撞了，
+           但它**就是**官方原件 —— 用 dev/ino 才能认出来。
+
+        为什么这一条够用（**ELF 符号版本**给了硬保证）：
+        官方 ``libcublas.so.13`` 的 ``VERNEED`` 要求版本节点
+        ``libcublasLt.so.13``；改名副本把 ``DT_NEEDED`` 与 ``VERNEED``
+        一起改名后，要求的版本节点变成 ``libcuBLt.so.13`` —— **只有正牌改名
+        副本**提供它。官方原件只提供 ``libcublasLt.so.13`` → 版本校验失败 →
+        ``dlopen`` 直接失败（响亮失败，不是假绿）。
+        → 所以「官方原件的代码进进程」只可能发生在 **NEEDED 没跟着改名**那条
+        路上，而那条路上的文件名必然撞上官方 soname → 被判据 1 抓住。
+        """
+        if not self.official_sonames and not self.official_files:
+            return []
+        leaks: List[str] = []
+        for path in _loaded_shared_objects():
+            if os.path.basename(path) in self.official_sonames:
+                leaks.append(path)
+                continue
+            for official in self.official_files:
+                if _same_inode(path, official):
+                    leaks.append(path)
+                    break
+        return leaks
+
+    # ── 绝对判据 3：cuBLAS → Lt 的绑定不落在官方原件上 ──────────────────
+    def lt_binding_owner(self) -> Tuple[Optional[str], str]:
+        """cuBLAS 侧触达的 cuBLASLt 实现归属，以及**绑定方式**。
+
+        返回 ``(归属文件, 方式)``：
+          * ``("…/oc_lt_subj", "dlsym(cuBLAS)")`` —— M0 自检模式：
+            cuBLAS 的 DT_NEEDED 直连本侧的 Lt 隔离副本；
+          * ``(None, "forward-stub")`` —— M2 多产物模式：本侧的 cuBLAS 是
+            转发桩，**不导出也不依赖** Lt 符号；Lt 的绑定由转发层按
+            **绝对路径** dlopen 改名副本建立（``libcuBL.so.13`` →
+            NEEDED ``libcuBLt.so.13``）。此时「在 cuBLAS 句柄上 dlsym Lt
+            符号」解析不到任何东西 —— 这正是旧判据失效的根因。
+        """
+        addr = _symbol_addr(self.cublas.lib, "cublasLtMatmul")
+        if addr is None:
+            return None, "forward-stub"
+        return _dladdr_fname(addr), "dlsym(cuBLAS)"
+
+    def lt_binding_isolated(self) -> bool:
+        """cuBLAS 侧触达的 Lt 是否落在「本侧世界」里（没漏到官方原件）。
+
+        两种拓扑各自的落地方式，但**问的是同一句话**：
+          · M0 自检模式（能直连解析）：归属必须是**本侧的 Lt 隔离副本**
+            或本侧的 cuBLAS 副本自身 —— 否则就是漏到了别处（官方原件），
+            进程里会有两份 Lt 实现 → 假绿。
+          * M2 桩拓扑（解析不到）：绑定由转发层经**改名副本**建立，
+            合法性由「进程里没有混入官方原件」保证（见 official_leaks）。
+        """
+        owner, _how = self.lt_binding_owner()
+        if owner is None:
+            # 桩拓扑：没有直连绑定 → 只要没混进官方原件就算隔离完好
+            return not self.official_leaks()
+        if self._is_official_file(owner):
+            return False
+        return _same_file(owner, self.lt_path) or _same_file(owner, self.cublas_path)
+
     def isolation_problems(self) -> List[str]:
-        """返回隔离问题清单（空 = 隔离完好）。"""
+        """返回隔离问题清单（空 = 隔离完好）。
+
+        判据全部是**绝对**的（与拓扑无关），详见类文档。
+        """
         problems: List[str] = []
+
+        # ── (1) 归属自洽：被调用的符号必须落在本侧加载的文件里 ──────────
         for name, rec in self.ownership.items():
             if name.startswith("_"):
                 continue
@@ -754,12 +986,29 @@ class Segment:
                 problems.append(
                     f"符号 {name} 实际归属 {rec['owner']!r}，不是本侧加载的文件"
                     "（被测段其实跑的是别的东西 → 差分会假绿）")
-        dep = self.ownership.get("_dep_cublas_to_lt", {})
-        if not dep.get("owned_by_lt_under_test"):
+
+        # ── (2) 本侧真正执行的实现不得是官方原件 ─────────────────────────
+        for label, owner in (("cuBLAS", self.exec_cb_file),
+                             ("cuBLASLt", self.exec_lt_file)):
+            if owner and self._is_official_file(owner):
+                problems.append(
+                    f"本侧执行的 {label} 实现落在官方原件 {owner} 上"
+                    "（差分会变成「官方 vs 官方」→ 永远全绿 = 假绿）")
+
+        # ── (3) 进程里不得混入官方原件 ───────────────────────────────────
+        for path in self.official_leaks():
             problems.append(
-                "cuBLAS → cuBLASLt 的跨库绑定指向 "
-                f"{dep.get('owner')!r}，不是本侧的 cuBLASLt 副本"
-                "（DT_NEEDED 未跟着改名 → 进程里存在两份 Lt 实现）")
+                f"进程里出现了官方原件 {path}"
+                f"（soname={os.path.basename(path)}）—— 隔离被打破："
+                "官方实现与被测实现会落到同一份代码上")
+
+        # ── (4) cuBLAS → cuBLASLt 的绑定不得落在官方原件上 ───────────────
+        if not self.lt_binding_isolated():
+            owner, how = self.lt_binding_owner()
+            problems.append(
+                "cuBLAS → cuBLASLt 的绑定落在了本侧世界之外"
+                f"（归属={owner!r}，绑定方式={how}）"
+                "（DT_NEEDED 未跟着改名 → 进程里存在两份 Lt 实现 → 假绿）")
         return problems
 
     # ── cuBLASLt handle ──────────────────────────────────────────────────
@@ -774,6 +1023,7 @@ class Segment:
         lt_real = os.path.realpath(self.lt_path)
         cb_real = os.path.realpath(self.cublas_path)
         own = self.ownership
+        binding_owner, binding_how = self.lt_binding_owner()
         return {
             "requested_path": self.cublas_path,
             "real_path": cb_real,
@@ -789,6 +1039,14 @@ class Segment:
                 "dladdr_fname": own.get("cublasLtMatmul", {}).get("owner") or lt_real,
             },
             "symbol_ownership": self.ownership,
+            # ── 隔离证据（SA-0018）────────────────────────────────----
+            "exec_cb_file": self.exec_cb_file,
+            "exec_lt_file": self.exec_lt_file,
+            "lt_binding_owner": binding_owner,
+            "lt_binding_how": binding_how,
+            "lt_binding_isolated": self.lt_binding_isolated(),
+            "official_leaks": self.official_leaks(),
+            "isolation_problems": self.isolation_problems(),
         }
 
 
@@ -1008,7 +1266,15 @@ class Runner:
 
 # ── 用例目录驱动的执行器 ─────────────────────────────────────────────────
 def _case_isolation(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
-    """隔离与符号归属检查（防假绿的核心检查项）。"""
+    """隔离与符号归属检查（防假绿的核心检查项）。
+
+    判据语义（SA-0018 · 绝对化，与拓扑无关）：
+      * ``own_*``          —— 被调用的符号落在本侧加载的文件里；
+      * ``lt_bound_via_cublas`` —— cuBLAS 侧触达的 Lt **不是官方原件**
+        （M0 拓扑是 DT_NEEDED 直连本侧副本；M2 桩拓扑是转发层经改名副本）；
+      * ``official_leak_count`` —— 进程里混进的官方原件个数（必须为 0）；
+      * ``isolation_problem_count`` —— 上述判据的总问题数（必须为 0）。
+    """
     seg = runner.seg
     own = seg.ownership
     out: List[Tuple[str, str, Any]] = []
@@ -1021,7 +1287,8 @@ def _case_isolation(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str
     out.append(num("own_cublas_create",
                    1 if own.get("cublasCreate_v2", {}).get("owned_by_under_test") else 0))
     out.append(num("lt_bound_via_cublas",
-                   1 if own.get("_dep_cublas_to_lt", {}).get("owned_by_lt_under_test") else 0))
+                   1 if seg.lt_binding_isolated() else 0))
+    out.append(num("official_leak_count", len(seg.official_leaks())))
     out.append(num("isolation_problem_count", len(seg.isolation_problems())))
     return out
 
@@ -1333,9 +1600,17 @@ CASE_IMPLS = {
 
 # ── 探针运行 ─────────────────────────────────────────────────────────────
 def run_probe(cublas_path: str, lt_path: str, catalogue: Dict[str, Any],
-              isolation_mode: str = "strict") -> Dict[str, Any]:
-    """加载库并执行目录里的全部用例，返回结果文档。"""
-    seg = Segment(cublas_path, lt_path, isolation_mode)
+              isolation_mode: str = "strict",
+              official_sonames: Optional[Sequence[str]] = None,
+              official_files: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    """加载库并执行目录里的全部用例，返回结果文档。
+
+    ``official_sonames`` / ``official_files`` 是「官方原件」的锚点 ——
+    由 ``cmd_two_segment`` 从**基线侧源库**推出（基线侧就是官方原件）。
+    没有它们时，判据 (2)(3) 退化为「不检查」（单段模式用）。
+    """
+    seg = Segment(cublas_path, lt_path, isolation_mode,
+                  official_sonames, official_files)
     problems = seg.isolation_problems()
     if problems and isolation_mode == "strict":
         raise IsolationError(
@@ -1386,6 +1661,24 @@ def run_probe(cublas_path: str, lt_path: str, catalogue: Dict[str, Any],
             record["checks"][name] = {"kind": kind, "value": value}
         cases_out.append(record)
 
+    # ── 复查（SA-0018）─────────────────────────────────────────────────
+    # 转发层是**懒加载**：改名副本（libcuBL.so.13 → NEEDED libcuBLt.so.13）
+    # 是跑用例的过程中才被 dlopen 的 → 官方原件可能**这时**才被拉进进程。
+    # 所以隔离必须**复查**一次，否则「进程里混入原版」这条判据会漏。
+    late_problems = seg.isolation_problems()
+    if late_problems and isolation_mode == "strict":
+        raise IsolationError(
+            "隔离失效（P0·复查）——差分结果会是假绿，拒绝产出结果：\n  - "
+            + "\n  - ".join(late_problems))
+    if late_problems:
+        seg.warnings.extend(late_problems)
+
+    # 隔离类检查项必须报告**最终**状态：
+    # 「进程里混入原版」这条判据的值是随进程演进的（转发层懒加载），
+    # 用例跑完时的值才是最终结论 —— 否则检查项会报出一个「中途」的 0。
+    # → 重跑一次隔离用例并覆盖它的检查项。
+    _refresh_isolation_case(cases_out, runner, catalogue)
+
     return {
         "schema": "opencuda/differential-probe/v1",
         "library_under_test": seg.identity(),
@@ -1393,6 +1686,25 @@ def run_probe(cublas_path: str, lt_path: str, catalogue: Dict[str, Any],
         "warnings": seg.warnings,
         "cases": cases_out,
     }
+
+
+def _refresh_isolation_case(cases_out: List[Dict[str, Any]], runner: "Runner",
+                             catalogue: Dict[str, Any]) -> None:
+    """用**最终**的隔离状态重算 ``iso.symbol_ownership`` 的检查项。"""
+    for spec in catalogue.get("cases", []):
+        if spec.get("impl", spec.get("id")) != "iso.symbol_ownership":
+            continue
+        cid = spec["id"]
+        try:
+            results = _case_isolation(runner, spec)
+        except Exception:  # noqa: BLE001 - 刷新失败不该毁掉整轮结果
+            return
+        for record in cases_out:
+            if record.get("id") != cid:
+                continue
+            for name, kind, value in results:
+                record.setdefault("checks", {})[name] = {"kind": kind, "value": value}
+            return
 
 
 # ── 隔离（复制 + 改 DT_SONAME / DT_NEEDED）────────────────────────────────
@@ -1429,7 +1741,8 @@ def _prepare_isolated(src: str, dst: str, new_soname: str) -> Dict[str, Any]:
 
 
 def _prepare_isolated_pair(cublas_src: str, lt_src: str, cublas_dst: str, lt_dst: str,
-                           cb_soname: str, lt_soname: str) -> Dict[str, Any]:
+                           cb_soname: str, lt_soname: str,
+                           patch_needed: bool = True) -> Dict[str, Any]:
     """成对隔离：子库（Lt）改 SONAME，父库（cuBLAS）改 SONAME **并**改 NEEDED。
 
     为什么必须成对（实测，2026-12-01）
@@ -1447,12 +1760,15 @@ def _prepare_isolated_pair(cublas_src: str, lt_src: str, cublas_dst: str, lt_dst
       进程里两份 Lt 实现、符号名相同 → **差分变成「官方 vs 官方」→ 永远全绿（假绿）**。
 
     两边必须用**同一个**新名字，版本名才对得上。
+
+    ``patch_needed=False`` 只用于**反证**（故意把 NEEDED 改回原名，
+    证明隔离检查仍会判 FAIL）——生产路径永远走 ``True``。
     """
     lt_info = elf_soname.patch_copy(lt_src, lt_dst, lt_soname)
     lt_info["dynstr_occurrences_of_soname"] = _dynstr_occurrences(
         lt_src, lt_info["old_soname"] or "")
     needed_map: Dict[str, str] = {}
-    if lt_info["old_soname"]:
+    if patch_needed and lt_info["old_soname"]:
         needed_map[lt_info["old_soname"]] = lt_soname
     cb_info = elf_soname.patch_copy(cublas_src, cublas_dst, cb_soname, needed_map=needed_map)
     cb_info["dynstr_occurrences_of_soname"] = _dynstr_occurrences(
@@ -1471,6 +1787,12 @@ def _segment_dir(work_dir: str, role: str, filename: str) -> str:
     return os.path.join(d, filename)
 
 
+# ── 反证用故障注入（SA-0018）──────────────────────────────────────────────
+# 这些开关**只**用于「证明隔离检查仍有分辨力」：故意把隔离机制弄坏，
+# 检查必须照样判 FAIL。生产路径永远是 --fault-inject none。
+FAULT_INJECT_CHOICES = ("none", "shared-soname", "leaked-original-lt")
+
+
 def cmd_two_segment(args: argparse.Namespace) -> int:
     with open(args.cases, "r", encoding="utf-8") as fh:
         catalogue = json.load(fh)
@@ -1478,18 +1800,32 @@ def cmd_two_segment(args: argparse.Namespace) -> int:
     os.makedirs(args.work_dir, exist_ok=True)
     os.makedirs(args.out_dir, exist_ok=True)
 
-    iso: Dict[str, Any] = {"mode": "two-segment", "segments": {}}
+    fault = getattr(args, "fault_inject", "none") or "none"
+    if fault not in FAULT_INJECT_CHOICES:
+        print(f"[probe] 未知的故障注入模式：{fault}", file=sys.stderr)
+        return 2
+
+    iso: Dict[str, Any] = {"mode": "two-segment", "segments": {}, "fault_inject": fault}
     try:
         base_cb = _segment_dir(args.work_dir, "base", "oc_cb_base")
         base_lt = _segment_dir(args.work_dir, "base", "oc_lt_base")
         subj_cb = _segment_dir(args.work_dir, "subj", "oc_cb_subj")
         subj_lt = _segment_dir(args.work_dir, "subj", "oc_lt_subj")
+
+        # 故障注入「shared-soname」：被测侧副本沿用**基线侧**的 soname →
+        # glibc 按 soname 去重 → 被测段其实还是基线段 → 差分永远全绿（假绿）。
+        cb_soname_subj = "oc_cb_base" if fault == "shared-soname" else "oc_cb_subj"
+        lt_soname_subj = "oc_lt_base" if fault == "shared-soname" else "oc_lt_subj"
+
         iso["segments"]["baseline"] = _prepare_isolated_pair(
             args.baseline_lib, args.baseline_lt_lib, base_cb, base_lt,
             "oc_cb_base", "oc_lt_base")
+        # 故障注入「leaked-original-lt」：被测侧副本的 DT_NEEDED **不改名** →
+        # 加载器按原名找库 → 把**官方原件**拉进进程 → 两份 Lt 实现。
         iso["segments"]["subject"] = _prepare_isolated_pair(
             args.subject_lib, args.subject_lt_lib, subj_cb, subj_lt,
-            "oc_cb_subj", "oc_lt_subj")
+            cb_soname_subj, lt_soname_subj,
+            patch_needed=(fault != "leaked-original-lt"))
     except elf_soname.ElfError as exc:
         print(f"[probe] 隔离失败：{exc}", file=sys.stderr)
         iso["error"] = str(exc)
@@ -1497,9 +1833,36 @@ def cmd_two_segment(args: argparse.Namespace) -> int:
         _write_json(os.path.join(args.out_dir, "isolation.json"), iso)
         return 5
 
+    if fault == "leaked-original-lt":
+        # 把官方原件 Lt 以**官方名字**放进被测侧的隔离目录：
+        # 被测副本的 RUNPATH 是 $ORIGIN → 加载器会在这里找到它并加载
+        # → 进程里出现官方原件 → 隔离检查必须判 FAIL。
+        leak_link = os.path.join(os.path.dirname(subj_cb), "libcublasLt.so.13")
+        try:
+            if os.path.lexists(leak_link):
+                os.remove(leak_link)
+            os.symlink(args.baseline_lt_lib, leak_link)
+            iso["leak_link"] = leak_link
+        except OSError as exc:
+            print(f"[probe] 故障注入失败（放官方原件链接）：{exc}", file=sys.stderr)
+            return 5
+
+    # 「官方原件」的锚点 = **基线侧源库**（基线侧本来就是官方原件）。
+    base_info = iso["segments"]["baseline"]
+    official_sonames = [
+        base_info["cublas"].get("old_soname"),
+        base_info["cublasLt"].get("old_soname"),
+    ]
+    official_sonames = [s for s in official_sonames if s]
+    official_files = [args.baseline_lib, args.baseline_lt_lib]
+    iso["official_sonames"] = official_sonames
+    iso["official_files"] = official_files
+
     try:
-        baseline_doc = run_probe(base_cb, base_lt, catalogue, args.isolation_mode)
-        subject_doc = run_probe(subj_cb, subj_lt, catalogue, args.isolation_mode)
+        baseline_doc = run_probe(base_cb, base_lt, catalogue, args.isolation_mode,
+                                 official_sonames, official_files)
+        subject_doc = run_probe(subj_cb, subj_lt, catalogue, args.isolation_mode,
+                                official_sonames, official_files)
     except IsolationError as exc:
         print("", file=sys.stderr)
         print("╔══════════════════════════════════════════════════════════════╗", file=sys.stderr)
@@ -1515,14 +1878,23 @@ def cmd_two_segment(args: argparse.Namespace) -> int:
     s_dl = (subject_doc.get("library_under_test") or {}).get("dladdr_fname")
     b_ltdl = ((baseline_doc.get("library_under_test") or {}).get("lt") or {}).get("dladdr_fname")
     s_ltdl = ((subject_doc.get("library_under_test") or {}).get("lt") or {}).get("dladdr_fname")
-    distinct = bool(b_dl and s_dl and os.path.realpath(b_dl) != os.path.realpath(s_dl))
-    lt_distinct = bool(b_ltdl and s_ltdl and os.path.realpath(b_ltdl) != os.path.realpath(s_ltdl))
+    # 两侧的执行对象必须互异 —— 用 **inode** 判（硬链接也算同一个文件）。
+    distinct = bool(b_dl and s_dl) and not _same_inode(b_dl, s_dl)
+    lt_distinct = bool(b_ltdl and s_ltdl) and not _same_inode(b_ltdl, s_ltdl)
+    # 被测侧与基线侧**不得指向同一个源文件**：
+    # 同一份代码被跑两遍 → 差分必然全绿 → 假绿。
+    # （M0 自检模式下被测侧是官方库的**副本**，inode 不同 → 不触发。）
+    same_source = (_same_inode(args.baseline_lib, args.subject_lib)
+                   or _same_inode(args.baseline_lt_lib, args.subject_lt_lib))
     iso["baseline_dladdr_fname"] = b_dl
     iso["subject_dladdr_fname"] = s_dl
     iso["baseline_lt_dladdr_fname"] = b_ltdl
     iso["subject_lt_dladdr_fname"] = s_ltdl
+    iso["baseline_dladdr_inode"] = _file_identity(b_dl)
+    iso["subject_dladdr_inode"] = _file_identity(s_dl)
     iso["distinct_objects"] = distinct
     iso["distinct_lt_objects"] = lt_distinct
+    iso["subject_shares_source_with_baseline"] = same_source
 
     _write_json(os.path.join(args.out_dir, "baseline.json"), baseline_doc)
     _write_json(os.path.join(args.out_dir, "subject.json"), subject_doc)
@@ -1535,6 +1907,14 @@ def cmd_two_segment(args: argparse.Namespace) -> int:
         print("╚══════════════════════════════════════════════════════════════╝", file=sys.stderr)
         print(f"[probe] baseline={b_dl} / subject={s_dl}", file=sys.stderr)
         print(f"[probe] baselineLt={b_ltdl} / subjectLt={s_ltdl}", file=sys.stderr)
+        return 5
+
+    if same_source:
+        print("", file=sys.stderr)
+        print("!! P0：被测侧与基线侧指向同一个文件 —— 差分必然全绿（假绿）", file=sys.stderr)
+        print(f"[probe] baseline={args.baseline_lib} / subject={args.subject_lib}", file=sys.stderr)
+        print(f"[probe] baselineLt={args.baseline_lt_lib} / subject={args.subject_lt_lib}",
+              file=sys.stderr)
         return 5
 
     for doc, tag in ((baseline_doc, "baseline"), (subject_doc, "subject")):
@@ -1755,6 +2135,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir", required=True)
     p.add_argument("--work-dir", required=True)
     p.add_argument("--isolation-mode", default="strict", choices=["strict", "warn", "off"])
+    p.add_argument(
+        "--fault-inject", default="none", choices=list(FAULT_INJECT_CHOICES),
+        help="反证用故障注入：故意破坏隔离机制，验证检查仍会判 FAIL（生产路径用 none）")
     p.set_defaults(func=cmd_two_segment)
 
     p = sub.add_parser("baseline", help="生成官方侧 heuristics 基线资产")

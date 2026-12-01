@@ -177,8 +177,12 @@
         "差分框架最危险的失效模式：「被测段其实又跑了一遍官方」→ 永远全绿。",
         "本用例把 dladdr 反查到的归属做成检查项（1 = 归属本侧加载的文件）：",
         "一旦归属错位，比较器立刻判 FAIL，而不是给出假绿。",
-        "lt_bound_via_cublas 额外检查「cuBLAS 内部调用 cuBLASLt 时绑到的是不是本侧副本」",
-        "—— 这是 DT_NEEDED 没跟着改名时的漏点（SA-0014 修的就是它）。"
+        "lt_bound_via_cublas 检查「cuBLAS 侧触达的 cuBLASLt 实现是不是官方原件」",
+        "—— 这是 DT_NEEDED 没跟着改名时的漏点（SA-0014 修的就是它）。",
+        "official_leak_count 检查「进程里有没有混进官方原件」（必须是 0）：",
+        "改名副本必须成套准备，否则原版 Lt 会被拉进进程 → 两份 Lt 实现 → 假绿。",
+        "判据一律是【绝对】的（不是官方原件 / 两侧互异），与拓扑无关：",
+        "M0 自检模式（被测侧=官方副本）与 M2 多产物模式（被测侧=转发桩）问的是同一句话。"
       ],
       "tags": [
         "isolation",
@@ -210,6 +214,10 @@
         },
         {
           "name": "lt_bound_via_cublas",
+          "kind": "numeric"
+        },
+        {
+          "name": "official_leak_count",
           "kind": "numeric"
         },
         {
