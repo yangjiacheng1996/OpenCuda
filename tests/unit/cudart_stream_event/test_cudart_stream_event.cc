@@ -402,17 +402,29 @@ TEST(CudartStreamEvent, EventLifecycleMatchesOfficialStepByStep) {
             static_cast<int>(cudaSuccess));
   EXPECT_TRUE(our_event != nullptr);
 
-  // 记录：官方记一次、我们记一次，各自的事件。
+  // 记录 + 查询：**每一边各自「记录后立刻查」**。
+  //
+  // ⚠️ **为什么必须配对**（2026-12-01 PM 修正）：
+  // `cudaEventRecord` 是**异步**的 → 记录后事件未必已完成，
+  // 此时 `cudaEventQuery` 返回 `cudaErrorNotReady`(600) 是**正常的**。
+  //
+  // 原写法是「两边都记录 → 查官方 → 查我们」，于是：
+  //   官方事件先记录（存活更久）→ 查它时多半已完成 → 返 0
+  //   我们事件后记录（存活更短）→ 查它时可能还没完成 → 返 600
+  // → 拿两个【年龄不同】的事件比返回值 → 必然出现 600 vs 0 的假失败。
+  //   实测该用例在循环里 20/20 全失败（并非 1/14 的偶发抖动）。
+  //
+  // 改成「各自记录后立刻查」→ 两个事件相对各自记录的**年龄可比** → 结果必须一致。
+  // 这仍然比的是『我们那条路径』 vs 『官方那条路径』，不是恒真式。
   EXPECT_EQ(static_cast<int>(official_record(official_event, nullptr)),
             static_cast<int>(cudaSuccess));
+  const cudaError_t official_query_rc = official_query(official_event);
+
   EXPECT_EQ(static_cast<int>(Forward<RecordFn>("cudaEventRecord", our_event, nullptr)),
             static_cast<int>(cudaSuccess));
+  const cudaError_t our_query_rc = Forward<QueryFn>("cudaEventQuery", our_event);
 
-  // 查询：我们的事件与官方的事件都已被记录并完成 → 两边返回值必须一致。
-  //
-  // 注意这里比的是「**我们那条路径** vs 「**官方那条路径**」，
-  // 不是官方跟自己比 —— 后者是恒真式，测不出任何东西。
-  const cudaError_t official_query_rc = official_query(official_event);
+  EXPECT_EQ(static_cast<int>(our_query_rc), static_cast<int>(official_query_rc));
   EXPECT_EQ(static_cast<int>(Forward<QueryFn>("cudaEventQuery", our_event)),
             static_cast<int>(official_query_rc));
 
