@@ -98,8 +98,14 @@ REFRESH_HOURS = (0, 5, 10, 15, 20)
 PRIMARY_MODEL = "general"
 
 AUTH_CANDIDATES = (
+    # 显式指定（最优先）
     "~/.local/share/opencode/auth.json",
     "~/.config/opencode/auth.json",
+    # ── WSL 侧：OpenCode 的凭据在【Windows】家目录里 ──
+    #    WSL 的 ~ 是 /home/<user>，那里没有 auth.json →
+    #    从 /mnt/c/Users/* 找。少了这一段，WSL 里跑本脚本会永远「找不到 Key」。
+    "/mnt/c/Users/*/.local/share/opencode/auth.json",
+    "/mnt/c/Users/*/.config/opencode/auth.json",
 )
 
 
@@ -132,11 +138,23 @@ def resolve_key(explicit=None):
     env = os.environ.get("MINIMAX_API_KEY") or os.environ.get("MINIMAX_TOKEN_PLAN_KEY")
     if env:
         return env, "环境变量 MINIMAX_API_KEY"
-    for path in AUTH_CANDIDATES:
-        key = _read_auth_json(path)
-        if key:
-            return key, path
-    return None, "未找到 Subscription Key（设 MINIMAX_API_KEY 或确认 OpenCode 的 auth.json）"
+
+    # 显式指定的凭据文件
+    for var in ("OPENCUDA_AUTH_FILE", "OPENCODE_AUTH_FILE"):
+        p = os.environ.get(var)
+        if p:
+            key = _read_auth_json(p)
+            if key:
+                return key, "环境变量 %s" % var
+
+    import glob
+    for pattern in AUTH_CANDIDATES:
+        for path in sorted(glob.glob(os.path.expanduser(pattern))):
+            key = _read_auth_json(path)
+            if key:
+                return key, path
+    return None, ("未找到 Subscription Key（设 MINIMAX_API_KEY / OPENCUDA_AUTH_FILE，"
+                   "或确认 OpenCode 的 auth.json 在本机能找到）")
 
 
 # ── 查接口 ──────────────────────────────────────────────────────────────────

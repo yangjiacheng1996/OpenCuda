@@ -39,8 +39,11 @@ Authorization: Bearer <Subscription Key>
 ```
 
 - `minimax.io`（国际站）用同一个 key 返回 `invalid api key` → **必须用 `minimaxi.com`**；
-- Key 从环境变量 `MINIMAX_API_KEY`，或 OpenCode 的 `~/.local/share/opencode/auth.json`
-  的 `minimax-cn-coding-plan` 条目读取 —— **不入库、不写盘**；
+- Key 从环境变量 `MINIMAX_API_KEY` / `OPENCUDA_AUTH_FILE`，或 OpenCode 的
+  `~/.local/share/opencode/auth.json` 的 `minimax-cn-coding-plan` 条目读取 —— **不入库、不写盘**；
+- ⚠️ **OpenCode 的凭据在 Windows 家目录，WSL 的 `~` 里没有** → 在 WSL 里跑本脚本时
+  会去 `/mnt/c/Users/*/.local/share/opencode/auth.json` 找（已支持）。
+  **但自动化里建议直接用 Windows 侧**（冷启动快、且不会因为找不到 Key 而误判成「额度未知」）。
 - 必须是 **Subscription Key**（`sk-cp-` 前缀）；普通按量计费 API Key 会 401/403。
 
 ## 额度窗口的实测边界
