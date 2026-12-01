@@ -1,0 +1,569 @@
+{
+  "schema": "opencuda.callgraph.profiler/1",
+  "ops": [
+    {
+      "op": "aten::empty",
+      "count": 212,
+      "dtypes": [],
+      "shapes": [],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::view",
+      "count": 54,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1024",
+        "128",
+        "1x2048x1x1",
+        "2048",
+        "256",
+        "512",
+        "64"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::_batch_norm_impl_index",
+      "count": 53,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1024",
+        "128",
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x112x112",
+        "1x64x56x56",
+        "2048",
+        "256",
+        "512",
+        "64"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::_convolution",
+      "count": 53,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1024x256x1x1",
+        "1024x512x1x1",
+        "128x128x3x3",
+        "128x256x1x1",
+        "128x512x1x1",
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x3x224x224",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x56x56",
+        "2048x1024x1x1",
+        "2048x512x1x1",
+        "256x1024x1x1",
+        "256x256x3x3",
+        "256x512x1x1",
+        "256x64x1x1",
+        "512x1024x1x1",
+        "512x128x1x1",
+        "512x2048x1x1",
+        "512x256x1x1",
+        "512x512x3x3",
+        "64x256x1x1",
+        "64x3x7x7",
+        "64x64x1x1",
+        "64x64x3x3"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::batch_norm",
+      "count": 53,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1024",
+        "128",
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x112x112",
+        "1x64x56x56",
+        "2048",
+        "256",
+        "512",
+        "64"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::conv2d",
+      "count": 53,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1024x256x1x1",
+        "1024x512x1x1",
+        "128x128x3x3",
+        "128x256x1x1",
+        "128x512x1x1",
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x3x224x224",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x56x56",
+        "2048x1024x1x1",
+        "2048x512x1x1",
+        "256x1024x1x1",
+        "256x256x3x3",
+        "256x512x1x1",
+        "256x64x1x1",
+        "512x1024x1x1",
+        "512x128x1x1",
+        "512x2048x1x1",
+        "512x256x1x1",
+        "512x512x3x3",
+        "64x256x1x1",
+        "64x3x7x7",
+        "64x64x1x1",
+        "64x64x3x3"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::convolution",
+      "count": 53,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1024x256x1x1",
+        "1024x512x1x1",
+        "128x128x3x3",
+        "128x256x1x1",
+        "128x512x1x1",
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x3x224x224",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x56x56",
+        "2048x1024x1x1",
+        "2048x512x1x1",
+        "256x1024x1x1",
+        "256x256x3x3",
+        "256x512x1x1",
+        "256x64x1x1",
+        "512x1024x1x1",
+        "512x128x1x1",
+        "512x2048x1x1",
+        "512x256x1x1",
+        "512x512x3x3",
+        "64x256x1x1",
+        "64x3x7x7",
+        "64x64x1x1",
+        "64x64x3x3"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::cudnn_batch_norm",
+      "count": 53,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1024",
+        "128",
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x112x112",
+        "1x64x56x56",
+        "2048",
+        "256",
+        "512",
+        "64"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::cudnn_convolution",
+      "count": 53,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1024x256x1x1",
+        "1024x512x1x1",
+        "128x128x3x3",
+        "128x256x1x1",
+        "128x512x1x1",
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x3x224x224",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x56x56",
+        "2048x1024x1x1",
+        "2048x512x1x1",
+        "256x1024x1x1",
+        "256x256x3x3",
+        "256x512x1x1",
+        "256x64x1x1",
+        "512x1024x1x1",
+        "512x128x1x1",
+        "512x2048x1x1",
+        "512x256x1x1",
+        "512x512x3x3",
+        "64x256x1x1",
+        "64x3x7x7",
+        "64x64x1x1",
+        "64x64x3x3"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::empty_like",
+      "count": 53,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x112x112",
+        "1x64x56x56"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::clamp_min_",
+      "count": 49,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x112x112",
+        "1x64x56x56"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::relu_",
+      "count": 49,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x1024x14x14",
+        "1x128x28x28",
+        "1x128x56x56",
+        "1x2048x7x7",
+        "1x256x14x14",
+        "1x256x28x28",
+        "1x256x56x56",
+        "1x512x14x14",
+        "1x512x28x28",
+        "1x512x7x7",
+        "1x64x112x112",
+        "1x64x56x56"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::add_",
+      "count": 16,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x1024x14x14",
+        "1x2048x7x7",
+        "1x256x56x56",
+        "1x512x28x28"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::_to_copy",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x3x224x224"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::adaptive_avg_pool2d",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x2048x7x7"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::addmm",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1000",
+        "1x2048",
+        "2048x1000"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::as_strided",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1000x2048"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::copy_",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x3x224x224"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::empty_strided",
+      "count": 1,
+      "dtypes": [],
+      "shapes": [],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::flatten",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x2048x1x1"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::linear",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1000",
+        "1000x2048",
+        "1x2048"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::max_pool2d",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x64x112x112"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::max_pool2d_with_indices",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x64x112x112"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::mean",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x2048x7x7"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::t",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1000x2048"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::to",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1x3x224x224"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    },
+    {
+      "op": "aten::transpose",
+      "count": 1,
+      "dtypes": [
+        "float32"
+      ],
+      "shapes": [
+        "1000x2048"
+      ],
+      "categories": [
+        "cpu_op"
+      ]
+    }
+  ]
+}

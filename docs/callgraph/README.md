@@ -6,8 +6,15 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `coverage.csv` | ★ **覆盖率矩阵**：每个被调用符号一行。见下方字段说明。 |
+| `coverage.csv` | ★ **覆盖率矩阵**：每个被调用的符号一行。见下方字段说明。 |
 | `<model>-<framework>.json` | 调用图原始数据，命名 `<模型>-<框架>.json`，如 `resnet-pytorch.json`。 |
+| `<model>-<framework>.interposer.json` | 拦截器**推理后**快照 = 一次完整模型运行（加载 + 一次推理）。 |
+| `<model>-<framework>.interposer.pre.json` | 拦截器**推理前**快照（模型加载阶段）；与上一项相减 = 稳态单次推理。 |
+| `<model>-<framework>.profiler.json` | PyTorch profiler 的 op 级 dtype / shape 汇总。 |
+| `<model>-<framework>.run.json` | 本次运行的元信息（框架版本、权重 URL + sha256、耗时、GPU）。 |
+| `<model>-<framework>.nsys_*.csv` | Nsight Systems 的 CUDA API / kernel / 访存汇总（交叉验证）。 |
+
+> 采集工具与选型理由见 [`tools/callgraph/README.md`](../../tools/callgraph/README.md)。
 
 ## `coverage.csv` 字段
 
@@ -34,18 +41,40 @@ library,symbol,calls,priority,dtypes,shapes,status,owner,impl_path,test_path,tol
 
 ## 采集方法（M0 交付）
 
-三选一或组合，详见 `tools/callgraph/`：
+**主手段：`LD_PRELOAD` 符号拦截器**（`tools/callgraph/gen_interposer.py` 从官方公开头文件自动派生）——
+它是唯一能给出 **CUDA-X 库入口**（cuBLAS / cuDNN / cuFFT …）**符号级调用次数**的手段；
+nsys 与 CUPTI 的 runtime/driver API 轨迹覆盖不到这些入口。
 
-- **CUPTI** —— 最完整，能拿到 kernel、stream、dtype、shape；
-- **`LD_PRELOAD` 拦截** —— 轻量，适合统计符号调用次数；
-- **PyTorch / TF / JAX profiler** —— 框架侧视角，便于按模型归因。
+三选一或组合，详见 [`tools/callgraph/README.md`](../../tools/callgraph/README.md)：
+
+- **LD_PRELOAD 拦截** —— 符号级调用次数（主手段）；
+- **nsys** —— CUDA API / kernel / 访存轨迹（交叉验证 + GPU 侧视图）；
+- **PyTorch profiler** —— op 级 dtype / shape（挂到库符号上）。
 
 采集步骤：
 
-1. 在**官方 CUDA 13.0** 基线环境下跑选定模型（推理优先）；
-2. 保存原始数据为 `<model>-<framework>.json`；
-3. 用 `tools/coverage/` 归并生成 `coverage.csv`；
-4. 人工确认 `priority`（结合调用频次 × 模型关键度 × 实现难度）。
+1. 在**官方 CUDA 13.0 基线**环境下跑选定模型（推理优先）；
+2. 保存原始数据为 `<model>-<framework>.json`（+ 旁边的若干证据文件）；
+3. 用 `tools/callgraph/build_coverage_csv.py` 归并生成 `coverage.csv`；
+4. 用 `tools/coverage/gen_coverage.py` 生成 `docs/reports/coverage.md`；
+5. 人工确认 `priority`（结合调用频次 × 模型关键度 × 实现难度）。
+
+### `calls` 列的口径
+
+`calls` = **一次完整模型运行**（模型加载 + 一次推理）的调用次数，实测值。
+`coverage.csv` 里的 `calls` **只能**从 `<model>-<framework>.json` 取，禁止手填。
+调用图 JSON 另有一列 `calls_after_load` = 稳态单次推理的调用次数
+（= 推理后快照 − 推理前快照），用于区分「一次性初始化」与「每次推理都走」的符号。
+
+### 当前基线（M0 首份矩阵）
+
+| 项 | 值 |
+| --- | --- |
+| 模型 / 框架 | `resnet50` / PyTorch `2.14.1+cu130`（batch=1, 224×224, fp32） |
+| GPU | RTX 4070 Laptop（sm_89）/ 驱动 617.14（WSL 宿主提供） |
+| 权重 | `https://download.pytorch.org/models/resnet50-0676ba61.pth`（sha256 `0676ba61…fb8a`，**不入库**） |
+| 矩阵行数 | 59（实测被调用 33 + CUDA Runtime 核心 API 中本次未走到的部分） |
+| 关键路径未覆盖率 | 8（P0 且 `status≠implemented`） |
 
 ## 维护规则
 
