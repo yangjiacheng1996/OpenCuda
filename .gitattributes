@@ -14,3 +14,23 @@
 *.ptx binary
 *.cubin binary
 *.ncu-rep binary
+
+# ── 权限位（执行位）─────────────────────────────────────────────────────────
+#
+# ⚠️ **git 不支持用 .gitattributes 设 mode** —— 所以本文件管不了执行位，
+#    必须用 `git update-index --chmod=+x <file>` 显式设置。
+#    本文件记录**判定口径**，避免每个分支各设各的：
+#
+#   带 shebang 且**被当作程序直接调用**的文件 → 100755
+#     scripts/*.sh、scripts/*.py、docker/opencuda-check-driver、tools/quota/*.py
+#   被 import 的库模块（.py）→ 100644
+#     tests/differential/lib/*.py、tools/{callgraph,coverage,forward}/*.py …
+#
+# **为什么这条要写下来**：§10.1 要求「main 拥有的共享文件，各分支逐字节相同」。
+# 权限位虽不是「字节」，但 `git diff main 13_0` 会把它显示出来 ——
+# 2026-12-01 实测有 8 个共享文件因 mode 分叉（scripts/*.sh 与 tools/quota/*.py），
+# 每次做「两分支一致性」核查都会看到它们，是噪声也是隐患。
+#
+# ⚠️ **注意**：Windows 上 git 可能把 mode 记成 644（core.filemode=false 时尤其如此）。
+#    在 WSL 里 `git update-index --chmod=+x` 最可靠（仓库主要在 WSL 里操作）。
+
