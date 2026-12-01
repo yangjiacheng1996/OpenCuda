@@ -94,11 +94,23 @@ libcudart.so.13 /opt/opencuda/cuda-real/libcudart.so.13.real libcuRT.so.13
 `AGENTS.md` §3.1：「未实现的函数转发给官方库，**保证框架不被单个缺失符号阻塞**」。
 
 M1 只有 5 个 Agent 各自实现少数几个符号，而框架（实测 `libtorch_cuda.so` +
-`libc10_cuda.so`）引用了 **88 个** libcudart 符号。只导出已实现的几个 →
-框架在**动态链接阶段**就找不到 `cudaGetDeviceProperties` 之类的符号 →
-**直接起不来**，连运行期都走不到。
+`libc10_cuda.so`）引用了 **97 个** libcudart 符号：
+
+| 子集 | 数量 | 说明 |
+| --- | ---: | --- |
+| `cuda*` **公开 API** | 88 | `cudaMalloc` / `cudaGetDeviceProperties` / `cudaStreamSynchronize` 等 |
+| `__cuda*` **内部入口** | 9 | `__cudaLaunchKernel` / `__cudaGetKernel` / `__cudaPopCallConfiguration` / `__cudaPushCallConfiguration` / `__cudaRegisterFatBinary` / `__cudaRegisterFatBinaryEnd` / `__cudaRegisterFunction` / `__cudaRegisterVar` / `__cudaUnregisterFatBinary` |
+
+只导出已实现的几个 → 框架在**动态链接阶段**就找不到 `cudaGetDeviceProperties`
+之类的符号 → **直接起不来**，连运行期都走不到。
 
 所以：为**尚未被本项目实现**的官方公开符号各生成一个**弱符号**转发桩。
+
+> **核对口径**：97 是 `cuda*` 与 `__cuda*` 的**并集**。只数 `cuda*` 会得到 88 ——
+> 那是**公开 API 子集**，不含 9 个 `__cuda*` 内部入口。
+> `__cuda*` 之所以要单独算：它们是 nvcc 生成的代码与框架进入 CUDA Runtime 的
+> 内部入口（`__cudaLaunchKernel` 在 `coverage.csv` 里是 P0，实测一次模型运行 67 次），
+> 且它们的声明在纯 g++ 下拿不到（见 `include/opencuda/cuda_runtime_internal.h`）。
 
 ### 弱符号是关键
 
@@ -149,30 +161,106 @@ extern "C" __attribute__((weak)) cudaError_t cudaGetDeviceProperties(...) {
 ### 未覆盖的符号（可见，不静默）
 
 脚本会列出跳过的符号（EGL/GL/VDPAU 互操作等 31 个）。它们**框架不引用**
-（实测：框架引用的 88 个符号全部覆盖），缺的是图形互操作类，
+（实测：框架引用的 **97 个**符号 —— 88 个 `cuda*` 公开 API + 9 个 `__cuda*`
+内部入口 —— **全部覆盖**），缺的是图形互操作类，
 本基线（ResNet-50 推理）用不到。
+
+### 前提：GL / EGL 开发包**不装**也能构建
+
+这 31 个符号无桩的直接原因：**本机没有 GL/EGL 头文件**
+（`GL/gl.h` / `EGL/egl.h`），所以 `cuda_gl_interop.h` / `cuda_egl_interop.h`
+预处理失败，构建期会打两条 WARN：
+
+```text
+[gen_forwarders] 预处理 cuda_gl_interop.h 失败: … fatal error: GL/gl.h: No such file or directory
+[gen_forwarders] 预处理 cuda_egl_interop.h 失败: … fatal error: EGL/egl.h: No such file or directory
+```
+
+**这是预期行为，不构建失败**：
+
+* 脚本对每个头文件**独立**捕获预处理失败 → 打 WARN → **跳过该头文件**继续；
+* 跳过的后果仅是「那批互操作符号没有兜底桩」，而**框架一个都不引用**；
+* 装了 `libgl-dev` / `libegl-dev` 之后，WARN 消失、这 31 个符号自动补上 ——
+  不需要改任何代码。
+
+> 若将来某个模型真的用到 OpenGL/EGL 互操作，那时装上开发包重跑构建即可；
+> 在那之前，图形互操作不是推理路径的一部分（ResNet-50 基线不涉及）。
 
 ---
 
 ## 3. 与构建系统的接线
 
 ```bash
+# 不带任何 -D 也能 configure（自动探测 CUDA 头文件目录与官方 libcudart 路径）
+cmake -S . -B ~/opencuda-build -G Ninja
+cmake --build ~/opencuda-build
+```
+
+需要覆盖探测结果时再显式指定（`-D` 的值**优先于**自动探测）：
+
+```bash
 cmake -S . -B ~/opencuda-build -G Ninja \
     -DOPENCUDA_OFFICIAL_CUDART=/abs/path/libcudart.so.13 \
+    -DOPENCUDA_CUDA_INCLUDE_DIR=/usr/local/cuda-13.0/targets/x86_64-linux/include \
     -DOPENCUDA_REAL_LIB_DIR=/opt/opencuda/cuda-real
-cmake --build ~/opencuda-build
 ```
 
 `gen_forwarders.py` 由 CMake 的 `add_custom_command` 在构建时自动调用，
 输出到 `${CMAKE_BINARY_DIR}/generated/opencuda_forwarders.cc`。
 
-三个开关：
+开关：
 
 | 开关 | 默认 | 说明 |
 | --- | --- | --- |
 | `OPENCUDA_MODE` | `ours` | `ours` = 本实现；`official` = 只摆官方库（差分对照侧）。**互斥** |
 | `OPENCUDA_SONAME` | `libcudart.so.13` | 产物的 `DT_SONAME` |
 | `OPENCUDA_REAL_LIB_DIR` | `/opt/opencuda/cuda-real` | 改名区（运行期查找副本的根目录） |
+| `OPENCUDA_CUDA_INCLUDE_DIR` | 自动探测 | CUDA 公开头文件目录 |
+| `OPENCUDA_OFFICIAL_CUDART` | 自动探测 | 官方 `libcudart.so.13`（只读其公开导出符号表） |
+| `OPENCUDA_GENERATE_FORWARDERS` | `ON` | 是否生成转发兜底桩 |
+
+---
+
+## 4. 差分阶段的前置顺序（**不可颠倒**）
+
+> 本节与 `AGENTS.md` §5.3 新增的「注入方式」警告对应。
+
+### 4.1 为什么 `LD_LIBRARY_PATH` 注入**无效**
+
+实测（`readelf -d`）：
+
+```text
+$ readelf -d libtorch_cuda.so | grep -E 'RPATH|RUNPATH'
+ 0x000000000000000f (RPATH)  Library rpath: [$ORIGIN/../../nvidia/cudnn/lib:…:$ORIGIN/../../nvidia/cu13/lib:$ORIGIN]
+```
+
+是 **`DT_RPATH`**，而**不是** `DT_RUNPATH`。在 glibc 的搜索顺序里，
+**`DT_RPATH` 优先于 `LD_LIBRARY_PATH`** —— 所以把我们的实现放到
+`LD_LIBRARY_PATH` 前面，框架**仍然**会加载 pip 落位的官方那份。
+
+> `DT_RUNPATH` 才会被 `LD_LIBRARY_PATH` 覆盖；`DT_RPATH` 不会。
+
+正确做法是**原地替换** pip 落位的文件（备份 → 替换 → 还原 → 校验），
+即差分框架 `tests/differential/lib/replace_libs.py` 那套流程（E4 · SA-0005）。
+
+### 4.2 三步，顺序不可颠倒
+
+```text
+① prepare_real_libs.py   把官方原件【复制】成改名副本（libcuRT.so.13）
+                         官方原件保持不动（sha256/inode/mtime/size 全部不变）
+                              │
+② 替换                   把 pip 落位的 libcudart.so.13 原地替换成我们的产物
+                              │
+③ 框架加载               框架按 RPATH 加载到我们的产物
+                              │
+                         我们的转发层按绝对路径加载 ① 的改名副本
+```
+
+**若颠倒（先替换、后准备）**：转发层会去加载**已被替换掉**的官方原件路径 ——
+那个路径现在装的是我们的产物 → 转发层加载到自己 → 无限递归（或解析失败）。
+
+> 顺序的根源：改名副本必须与「官方原件」是**两个不同的文件**。
+> 替换动作改变了「官方原件路径」上的内容，所以它必须发生在**准备之后**。
 
 ---
 

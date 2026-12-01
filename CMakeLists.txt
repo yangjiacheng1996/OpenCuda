@@ -57,11 +57,9 @@ set(OPENCUDA_SONAME "libcudart.so.13" CACHE STRING
 set(OPENCUDA_REAL_LIB_DIR "/opt/opencuda/cuda-real" CACHE PATH
     "官方库「改名区」：prepare_real_libs.py 把官方库复制并改过 DT_SONAME 后放在这里。")
 
-set(OPENCUDA_OFFICIAL_CUDART "" CACHE FILEPATH
-    "官方 libcudart.so.13 的绝对路径。用于：① 生成转发兜底桩；② official 模式的对照侧。")
-
-set(OPENCUDA_CUDA_INCLUDE_DIR "" CACHE PATH
-    "CUDA 公开头文件目录（含 cuda_runtime_api.h）。留空则自动探测。")
+# 注：OPENCUDA_OFFICIAL_CUDART 与 OPENCUDA_CUDA_INCLUDE_DIR **故意不在这里预置** ——
+#     预置成空串会让后面的 find_path / find_file 变成死代码（见该处的说明）。
+#     它们自己会创建缓存项，用户用 -D 指定时会保留用户的值。
 
 set(OPENCUDA_GENERATE_FORWARDERS "ON" CACHE BOOL
     "是否自动生成「转发兜底桩」：为尚未被本项目实现的官方公开符号生成弱符号转发定义。")
@@ -71,23 +69,85 @@ set(OPENCUDA_BUILD_TESTS "ON" CACHE BOOL "是否构建单元测试。")
 option(OPENCUDA_WERROR "把编译警告当错误" OFF)
 
 # ── CUDA 公开头文件（只读声明，不 vendor 进仓库；AGENTS.md §7.2）─────────────
-if(NOT OPENCUDA_CUDA_INCLUDE_DIR)
-  find_path(OPENCUDA_CUDA_INCLUDE_DIR
-    NAMES cuda_runtime_api.h
-    HINTS
-      ENV{CUDA_HOME}/include
-      ENV{CUDA_PATH}/include
-      /usr/local/cuda-13.0/targets/x86_64-linux/include
-      /usr/local/cuda/include
-    DOC "CUDA 公开头文件目录")
-endif()
+#
+# ⚠️ **不要**先用 `set(OPENCUDA_CUDA_INCLUDE_DIR "" CACHE PATH ...)` 预置一个空串：
+#
+#   CMake 的 `find_path` 在**缓存变量已存在**时**直接跳过搜索** ——
+#   空串不等于 `NOTFOUND`，会被当作「已找到」→ 自动探测变成死代码 →
+#   不带 `-D` 的 configure 必然失败（实测：构建 Agent 的最小复现，
+#   四变体对照里只有「不预置 CACHE」与「先 unset CACHE」两种能搜到）。
+#
+# 正确写法（变体 B）：直接调 `find_path`。
+#   * 未指定 → 它搜索并把结果写进缓存；
+#   * 用 `-DOPENCUDA_CUDA_INCLUDE_DIR=<dir>` 指定 → 缓存项已存在，它会跳过
+#     搜索并**保留用户的值**（这正是我们想要的优先级）。
+#
+# 探测顺序按「版本锁定目录 → alternatives 软链 → 环境变量」排列，
+# 与 docs/versions/manifest.lock 的 cuda_toolkit_prefix（/usr/local/cuda-13.0）对齐。
+find_path(OPENCUDA_CUDA_INCLUDE_DIR
+  NAMES cuda_runtime_api.h
+  HINTS
+    /usr/local/cuda-13.0/targets/x86_64-linux/include
+    /usr/local/cuda/include
+    ENV{CUDA_HOME}/include
+    ENV{CUDA_PATH}/include
+  DOC "CUDA 公开头文件目录（含 cuda_runtime_api.h）")
 if(NOT OPENCUDA_CUDA_INCLUDE_DIR)
   message(FATAL_ERROR
     "找不到 CUDA 公开头文件（cuda_runtime_api.h）。\n"
     "请用 -DOPENCUDA_CUDA_INCLUDE_DIR=<dir> 指定，或设置 CUDA_HOME。\n"
+    "已探测的位置：/usr/local/cuda-13.0/targets/x86_64-linux/include、"
+    "/usr/local/cuda/include、$CUDA_HOME/include、$CUDA_PATH/include\n"
     "版本基线见 docs/versions/manifest.lock（cuda_toolkit_prefix=/usr/local/cuda-13.0）。")
 endif()
+# find_path 在缓存项已存在（用户用 -D 指定）时**只保留值、不校验内容** ——
+# 路径写错要到编译期才报「cuda_runtime_api.h: No such file」，那时错误信息
+# 离原因已经很远。这里在 configure 期就明确指出「你指定的目录里没有那个头文件」。
+if(NOT EXISTS "${OPENCUDA_CUDA_INCLUDE_DIR}/cuda_runtime_api.h")
+  message(FATAL_ERROR
+    "指定的 CUDA 头文件目录里没有 cuda_runtime_api.h：\n"
+    "  OPENCUDA_CUDA_INCLUDE_DIR = ${OPENCUDA_CUDA_INCLUDE_DIR}\n"
+    "请改成**包含** cuda_runtime_api.h 的那个目录（例如 "
+    "/usr/local/cuda-13.0/targets/x86_64-linux/include），或删掉该 -D 让构建自动探测。")
+endif()
 message(STATUS "OpenCuda · CUDA 公开头文件：${OPENCUDA_CUDA_INCLUDE_DIR}")
+
+# ── 官方 libcudart.so.13 的定位 ──────────────────────────────────────────────
+#
+# 用途：① 生成转发兜底桩（只**读**它的公开导出符号表）；② official 模式的对照侧。
+#
+# 与上面同样的坑：`find_file` 在缓存变量已存在时跳过搜索 —— 所以**不预置**空串。
+#
+# 探测顺序（与 docs/versions/manifest.lock 一致）：
+#   1. pip 落位（框架真正加载的那份：nvidia/cu13/lib）
+#   2. apt 落位（cuda_toolkit_prefix）
+#   3. 环境变量 OPENCUDA_SITE_PACKAGES 指定的 site-packages
+#
+# ⚠️ **必须用 `$ENV{HOME}` 而不是 `$HOME`**：CMake 只展开 `$ENV{...}` 形式，
+#    裸的 `$HOME` 会被当成**字面字符串**（实测：find_file 用 `$HOME/...` 直接
+#    返回 X-NOTFOUND；用 `$ENV{HOME}/...` 才命中）。
+#    之前写成 `$HOME` 时，靠后面的 apt 落位兜底才没暴露 —— 属于「恰好能用」，
+#    一旦机器上只有 pip 落位就会找不到。
+#
+# 三份落位实测**逐字节相同**（sha256 96c42e41…），所以取哪一份对产物无影响。
+find_file(OPENCUDA_OFFICIAL_CUDART
+  NAMES libcudart.so.13
+  HINTS
+    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cu13/lib
+    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib
+    /usr/local/cuda-13.0/targets/x86_64-linux/lib
+    /usr/local/cuda/lib64
+  DOC "官方 libcudart.so.13 的绝对路径（只读其公开导出符号表）")
+# 同上：用户用 -D 指定时 find_file 不校验存在性 —— 在 configure 期就查清楚。
+if(OPENCUDA_OFFICIAL_CUDART AND NOT EXISTS "${OPENCUDA_OFFICIAL_CUDART}")
+  message(FATAL_ERROR
+    "指定的官方 libcudart.so.13 不存在：\n"
+    "  OPENCUDA_OFFICIAL_CUDART = ${OPENCUDA_OFFICIAL_CUDART}\n"
+    "请改成真实存在的绝对路径，或删掉该 -D 让构建自动探测。")
+endif()
+if(OPENCUDA_OFFICIAL_CUDART)
+  message(STATUS "OpenCuda · 官方 libcudart：${OPENCUDA_OFFICIAL_CUDART}")
+endif()
 
 # 分支名（写进版本信息，便于现场排查产物来自哪条分支）
 execute_process(COMMAND git rev-parse --abbrev-ref HEAD
@@ -145,8 +205,12 @@ if(OPENCUDA_MODE STREQUAL "ours")
   if(OPENCUDA_GENERATE_FORWARDERS)
     if(NOT OPENCUDA_OFFICIAL_CUDART)
       message(FATAL_ERROR
-        "OPENCUDA_GENERATE_FORWARDERS=ON 需要 -DOPENCUDA_OFFICIAL_CUDART=<官方 libcudart.so.13 路径>。\n"
+        "OPENCUDA_GENERATE_FORWARDERS=ON 需要找到官方 libcudart.so.13。\n"
+        "已自动探测：$ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cu13/lib、"
+        "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib、"
+        "/usr/local/cuda-13.0/targets/x86_64-linux/lib、/usr/local/cuda/lib64\n"
         "该文件只用于**读取公开导出符号表**（不复制、不反编译），路径见 docs/versions/manifest.lock。\n"
+        "可用 -DOPENCUDA_OFFICIAL_CUDART=<绝对路径> 显式指定；\n"
         "若只想先编译核心转发层，可加 -DOPENCUDA_GENERATE_FORWARDERS=OFF。")
     endif()
     set(_oc_gen_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders.cc")
