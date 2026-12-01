@@ -1,11 +1,13 @@
 {
   "schema": "opencuda/cublas-lt-heuristics-baseline/v1",
-  "generated_at": "2026-12-01T16:33:21+08:00",
+  "generated_at": "2026-12-01T20:10:37+08:00",
   "generator": "tests/differential/lib/probe_cublas.py baseline",
   "reference": "official",
   "library": {
-    "cublas": "/home/lucy/opencuda-venv-diff/lib/python3.12/site-packages/nvidia/cu13/lib/libcublas.so.13",
-    "cublasLt": "/home/lucy/opencuda-venv-diff/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13",
+    "cublas": "libcublas.so.13",
+    "cublasLt": "libcublasLt.so.13",
+    "cublas_build_id": "3436b654345de22ba6c789e120a5989f2442ca69",
+    "cublasLt_build_id": "a960e927f8da0bfc7747bd5a616918d06bcc764c",
     "cublasLt_version": 130101,
     "cublasLt_cudart_version": 13000
   },

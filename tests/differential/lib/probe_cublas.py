@@ -77,6 +77,8 @@ import struct
 import sys
 import traceback
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import re
+import subprocess
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1628,9 +1630,30 @@ def cmd_baseline(args: argparse.Namespace) -> int:
         "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "generator": "tests/differential/lib/probe_cublas.py baseline",
         "reference": "official",
+        # ⚠️ **只记文件名与版本，不记绝对路径**（2026-12-01 PM 修正）
+        #
+        # 绝对路径是【机器相关】的：换一个 venv、换一台机器，路径就变 →
+        # 「重生成基线并逐字节比对」会因为**路径**而失败，而不是因为
+        # heuristics 数据变了 —— 排查时会被带偏（PM 实测：归一化路径后
+        # 15 个配置的 heuristics 数据逐字节一致，只有路径那两行不同）。
+        #
+        # 路径本身仍有诊断价值 → 放进 environment 段，并明确标注它
+        # **不参与数据比对**。
+        # ⚠️ **不记绝对路径**（2026-12-01 PM 修正）
+        #
+        # 路径是**机器相关**的：换一个 venv、换一台机器就变 →
+        # 「重生成基线并逐字节比对」会因为**路径**而失败，而 heuristics 数据
+        # 其实没变（PM 实测：归一化路径后 15 个配置的 heuristics 数据逐字节一致，
+        # 只有路径那两行不同）→ 排查时会被带偏。
+        #
+        # 改记 **ELF build-id**（构建的指纹）：
+        #   · 与机器无关 → 资产可跨机器/跨 venv 复用；
+        #   · 比路径更能识别「哪一份构建」→ 两份构建一旦不同，build-id 就不同。
         "library": {
-            "cublas": os.path.realpath(args.lib),
-            "cublasLt": os.path.realpath(args.lt_lib),
+            "cublas": os.path.basename(os.path.realpath(args.lib)),
+            "cublasLt": os.path.basename(os.path.realpath(args.lt_lib)),
+            "cublas_build_id": _elf_build_id(os.path.realpath(args.lib)),
+            "cublasLt_build_id": _elf_build_id(os.path.realpath(args.lt_lib)),
             "cublasLt_version": int(seg.lt.cublasLtGetVersion()()),
             "cublasLt_cudart_version": int(seg.lt.cublasLtGetCudartVersion()()),
         },
@@ -1650,6 +1673,29 @@ def cmd_baseline(args: argparse.Namespace) -> int:
         fh.write("\n")
     print(f"[probe] heuristics 基线已生成：{args.out}（{len(entries)} 个配置）")
     return 0
+
+
+def _elf_build_id(path: str) -> Optional[str]:
+    """读 ELF 的 GNU build-id（.note.gnu.build-id）。
+
+    为什么用它而不用绝对路径：
+      · 路径是**机器相关**的 → 换一个 venv、换一台机器就变 →
+        「重生成基线并比对」会因为路径而失败，而数据其实没变；
+      · build-id 是**构建的指纹** → 与机器无关，且比路径更能识别「哪一份构建」。
+        实测本机 pip 与 apt 两份 libcublasLt 逐字节相同 → build-id 也相同 →
+        资产与用哪个 venv 无关；而一旦两份构建不同，build-id 立刻不同 → 能发现。
+    """
+    # ⚠️ **只捕获运行期失败，不捕获编程错误**（2026-12-01 PM 修正）
+    #    早先用 `except Exception` → 一次 NameError（import 缺失 + 函数定义在使用之后）
+    #    被静默吞掉 → build_id 悄悄变成 null → 资产看起来正常、其实少了一层校验。
+    #    这已经是今天第三次「静默失败」→ 裸 except 一律收窄。
+    try:
+        out = subprocess.run(["readelf", "-n", path], capture_output=True,
+                             text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"Build ID:\s*([0-9a-f]+)", out)
+    return m.group(1) if m else None
 
 
 def _device_info(seg: Segment) -> Dict[str, Any]:
