@@ -67,6 +67,10 @@ vcpkg_installed/
 Testing/
 .cache/
 
+# python bytecode
+__pycache__/
+*.pyc
+*.pyo
 
 # sensitive messages
 .harness/prompt/password.md
