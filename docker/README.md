@@ -103,11 +103,38 @@ nvidia/cuda:13.0.3-base-ubuntu24.04             142.0 MB   1.93 MB/s →  1.2 �
 | 现象 | 原因 | 处置 |
 | --- | --- | --- |
 | `registry-1.docker.io` / `auth.docker.io` 超时 | Docker Hub 直连被墙 | **已配** registry 代理：`/etc/docker/daemon.json` 的 `registry-mirrors` → `https://docker.1ms.run`（实测 token 流程通、manifest 200、blob ~2.2 MB/s） |
+| **`docker pull` 报 `could not fetch content descriptor`** | **代理能出 manifest 与 layer blob，却拿不到 image config blob** —— 它对 config blob 的媒体类型协商有缺陷（用 curl 不带 `Accept` 请求同一个 blob 能拿到 200，用 docker 的 `Accept: application/vnd.docker.container.image.v1+json` 请求就 404）。`dockerproxy.net` / `docker.1panel.live` 同样失败 | **改从 NVIDIA 自家 registry `nvcr.io` 拉**（可直连、提供同一镜像），再 `docker tag` 成规范名让 Dockerfile 的 `FROM` 命中本地镜像。见下方「兜底路径」 |
 | `docker pull` 很慢但能下 | 代理带宽有限 | 预期 ~33 分钟；**一次性**成本，之后 dockerd 本地缓存复用。期间不要并发跑别的下载（会互相抢带宽，2026-W49 的坏数据就是这么来的） |
 | `docker pull` 报 `unknown tag` | 用了不存在的标签 | 官方 `nvidia/cuda` **只有 patch 级标签**（`13.0.0`–`13.0.3`），**不存在** `13.0-devel-ubuntu24.04` 这类小版本别名 |
 | 代理也慢/挂 | 公共代理质量不稳 | 换代理；或人类提供**阿里云个人镜像加速器**地址；或退回「本地构建」（`FROM ubuntu:24.04` + apt 装 CUDA 13.0，见 `BASELINE.md` 路径 A 兜底） |
 
 > **不要**在 WSL 里配 `127.0.0.1` 代理（宿主 localhost 代理没有镜像进 WSL）。
+
+### 5.1 兜底路径：从 `nvcr.io` 拉取并重打规范 tag
+
+```bash
+# 1) 从 NVIDIA 自家 registry 拉（可直连）
+docker pull nvcr.io/nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04
+
+# 2) 重打成规范名，让 Dockerfile 的 FROM 命中本地镜像（不改 Dockerfile）
+docker tag nvcr.io/nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04 \
+           nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04
+
+# 3) 校验内容同一性（**必须做**，别省）
+docker inspect --format '{{.Id}}' nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04
+# 期望 image ID（= config blob digest）= sha256:bff9236e6fefbc528c24dbf2ea753b4afac833c12fb7af51cb4d19fa01afe95d
+```
+
+**为什么可以信任这条路**：内容寻址 —— digest 相同即字节相同。实测两侧完全一致：
+
+| 检查项 | Docker Hub 侧 | nvcr.io 侧 |
+| --- | --- | --- |
+| amd64 manifest digest | `sha256:a85c9f5a…8cdd4` | `sha256:a85c9f5a…8cdd4` ✅ 相同 |
+| index（manifest list）digest | `sha256:0230b7f2…7dd` | `sha256:0230b7f2…7dd` ✅ 相同 |
+| config blob digest | `sha256:bff9236e…95d`（代理取不到） | `sha256:bff9236e…95d` ✅ 相同，HTTP 200 |
+| 15 条 diff_ids | — | 与本地拉下来的逐条一致 ✅ |
+
+> **拉取耗时实测**：`nvcr.io` 路线 **2332 s / 38.9 分钟**（15 层 + config，全部 Pull complete）。
 
 ---
 
