@@ -52,7 +52,13 @@ set(OPENCUDA_MODE "ours" CACHE STRING "ours（本实现） | official（官方�
 set_property(CACHE OPENCUDA_MODE PROPERTY STRINGS ours official)
 
 set(OPENCUDA_SONAME "libcudart.so.13" CACHE STRING
-    "产物的 DT_SONAME。必须与被替换的官方库完全一致，否则框架的 NEEDED 条目解析不到我们。")
+    "libcudart 产物的 DT_SONAME。必须与被替换的官方库完全一致，否则框架的 NEEDED 条目解析不到我们。")
+
+set(OPENCUDA_CUBLAS_SONAME "libcublas.so.13" CACHE STRING
+    "libcublas 产物的 DT_SONAME（框架的 NEEDED: libcublas.so.13）。")
+
+set(OPENCUDA_CUBLASLT_SONAME "libcublasLt.so.13" CACHE STRING
+    "libcublasLt 产物的 DT_SONAME（框架的 NEEDED: libcublasLt.so.13）。")
 
 set(OPENCUDA_REAL_LIB_DIR "/opt/opencuda/cuda-real" CACHE PATH
     "官方库「改名区」：prepare_real_libs.py 把官方库复制并改过 DT_SONAME 后放在这里。")
@@ -149,6 +155,50 @@ if(OPENCUDA_OFFICIAL_CUDART)
   message(STATUS "OpenCuda · 官方 libcudart：${OPENCUDA_OFFICIAL_CUDART}")
 endif()
 
+# ── 官方 libcublas.so.13 / libcublasLt.so.13 的定位 ──────────────────────────
+#
+# 用途：与 libcudart 相同 —— ① 生成对应库的转发兜底桩（只**读**公开导出符号表）；
+#        ② official 模式的对照侧。
+#
+# ⚠️ **cuBLASLt 有 541 MB**（实测）→ 每次读取它的符号表都要几秒。
+#    这是无法回避的成本：兜底桩必须按**官方导出的符号集**生成，
+#    否则会漏掉框架真正引用的符号（AGENTS.md §3.1）。
+find_file(OPENCUDA_OFFICIAL_CUBLAS
+  NAMES libcublas.so.13
+  HINTS
+    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cu13/lib
+    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib
+    /usr/local/cuda-13.0/targets/x86_64-linux/lib
+    /usr/local/cuda/lib64
+  DOC "官方 libcublas.so.13 的绝对路径（只读其公开导出符号表）")
+if(OPENCUDA_OFFICIAL_CUBLAS AND NOT EXISTS "${OPENCUDA_OFFICIAL_CUBLAS}")
+  message(FATAL_ERROR
+    "指定的官方 libcublas.so.13 不存在：\n"
+    "  OPENCUDA_OFFICIAL_CUBLAS = ${OPENCUDA_OFFICIAL_CUBLAS}\n"
+    "请改成真实存在的绝对路径，或删掉该 -D 让构建自动探测。")
+endif()
+if(OPENCUDA_OFFICIAL_CUBLAS)
+  message(STATUS "OpenCuda · 官方 libcublas：${OPENCUDA_OFFICIAL_CUBLAS}")
+endif()
+
+find_file(OPENCUDA_OFFICIAL_CUBLASLT
+  NAMES libcublasLt.so.13
+  HINTS
+    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cu13/lib
+    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib
+    /usr/local/cuda-13.0/targets/x86_64-linux/lib
+    /usr/local/cuda/lib64
+  DOC "官方 libcublasLt.so.13 的绝对路径（只读其公开导出符号表）")
+if(OPENCUDA_OFFICIAL_CUBLASLT AND NOT EXISTS "${OPENCUDA_OFFICIAL_CUBLASLT}")
+  message(FATAL_ERROR
+    "指定的官方 libcublasLt.so.13 不存在：\n"
+    "  OPENCUDA_OFFICIAL_CUBLASLT = ${OPENCUDA_OFFICIAL_CUBLASLT}\n"
+    "请改成真实存在的绝对路径，或删掉该 -D 让构建自动探测。")
+endif()
+if(OPENCUDA_OFFICIAL_CUBLASLT)
+  message(STATUS "OpenCuda · 官方 libcublasLt：${OPENCUDA_OFFICIAL_CUBLASLT}")
+endif()
+
 # 分支名（写进版本信息，便于现场排查产物来自哪条分支）
 execute_process(COMMAND git rev-parse --abbrev-ref HEAD
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -196,12 +246,38 @@ if(OPENCUDA_MODE STREQUAL "ours")
   # ── 后续 Agent 落地的 CUDA API 实现（src/libcudart/**）──────────────────────
   # 用 GLOB + CONFIGURE_DEPENDS：后续 Agent 只要把文件放进对应子目录即可，
   # 不需要改本文件（避免并行 Agent 争抢同一个 CMakeLists）。
+  #
+  # ⚠️ **按产物切分**：M2 阶段本项目要产出**三个**共享库，每个库只装**自己**的符号：
+  #     src/libcudart/**            → libcudart.so.13
+  #     src/libcudart/cublas/       → libcublas.so.13
+  #     src/libcudart/cublaslt/     → libcublasLt.so.13
+  #   切分用**独立的 GLOB**（不改目录布局）—— cuBLAS 的 Agent 可能还在写那些目录。
   file(GLOB_RECURSE OPENCUDA_IMPL_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/*.cc")
   list(SORT OPENCUDA_IMPL_SOURCES)
 
+  # cuBLAS / cuBLASLt 的实现源（各自一个产物）。
+  file(GLOB_RECURSE OPENCUDA_CUBLAS_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/cublas/*.cc")
+  list(SORT OPENCUDA_CUBLAS_SOURCES)
+  file(GLOB_RECURSE OPENCUDA_CUBLASLT_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/cublaslt/*.cc")
+  list(SORT OPENCUDA_CUBLASLT_SOURCES)
+
+  # libcudart 产物**排除**两个 cuBLAS 子目录（否则同一批符号会出现在两个产物里）。
+  set(OPENCUDA_CUDART_SOURCES "")
+  foreach(_f IN LISTS OPENCUDA_IMPL_SOURCES)
+    if(NOT _f MATCHES "/src/libcudart/cublas/" AND NOT _f MATCHES "/src/libcudart/cublaslt/")
+      list(APPEND OPENCUDA_CUDART_SOURCES "${_f}")
+    endif()
+  endforeach()
+
   # ── 转发兜底桩（自动生成；弱符号，可被本项目的强实现覆盖）──────────────────
+  # 每个库**一份**：兜底桩必须按该库官方导出的符号集生成，且只进该库的产品
+  # —— 否则两个产物的导出符号集会重叠（框架解析时可能命中错的那个）。
   set(OPENCUDA_GENERATED_SOURCES "")
+  set(OPENCUDA_GENERATED_CUBLAS_SOURCES "")
+  set(OPENCUDA_GENERATED_CUBLASLT_SOURCES "")
   if(OPENCUDA_GENERATE_FORWARDERS)
     if(NOT OPENCUDA_OFFICIAL_CUDART)
       message(FATAL_ERROR
@@ -213,24 +289,69 @@ if(OPENCUDA_MODE STREQUAL "ours")
         "可用 -DOPENCUDA_OFFICIAL_CUDART=<绝对路径> 显式指定；\n"
         "若只想先编译核心转发层，可加 -DOPENCUDA_GENERATE_FORWARDERS=OFF。")
     endif()
-    set(_oc_gen_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders.cc")
+    if(NOT OPENCUDA_OFFICIAL_CUBLAS OR NOT OPENCUDA_OFFICIAL_CUBLASLT)
+      message(FATAL_ERROR
+        "OPENCUDA_GENERATE_FORWARDERS=ON 需要找到官方 libcublas.so.13 与 libcublasLt.so.13。\n"
+        "已自动探测：$ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cu13/lib、"
+        "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib、"
+        "/usr/local/cuda-13.0/targets/x86_64-linux/lib、/usr/local/cuda/lib64\n"
+        "这两个文件只用于**读取公开导出符号表**（不复制、不反编译）。\n"
+        "可用 -DOPENCUDA_OFFICIAL_CUBLAS=<路径> / -DOPENCUDA_OFFICIAL_CUBLASLT=<路径> 显式指定；\n"
+        "若只想先编译核心转发层，可加 -DOPENCUDA_GENERATE_FORWARDERS=OFF。")
+    endif()
+    set(_oc_gen_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_cudart.cc")
     add_custom_command(
       OUTPUT "${_oc_gen_cc}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
       COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+              --library libcudart
               --official-lib "${OPENCUDA_OFFICIAL_CUDART}"
               --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
               --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
               --out "${_oc_gen_cc}"
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-      COMMENT "生成转发兜底桩（弱符号转发到官方实现）"
+      COMMENT "生成 libcudart 转发兜底桩（弱符号转发到官方实现）"
       VERBATIM)
     list(APPEND OPENCUDA_GENERATED_SOURCES "${_oc_gen_cc}")
+
+    set(_oc_gen_cublas_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_cublas.cc")
+    add_custom_command(
+      OUTPUT "${_oc_gen_cublas_cc}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+      COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+              --library cublas
+              --official-lib "${OPENCUDA_OFFICIAL_CUBLAS}"
+              --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
+              --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
+              --out "${_oc_gen_cublas_cc}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+      COMMENT "生成 libcublas 转发兜底桩（弱符号转发到官方实现）"
+      VERBATIM)
+    list(APPEND OPENCUDA_GENERATED_CUBLAS_SOURCES "${_oc_gen_cublas_cc}")
+
+    set(_oc_gen_cublaslt_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_cublaslt.cc")
+    add_custom_command(
+      OUTPUT "${_oc_gen_cublaslt_cc}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+      COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+              --library cublasLt
+              --official-lib "${OPENCUDA_OFFICIAL_CUBLASLT}"
+              --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
+              --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
+              --out "${_oc_gen_cublaslt_cc}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+      COMMENT "生成 libcublasLt 转发兜底桩（弱符号转发到官方实现）"
+      VERBATIM)
+    list(APPEND OPENCUDA_GENERATED_CUBLASLT_SOURCES "${_oc_gen_cublaslt_cc}")
   endif()
 
   # ── 版本脚本：让版本化引用（cudaMalloc@libcudart.so.13）能被满足 ───────────
   # 框架的未定义符号带版本号（实测 libtorch_cuda.so: UND cudaMalloc@libcudart.so.13）。
   # 若产物没有同名版本节点，动态链接器会拒绝绑定 → 框架直接起不来。
+  #
+  # 三个产物各带**同名**版本节点（框架的 VERNEED 实测：
+  #   libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)）
+  # → 节点名必须**逐字**等于官方 soname。
   set(_oc_version_script "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cudart.map")
   file(WRITE "${_oc_version_script}"
 "${OPENCUDA_SONAME} {
@@ -242,40 +363,115 @@ if(OPENCUDA_MODE STREQUAL "ours")
     *;
 };
 ")
+
+  # ⚠️ **libcublas 的 global 列表不能只写 `cublas*`** —— 那会**同时**匹配
+  #    `cublasLt*`，而 libcublasLt.so.13 也要导出 `cublasLt*` → 两个产物的
+  #    导出符号集重叠 → 框架解析 `cublasLtMatmul@libcublasLt.so.13` 时可能命中错的那个。
+  #
+  #    实测（官方库，两个库的导出集本就**完全不重叠**，comm -12 为空）：
+  #      官方 libcublas.so.13   导出 756 个，其中 `cublasLt*` 前缀的有 **0** 个
+  #      官方 libcublasLt.so.13 导出 184 个，**全部**是 `cublasLt*`
+  #    → 我们按同样的前缀切分，就与官方一致。
+  #
+  #    GNU ld 的版本脚本 glob 支持**字符类**（实测构建通过）：
+  #      cublas[!L]*    → 开头是 "cublas" 且下一个字符**不是** 'L'
+  #      cublasL[!t]*   → 开头是 "cublasL" 且下一个字符**不是** 't'
+  #                    （覆盖 cublasLoggerConfigure 等，排除 cublasLt*）
+  #    两段合起来 = 官方 libcublas 的真实导出集（实测用 ld 验证：
+  #    导出 756 个，一个不多一个不少，且 `cublasLt*` 为 0）。
+  #    ⚠️ 不能写成 `local: cublasLt*;` —— 实测 GNU ld 里 `global:` 优先于
+  #    后面的 `local:`（同一节点内先匹配 global 的即为 global），减不掉。
+  set(_oc_version_script_cublas "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cublas.map")
+  file(WRITE "${_oc_version_script_cublas}"
+"${OPENCUDA_CUBLAS_SONAME} {
+  global:
+    cublas[!L]*;
+    cublasL[!t]*;
+    opencuda_*;
+  local:
+    *;
+};
+")
+
+  set(_oc_version_script_cublaslt "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cublaslt.map")
+  file(WRITE "${_oc_version_script_cublaslt}"
+"${OPENCUDA_CUBLASLT_SONAME} {
+  global:
+    cublasLt*;
+    opencuda_*;
+  local:
+    *;
+};
+")
 endif()
 
 # ── 共享库（本实现）───────────────────────────────────────────────────────────
+#
+# **三个产物**，各带自己的 soname / 版本节点 / 导出规则：
+#
+#   产物              源                          导出规则                       版本节点
+#   ────────────────  ──────────────────────────  ────────────────────────────  ──────────────────
+#   libcudart.so.13   src/libcudart/**（除 cuBLAS） cuda* __cuda* opencuda_*      libcudart.so.13
+#   libcublas.so.13   src/libcudart/cublas/**     cublas* opencuda_*             libcublas.so.13
+#   libcublasLt.so.13 src/libcudart/cublaslt/**   cublasLt* opencuda_*           libcublasLt.so.13
+#
+# **为什么必须拆成三个**（AGENTS.md §5.3 + 框架的 VERNEED 实测）：
+#   框架 libtorch_cuda.so 的动态段：
+#     NEEDED:  libcudart.so.13 · libcublas.so.13 · libcublasLt.so.13
+#     VERNEED: libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)
+#   框架对 cuBLASLt 符号的引用是**版本化**的：`cublasLtMatmul@libcublasLt.so.13`。
+#   版本化引用要求提供方的**版本节点名**与引用方**逐字一致** → 单产物做不到
+#   （一个 .so 只能有一个同名版本节点；节点名叫 libcudart.so.13 时，
+#   框架的 cublasLtMatmul@libcublasLt.so.13 直接 "symbol lookup error"）。
+#
+# **三个产物各自的转发层核心**（`$<TARGET_OBJECTS:opencuda_core>`）：
+#   OBJECT 库天然支持被多个目标各链接一份 → 每个产物有**自己**的转发层实例。
+#   代价：每个产物有自己的一份计数表与符号缓存（AGENTS.md §6.2「转发层即探针」
+#   的计数因此**按库分开**，这反而更清楚 —— 见交付说明）。
 if(OPENCUDA_MODE STREQUAL "ours")
-  add_library(opencuda_cudart SHARED
-    $<TARGET_OBJECTS:opencuda_core>
-    ${OPENCUDA_IMPL_SOURCES}
-    ${OPENCUDA_GENERATED_SOURCES})
+  # 公共属性：一个函数把三个产物的差异收敛到「名字 / 源 / 版本脚本 / soname」四项。
+  function(opencuda_add_product target soname version_script)
+    add_library(${target} SHARED
+      $<TARGET_OBJECTS:opencuda_core>
+      ${ARGN})
 
-  target_link_libraries(opencuda_cudart PRIVATE opencuda_flags)
-  target_include_directories(opencuda_cudart PUBLIC
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-    "$<INSTALL_INTERFACE:include>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
-    "${OPENCUDA_CUDA_INCLUDE_DIR}")
+    target_link_libraries(${target} PRIVATE opencuda_flags)
+    target_include_directories(${target} PUBLIC
+      "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+      "$<INSTALL_INTERFACE:include>"
+      "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
+      "${OPENCUDA_CUDA_INCLUDE_DIR}")
 
-  # SONAME 必须等于被替换的官方 soname：框架的 NEEDED libcudart.so.13 才能解析到我们。
-  #
-  # 文件名也必须是**恰好** <soname>（如 libcudart.so.13），不能是 lib<soname> 或
-  # <soname>.so —— 因为替换工具（E4 的 replace_libs.py）按**文件名**覆盖目标文件，
-  # 多一层后缀就覆盖不上（实测坑：CMake 的 OUTPUT_NAME 会自动加 "lib" 前缀和 ".so" 后缀）。
-  #   OUTPUT_NAME = "libcudart.so.13" + PREFIX = "" + SUFFIX = ""  →  libcudart.so.13
-  #
-  # -Bsymbolic：与官方 libcudart 的 (SYMBOLIC) 动态标志**对齐**。
-  #   官方实测 `readelf -d libcudart.so.13` 有 `(SYMBOLIC) 0x0` → 官方库内部的引用
-  #   【自绑定】，不会被同名符号劫持。没有它时，我们的内部引用会走全局符号查找，
-  #   理论上可能被先加载的同名符号劫持。
-  #   实测加它之后：导出符号数不变（392）、T/W 比例不变（39/352）、单元测试 75/75 通过，
-  #   且「转发层解析到官方改名副本」「产物符号属于我们」两条判据仍然成立。
-  set_target_properties(opencuda_cudart PROPERTIES
-    PREFIX ""
-    SUFFIX ""
-    OUTPUT_NAME "${OPENCUDA_SONAME}"
-    LINK_FLAGS "-Wl,-soname,${OPENCUDA_SONAME} -Wl,-Bsymbolic -Wl,--version-script=${_oc_version_script}")
+    # SONAME 必须等于被替换的官方 soname：框架的 NEEDED libcudart.so.13 才能解析到我们。
+    #
+    # 文件名也必须是**恰好** <soname>（如 libcudart.so.13），不能是 lib<soname> 或
+    # <soname>.so —— 因为替换工具（E4 的 replace_libs.py）按**文件名**覆盖目标文件，
+    # 多一层后缀就覆盖不上（实测坑：CMake 的 OUTPUT_NAME 会自动加 "lib" 前缀和 ".so" 后缀）。
+    #   OUTPUT_NAME = "libcudart.so.13" + PREFIX = "" + SUFFIX = ""  →  libcudart.so.13
+    #
+    # -Bsymbolic：与官方 libcudart 的 (SYMBOLIC) 动态标志**对齐**。
+    #   官方实测 `readelf -d libcudart.so.13` 有 `(SYMBOLIC) 0x0` → 官方库内部的引用
+    #   【自绑定】，不会被同名符号劫持。没有它时，我们的内部引用会走全局符号查找，
+    #   理论上可能被先加载的同名符号劫持。
+    #   实测加它之后：导出符号数不变（392）、T/W 比例不变（39/352）、单元测试 75/75 通过，
+    #   且「转发层解析到官方改名副本」「产物符号属于我们」两条判据仍然成立。
+    set_target_properties(${target} PROPERTIES
+      PREFIX ""
+      SUFFIX ""
+      OUTPUT_NAME "${soname}"
+      LINK_FLAGS "-Wl,-soname,${soname} -Wl,-Bsymbolic -Wl,--version-script=${version_script}")
+
+    install(TARGETS ${target} LIBRARY DESTINATION lib)
+  endfunction()
+
+  opencuda_add_product(opencuda_cudart "${OPENCUDA_SONAME}" "${_oc_version_script}"
+    ${OPENCUDA_CUDART_SOURCES} ${OPENCUDA_GENERATED_SOURCES})
+
+  opencuda_add_product(opencuda_cublas "${OPENCUDA_CUBLAS_SONAME}" "${_oc_version_script_cublas}"
+    ${OPENCUDA_CUBLAS_SOURCES} ${OPENCUDA_GENERATED_CUBLAS_SOURCES})
+
+  opencuda_add_product(opencuda_cublaslt "${OPENCUDA_CUBLASLT_SONAME}" "${_oc_version_script_cublaslt}"
+    ${OPENCUDA_CUBLASLT_SOURCES} ${OPENCUDA_GENERATED_CUBLASLT_SOURCES})
 
   # 生成桩里有些官方 API 已废弃：定义它们会触发 deprecation 警告，与本项目无关。
   if(OPENCUDA_GENERATED_SOURCES)
@@ -283,8 +479,6 @@ if(OPENCUDA_MODE STREQUAL "ours")
       PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
   endif()
 
-  install(TARGETS opencuda_cudart
-    LIBRARY DESTINATION lib)
   install(DIRECTORY include/opencuda DESTINATION include)
 elseif(OPENCUDA_MODE STREQUAL "official")
   # 差分对照的「官方那侧」：不编译本实现，只把官方库摆进同一个输出槽位。

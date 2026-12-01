@@ -737,5 +737,128 @@ python3 tests/differential/lib/probe_cublas.py baseline \
   必须**成对**改（子库 SONAME + 父库 NEEDED），且用**同一个**新名字。
   底层的等长写入由共享实现 `elf_soname.patch_copy()`（SA-0014）保证。
 
+---
+
+## 15. 多产物布局（M2 · `T-m2-multi-product` · SA-0017）
+
+> 产出方：**SA-0017**（构建 / 打包 Agent）。
+> 本节只描述**产物布局**对差分框架的影响；框架本身的机制（替换 / 还原 /
+> 同进程双段隔离）一个字都没改。
+
+### 15.1 三个产物，不再是一个
+
+M1 阶段本项目只产出一个 `libcudart.so.13`。M2 起，框架的动态段要求**三个**
+独立产物（实测，CUDA 13.0 / PyTorch 2.14.1+cu130 的 `libtorch_cuda.so`）：
+
+```text
+NEEDED   libcudart.so.13 · libcublas.so.13 · libcublasLt.so.13
+VERNEED  libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)
+```
+
+**为什么必须是三个 .so，而不是一个 .so 导出全部符号**：
+
+框架对 cuBLASLt 的引用是**版本化**的 —— `cublasLtMatmul@libcublasLt.so.13`。
+版本化引用要求提供方的**版本节点名**与引用方**逐字一致**。一个 `.so` 只能有
+**一个**同名版本节点；节点若叫 `libcudart.so.13`，框架的
+`cublasLtMatmul@libcublasLt.so.13` 就会直接 `symbol lookup error`。
+
+### 15.2 产物的导出规则（**互不重叠**）
+
+| 产物 | 源 | 版本脚本的 `global` 列表 | 版本节点 |
+| --- | --- | --- | --- |
+| `libcudart.so.13` | `src/libcudart/**`（除 cuBLAS 两目录） | `cuda*` `__cuda*` `opencuda_*` | `libcudart.so.13` |
+| `libcublas.so.13` | `src/libcudart/cublas/**` | `cublas[!L]*` `cublasL[!t]*` `opencuda_*` | `libcublas.so.13` |
+| `libcublasLt.so.13` | `src/libcudart/cublaslt/**` | `cublasLt*` `opencuda_*` | `libcublasLt.so.13` |
+
+⚠️ **libcublas 的 `global` 列表不能只写 `cublas*`** —— 那会**同时**匹配
+`cublasLt*` → 两个产物的导出符号集重叠 → 框架解析
+`cublasLtMatmul@libcublasLt.so.13` 时可能命中错的那个。
+
+官方两个 cuBLAS 库的导出集本来就**完全不重叠**（实测）：
+
+| 官方库 | 导出符号数 | 其中 `cublasLt*` 前缀 |
+| --- | --- | --- |
+| `libcublas.so.13` | 756 | **0** |
+| `libcublasLt.so.13` | 184 | **184**（全部） |
+
+我们按同样的前缀切分，就与官方一致。GNU ld 的版本脚本 glob 支持**字符类**
+（实测构建通过），所以 `cublas[!L]*` + `cublasL[!t]*` 两段合起来
+**一个不多一个不少**地覆盖官方 libcublas 的 756 个符号。
+
+> ⚠️ **不能**写成 `global: cublas*;` + `local: cublasLt*;` ——
+> 实测 GNU ld 里 `global:` 优先于后面的 `local:`（同一节点内先匹配 global 的
+> 即为 global），`local:` **减不掉**东西。
+
+### 15.3 对差分框架的影响：**零**
+
+| 框架机制 | 是否受影响 | 原因 |
+| --- | --- | --- |
+| 替换 / 还原 / 三重校验 | **否** | `replace_libs.py` 按**文件名**逐个替换，本实现侧三个文件各换各的 |
+| 同进程双段隔离 | **否** | `diff_driver.py` 用 `elf_soname.patch_soname()` 给**副本**改唯一 soname，与产物数量无关 |
+| `probe_cudart.py` / `probe_cublas.py` | **否** | 探针按**绝对路径**加载指定的那一份库 |
+| 产物目录 `OPENCUDA_IMPL_LIB_DIR` | **是（唯一变化）** | 现在必须同时放**三个**产物，见下 |
+
+**唯一要改的是「产物目录里放什么」**：`build.sh` 把三个产物摆到
+`$BUILD_DIR/lib/`（差分框架的默认 `OPENCUDA_IMPL_LIB_DIR`）：
+
+```text
+~/opencuda-build/lib/
+├── libcudart.so.13
+├── libcublas.so.13
+└── libcublasLt.so.13
+```
+
+`replace_libs.py` 的 `replace --source-dir <dir>` 会把该目录下的每个文件
+按**同名**覆盖到 pip 落位 → 三个产物各就各位，**无需改框架一行代码**。
+
+### 15.4 改名副本：**三个必须一起造**
+
+§5.1 的「改名副本必须自洽集合」在三个产物下**更强**：
+
+* 官方 `libcublas.so.13` **NEEDED** `libcublasLt.so.13`；
+* 若**分开**造副本，`libcuBL.so.13.real` 的 NEEDED 仍写着原名 →
+  动态链接器把**原版** Lt 拉进进程 → 进程里两份 Lt 实现、符号名相同代码不同
+  → 差分变成「官方 vs 官方」→ **永远全绿**（假绿）。
+
+所以 `build.sh` / `scripts/integration.sh` 都是**一次调用、三个 `--lib`**：
+
+```bash
+python3 tools/forward/prepare_real_libs.py \
+  --lib <官方 libcudart.so.13>   --new-soname libcuRT.so.13 \
+  --lib <官方 libcublas.so.13>   --new-soname libcuBL.so.13 \
+  --lib <官方 libcublasLt.so.13> --new-soname libcuBLt.so.13 \
+  --out-dir <改名区> --verify
+```
+
+`plan_library_set()` 据**本轮处理的库集合**自动推导 NEEDED 改写表，
+实测结果：`libcublas.so.13.real` 的 NEEDED 变成 `libcuBLt.so.13` ✓。
+
+> ⚠️ **官方 cuBLASLt 有 541 MB**（实测）→ 每轮重拷一次要几十秒。
+> 改名副本是官方原件的**确定性改写**，原件没变 → 副本也不用变。
+> `build.sh` 默认**复用**已有的（`OPENCUDA_REPREPARE_REAL=1` 可强制重做）。
+
+### 15.5 本节新增的已知限制
+
+| # | 限制 | 影响 / 规避 |
+| --- | --- | --- |
+| 9 | 三个产物各自带**一份**转发层核心（`opencuda_core` 是 OBJECT 库，被三个目标各链接一份） | 每个产物有自己的一份**调用计数表**与**符号缓存** → 「转发层即探针」（`AGENTS.md` §6.2）的计数**按库分开**。这反而更清楚（能直接看出哪个库的转发层被调用得多），但跨库的聚合统计需要 PM 侧把三份加起来 |
+| 10 | `cudaGL*` / `cudaEGL*` 两个系列**没有兜底桩** | 生成器要扫 `cuda_gl_interop.h` / `cuda_egl_interop.h`，而它们 `#include <GL/gl.h>` / `<EGL/egl.h>`，WSL 里没装 OpenGL / EGL 开发头 → 预处理器报 `No such file or directory` → 生成器**优雅跳过**该头文件。后果：框架若用到这两个系列 → 链接失败。修法是装 `libgl-dev` / `libegl-dev`（环境变更，需 PM 授权） |
+| 11 | cuBLAS 的**经典 API**（`cublasCaxpy` / `cublasCgemm` 这类 `complex` 家族）在生成器里被跳过（无公开声明） | 实测框架 `libtorch_cuda.so` 的 UND 符号里**一个都没有**用到它们 → 对框架无影响。但它们**不在**我们的导出集里 → 直接调用这些 API 的用户代码会链接失败（属 M2 后续，不在本轮范围） |
+
+### 15.6 框架需要符号的核对结论（实测）
+
+SA-0017 交付前做了一次**独立核对**（不依赖框架的自述）：
+
+```text
+框架 UND 的 cuda*/cublas*/__cuda* 符号（去重）    : 156 个
+  其中 cublasLt*                                   : 16 个
+  其中 cublas*（非 Lt）                            : 55 个
+  其中 cuda*                                       : 76 个（另 9 个 __cuda*）
+
+我们三个产物里**缺**的框架需要符号              : 0 个
+  cublasLt* 落在 libcublasLt.so.13 里却不在的     : 0 个
+  cublas*（非 Lt）落在 libcublas.so.13 里却不在的 : 0 个
+```
+
 > 免责声明：CUDA、NVIDIA 驱动及相关商标、文档受其各自许可协议约束；
 > 本项目与 NVIDIA 无任何隶属或授权关系。

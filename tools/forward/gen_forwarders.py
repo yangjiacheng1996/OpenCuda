@@ -47,12 +47,31 @@ E3 的生成器（`tools/callgraph/gen_interposer.py`）从同一批官方头文
 它复用 E3 暴露的解析入口（`import gen_interposer`），
 把「解析」与「生成」分开。
 
+多库支持（M2 · cuBLAS / cuBLASLt）
+--------------------------------
+M2 阶段本项目要产出**三个**共享库（libcudart.so.13 / libcublas.so.13 /
+libcublasLt.so.13），每个库的兜底桩必须**分别生成**（见 AGENTS.md §5.3
+「未实现就转发」与 §4.2 覆盖率矩阵的 library 列）。
+
+因此本脚本按「库画像」组织：``--library`` 决定
+
+* 扫哪些**官方公开头文件**（cudart / cublas_api.h / cublasLt.h）；
+* 生成的桩**转发到哪个库**（ForwardCudart vs ForwardCallInLibrary）；
+* 「已由本项目实现」的符号**按哪个前缀**判定（见 :func:`discover_implemented`）；
+* 桩里 ``Fn`` 的写法（``decltype(&::sym)`` vs 按解析出的签名显式写出）。
+
 用法
 ----
     python3 tools/forward/gen_forwarders.py \
         --official-lib /abs/path/libcudart.so.13 \
         --cuda-include /usr/local/cuda-13.0/targets/x86_64-linux/include \
         --out build/generated/opencuda_forwarders.cc
+
+    # cuBLAS / cuBLASLt（M2）：每个库一份
+    python3 tools/forward/gen_forwarders.py --library cublas \
+        --official-lib /abs/path/libcublas.so.13 \
+        --cuda-include /usr/local/cuda-13.0/targets/x86_64-linux/include \
+        --out build/generated/opencuda_forwarders_cublas.cc
 """
 
 from __future__ import annotations
@@ -101,11 +120,46 @@ exported_symbols = _interposer.exported_symbols
 # 因为「一个符号由谁负责」应该是**可查的事实**，而不是靠链接顺序的巧合。
 DEFAULT_IMPLEMENTED: Set[str] = set()
 
+# 符号前缀 → 它属于哪个库。
+#
+# 为什么按**前缀**而不是按「库」判定：
+#   * cuBLAS 的 8 个强实现（SA-0016 交付）住在 `src/libcudart/cublas/` 与
+#     `src/libcudart/cublaslt/` 下 —— 目录在 `src/libcudart/` **里面**，
+#     所以按目录区分不了「本库已实现」与「别的库已实现」；
+#   * 符号名前缀是**跨目录稳定**的判据：`cuda*` / `__cuda*` 属于 libcudart，
+#     `cublas*` 属于 libcublas / cublasLt。
+#
+# ⚠️ **实测过的坑**（SA-0016 报告）：过滤器只放行 `cuda` / `__cuda` 前缀时，
+#    那 8 个 cuBLAS 符号会被**丢掉** → 生成器会为**已经强实现**的符号
+#    再生成一份弱桩 → 强定义会赢（不报错），但「谁负责这个符号」从此不可查 ——
+#    而这正是 `docs/agents/registry.jsonl` 与 `coverage.csv` 的 owner 列的依据。
+#    → 过滤器必须**按库前缀**放宽。
+#
+# `cublasLt` 必须排在 `cublas` **之前**：`startswith` 是前缀匹配，
+# `cublasLtMatmul` 同时以 `cublasLt` 和 `cublas` 开头，短路顺序决定归属。
+_LIBRARY_PREFIXES: List[Tuple[str, str]] = [
+    ("libcudart", "cuda"),
+    ("libcudart", "__cuda"),
+    ("cublasLt", "cublasLt"),
+    ("cublas", "cublas"),
+]
+
+
+def library_of_symbol(sym: str) -> Optional[str]:
+    """按前缀判定一个符号属于哪个库；不属于任何已知库则返回 None。"""
+    for library, prefix in _LIBRARY_PREFIXES:
+        if sym.startswith(prefix):
+            return library
+    return None
+
 
 def discover_implemented(impl_dir: str) -> Set[str]:
     """扫描 src/libcudart/ 下已实现的 CUDA 符号。
 
     判据：`extern "C" <type> <name>(` 且**后面是定义**（不是分号）。
+
+    过滤器按**库前缀**放宽（见 :data:`_LIBRARY_PREFIXES` 的说明）：
+    cuBLAS / cuBLASLt 的强实现也必须被认出来，否则会重复生成弱桩。
     """
     found: Set[str] = set()
     if not os.path.isdir(impl_dir):
@@ -128,8 +182,8 @@ def discover_implemented(impl_dir: str) -> Set[str]:
                 text = fh.read()
             for match in define_re.finditer(text):
                 sym = match.group(1)
-                # 只认 CUDA 家族的符号。
-                if sym.startswith("cuda") or sym.startswith("__cuda"):
+                # 按**库前缀**放行（cuda / __cuda / cublas / cublasLt）。
+                if library_of_symbol(sym) is not None:
                     found.add(sym)
     return found
 
@@ -159,6 +213,166 @@ _HEADERS: List[Tuple[str, str]] = [
     ("cuda_egl_interop.h", "cuda_egl_interop.h"),
     ("cuda_runtime.h", "cuda_runtime.h"),
 ]
+
+# cuBLAS / cuBLASLt 的公开头文件（M2）。
+#
+# 实测（PM 提供，SA-0016 复核）：
+#   * `cublas_api.h` 声明**经典 API**（cublasCreate_v2 / cublasSgemm_v2 / …），
+#     且**不声明**任何 `cublasLt*`；
+#   * `cublasLt.h` 声明 **Lt API**（cublasLtMatmul / cublasLtMatmulAlgoGetHeuristic / …）。
+#     它 `#include <cublas_api.h>` → 连带把经典 API 也带进来（无害：
+#     符号集最终由**官方 .so 的导出表**过滤，不是由头文件过滤）；
+#   * `cublas_v2.h` 只是 `#define cublasSgemm → cublasSgemm_v2` 的**别名表**，
+#     里面**没有新声明** → 不需要扫（扫了也只会拿到 v2 的同名声明）。
+#
+# ⚠️ cuBLAS 头文件里的 `static inline` 包装（cublasGemmEx 等 5 个）**必须处理**：
+#   它们与 `extern "C"` 声明**同名但签名不同**（computeType 的类型不一样），
+#   于是 `decltype(&::cublasGemmEx)` **二义** → 编译失败（实测）。
+#   → 见 :func:`strip_static_inline_definitions`。
+_CUBLAS_HEADERS: List[Tuple[str, str]] = [
+    ("cublas_api.h", "cublas_api.h"),
+]
+
+_CUBLASLT_HEADERS: List[Tuple[str, str]] = [
+    ("cublasLt.h", "cublasLt.h"),
+]
+
+# 每个「库画像」：头文件、转发目标、符号前缀、产物导出规则。
+#
+# M2 阶段本项目产出**三个**共享库（见 AGENTS.md §4 M1/M2 与 §5.3）：
+#   libcudart.so.13   ← cuda* / __cuda* / opencuda_*
+#   libcublas.so.13   ← cublas*（**不含** cublasLt*）/ opencuda_*
+#   libcublasLt.so.13 ← cublasLt* / opencuda_*
+#
+# ⚠️ **前缀必须按库拆开**，否则两个产物的导出符号集会重叠
+#    （框架解析 `cublasLtMatmul@libcublasLt.so.13` 时可能命中错的那个）。
+#    实测：官方 libcublas.so.13 导出 756 个符号，其中 `cublasLt*` 前缀的有 **0** 个；
+#    官方 libcublasLt.so.13 导出 184 个，**全部**是 `cublasLt*`。
+#    → 官方两个库的符号集本来就**完全不重叠**（实测 comm -12 为空），
+#      我们只要按同样的前缀切分，就与官方一致。
+class _LibraryProfile:
+    """一个库的生成配置。"""
+
+    def __init__(self, name: str, library_id: str, headers: List[Tuple[str, str]],
+                 symbol_prefixes: Tuple[str, ...], symbol_excludes: Tuple[str, ...],
+                 strip_static_inline: bool, use_decltype: bool,
+                 extra_includes: List[str]):
+        self.name = name                    # 画像名（命令行参数 --library 的取值）
+        self.library_id = library_id        # 转发层里的库标识（"libcudart"/"cublas"/"cublasLt"）
+        self.headers = headers              # 要扫的官方公开头文件
+        self.symbol_prefixes = symbol_prefixes      # 本库的符号前缀
+        self.symbol_excludes = symbol_excludes      # 本库**不**拥有的前缀（见 matches()）
+        self.strip_static_inline = strip_static_inline  # 扫头文件前是否剥掉 static inline 定义
+        self.use_decltype = use_decltype    # Fn 类型是否用 decltype(&::sym)
+        self.extra_includes = extra_includes  # 生成的 .cc 额外要 include 的头文件
+
+    def matches(self, symbol: str) -> bool:
+        """符号是否属于本库。
+
+        `symbol_excludes` 是**必需**的，不是锦上添花：
+        `cublasLt*` 同时以 `cublas` 开头 → 若不排除，libcublas 产物会带上
+        cublasLt 的符号 → 两个产物的导出符号集重叠 → 框架解析
+        `cublasLtMatmul@libcublasLt.so.13` 时可能命中错的那个。
+        （与 CMakeLists.txt 里的版本脚本用同一套切分规则。）
+        """
+        if symbol.startswith(self.symbol_excludes):
+            return False
+        return symbol.startswith(self.symbol_prefixes)
+
+
+_LIBRARY_PROFILES: Dict[str, _LibraryProfile] = {
+    "libcudart": _LibraryProfile(
+        name="libcudart",
+        library_id="libcudart",
+        headers=_HEADERS,
+        symbol_prefixes=("cuda", "__cuda"),
+        symbol_excludes=(),
+        strip_static_inline=False,
+        use_decltype=True,
+        extra_includes=[]),
+    "cublas": _LibraryProfile(
+        name="cublas",
+        library_id="cublas",
+        headers=_CUBLAS_HEADERS,
+        symbol_prefixes=("cublas",),
+        symbol_excludes=("cublasLt",),
+        strip_static_inline=True,
+        use_decltype=False,
+        extra_includes=["cublas_api.h"]),
+    "cublasLt": _LibraryProfile(
+        name="cublasLt",
+        library_id="cublasLt",
+        headers=_CUBLASLT_HEADERS,
+        symbol_prefixes=("cublasLt",),
+        symbol_excludes=(),
+        strip_static_inline=True,
+        use_decltype=False,
+        extra_includes=["cublasLt.h"]),
+}
+
+
+def strip_static_inline_definitions(text: str) -> Tuple[str, Set[str]]:
+    """剥掉预处理文本里的 ``static inline ... { ... }`` **函数定义**。
+
+    为什么必须做（实测，CUDA 13.0）：
+
+    1. **解析层面**：``cublas_api.h`` 的 ``static inline cublasStatus_t
+       cublasGemmEx(...) { ... }`` 里，函数体第一行就调用了同名的
+       ``cublasGemmEx``（重载，参数类型不同）。这个**定义**不是我们要的
+       *声明*，留着会让 ``decltype(&::cublasGemmEx)`` **二义** → 编译失败。
+       剥掉定义后，头文件里只剩 ``extern "C"`` 声明 → 二义消失。
+    2. **符号表层面**：官方 libcublas.so.13 导出 756 个符号，其中 5 个
+       （cublasGemmEx / cublasGemmBatchedEx / cublasGemmStridedBatchedEx /
+       cublasSetEmulationStrategy / cublasGetEmulationStrategy）**既有
+       ``extern "C"`` 声明又有同名 ``static inline`` 定义**（签名不同）。
+       我们要用的是 ``extern "C"`` 那份（官方 .so 导出的就是它）。
+
+    返回 (剥掉后的文本, 被剥掉的函数名集合)。
+    """
+    out: List[str] = []
+    removed: Set[str] = set()
+    pos = 0
+    length = len(text)
+    while True:
+        match = re.compile(r"\bstatic\s+inline\b").search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            break
+        brace = text.find("{", match.end())
+        if brace < 0:
+            out.append(text[pos:])
+            break
+        # 找到与 '{' 配对的 '}'（按花括号计数，跳过字符串字面量里的花括号）。
+        depth = 0
+        end = -1
+        index = brace
+        while index < length:
+            ch = text[index]
+            if ch == '"' or ch == "'":
+                quote = ch
+                index += 1
+                while index < length and text[index] != quote:
+                    if text[index] == "\\":
+                        index += 1
+                    index += 1
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index
+                    break
+            index += 1
+        if end < 0:
+            out.append(text[pos:])
+            break
+        # 记下被剥掉的函数名（用于诊断）。
+        name_match = re.search(r"([A-Za-z_]\w*)\s*\(", text[match.end():brace])
+        if name_match:
+            removed.add(name_match.group(1))
+        out.append(text[pos:match.start()])
+        pos = end + 1
+    return "".join(out), removed
 
 # 这些符号的签名要**手写**：它们的声明不在可解析的头文件里，
 # 或者用了数组形参/非常规签名。手写时必须逐字对齐官方声明。
@@ -267,8 +481,22 @@ def build_signature(ret_type: str, name: str, params: Sequence) -> Optional[str]
     return "%s %s(%s)" % (ret, name, args)
 
 
-def build_forwarder(symbol: str, ret_type: str, params: Sequence) -> Optional[str]:
-    """生成一个弱符号转发桩的完整文本。"""
+def build_forwarder(symbol: str, ret_type: str, params: Sequence,
+                    library_id: str = "libcudart",
+                    use_decltype: bool = True) -> Optional[str]:
+    """生成一个弱符号转发桩的完整文本。
+
+    ``library_id`` 决定转发到**哪个库**：
+      * ``libcudart`` → ``ForwardCudart``（在 libcudart 内解析符号）；
+      * ``cublas`` / ``cublasLt`` → ``ForwardCallInLibrary``（在对应库内解析）。
+
+    ``use_decltype=False`` 时改用**显式函数指针类型**（从解析出的签名拼出）。
+    cuBLAS 需要它：``cublas_api.h`` 里 ``cublasGemmEx`` 等 5 个符号同时有
+    ``extern "C"`` 声明与一个**同名但签名不同**的 ``static inline`` 重载
+    → ``decltype(&::cublasGemmEx)`` **二义**，编译失败（实测）。
+    改成显式类型后，编译器仍会拿我们的定义去核对官方头文件的声明
+    → 签名写错照样编译报错，ABI 保真有保证。
+    """
     signature = build_signature(ret_type, symbol, params)
     if signature is None:
         return None
@@ -276,14 +504,27 @@ def build_forwarder(symbol: str, ret_type: str, params: Sequence) -> Optional[st
     # 拆出参数名列表（用于调用）。
     arg_names = ", ".join(p.name for p in params) if params else ""
 
+    if use_decltype:
+        fn_type = "decltype(&::%s)" % symbol
+    else:
+        if params:
+            fn_args = ", ".join(normalize_type(p.type) for p in params)
+        else:
+            fn_args = "void"
+        fn_type = "%s (*)(%s)" % (normalize_type(ret_type), fn_args)
+
     lines = []
     lines.append("// 自动生成的兜底转发桩 —— 由 tools/forward/gen_forwarders.py 生成。")
     lines.append("// 弱符号：本项目在 src/libcudart/ 里的强实现会**自动覆盖**它。")
     lines.append("// 签名取自官方公开头文件，只抄声明（净室，AGENTS.md §7.2）。")
     lines.append('extern "C" __attribute__((weak)) %s {' % signature)
-    lines.append("  using Fn = decltype(&::%s);" % symbol)
-    lines.append('  return opencuda::forward::ForwardCudart<Fn>("%s"%s);'
-                 % (symbol, (", " + arg_names) if arg_names else ""))
+    lines.append("  using Fn = %s;" % fn_type)
+    if library_id == "libcudart":
+        lines.append('  return opencuda::forward::ForwardCudart<Fn>("%s"%s);'
+                     % (symbol, (", " + arg_names) if arg_names else ""))
+    else:
+        lines.append('  return opencuda::forward::ForwardCallInLibrary<Fn>("%s", "%s"%s);'
+                     % (library_id, symbol, (", " + arg_names) if arg_names else ""))
     lines.append("}")
     return "\n".join(lines)
 
@@ -300,7 +541,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                          "默认 <repo-root>/src/libcudart")
     ap.add_argument("--implemented", default="",
                     help="额外的「已由本项目实现」符号名（逗号分隔），与自动发现合并")
+    ap.add_argument("--library", default="libcudart", choices=sorted(_LIBRARY_PROFILES),
+                    help="要生成哪个库的兜底桩：libcudart | cublas | cublasLt。"
+                         "决定扫哪些官方头文件、转发到哪个库、以及本库的符号前缀。")
     args = ap.parse_args(argv)
+
+    profile = _LIBRARY_PROFILES[args.library]
 
     if not args.impl_dir:
         args.impl_dir = os.path.join(args.repo_root, "src", "libcudart")
@@ -318,9 +564,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sys.stderr.write("[gen_forwarders] 官方库没有导出任何符号: %s\n" % args.official_lib)
         return 2
 
+    # 只处理**属于本库**的符号。
+    #
+    # 为什么必须过滤：官方 libcublasLt.so.13 导出 184 个符号（全是 cublasLt*），
+    # 官方 libcublas.so.13 导出 756 个（无一个是 cublasLt*）。但我们的兜底桩
+    # 是按**官方 .so 的导出表**生成的 —— 若不按库过滤，一个产物就会带上
+    # 另一个库的符号 → 两个产物的导出符号集重叠 → 框架解析时可能命中错的那个。
+    exported = {s for s in exported if profile.matches(s)}
+    if not exported:
+        sys.stderr.write(
+            "[gen_forwarders] 官方库 %s 里没有属于 %s 的符号（前缀 %s）\n"
+            % (args.official_lib, profile.name, "/".join(profile.symbol_prefixes)))
+        return 2
+
     # 解析头文件，拿声明。
     declarations: Dict[str, Tuple[str, list]] = {}
-    for header, rel in _HEADERS:
+    for header, rel in profile.headers:
         header_path = os.path.join(args.cuda_include, rel)
         if not os.path.exists(header_path):
             sys.stderr.write("[gen_forwarders] 跳过缺失头文件: %s\n" % header_path)
@@ -330,6 +589,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except RuntimeError as exc:
             sys.stderr.write("[gen_forwarders] 预处理 %s 失败: %s\n" % (header, exc))
             continue
+
+        if profile.strip_static_inline:
+            text, removed_inline = strip_static_inline_definitions(text)
+            if removed_inline:
+                sys.stderr.write(
+                    "[gen_forwarders] %s：剥掉 %d 个 static inline 定义（%s）\n"
+                    % (header, len(removed_inline), ", ".join(sorted(removed_inline))))
 
         for stmt in _interposer.iter_statements(_interposer.strip_linkage_braces(text)):
             parsed = parse_declaration(stmt)
@@ -365,7 +631,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         params.append(_Param(parts[0], parts[1]))
                     else:
                         params.append(_Param(raw, "a%d" % idx))
-            forwarder = build_forwarder(symbol, ret_type, params)
+            forwarder = build_forwarder(symbol, ret_type, params,
+                                       profile.library_id, profile.use_decltype)
             if forwarder is not None:
                 generated.append(forwarder)
             else:
@@ -378,7 +645,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             base = base_name_of_variant(symbol)
             if base is not None and base in declarations:
                 ret_type, params = declarations[base]
-                forwarder = build_forwarder(symbol, ret_type, params)
+                forwarder = build_forwarder(symbol, ret_type, params,
+                                           profile.library_id, profile.use_decltype)
                 if forwarder is not None:
                     generated.append(forwarder)
                     continue
@@ -392,7 +660,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             skipped.append(symbol + " (签名不适合 trampoline)")
             continue
 
-        forwarder = build_forwarder(symbol, ret_type, params)
+        forwarder = build_forwarder(symbol, ret_type, params,
+                                   profile.library_id, profile.use_decltype)
         if forwarder is None:
             skipped.append(symbol + " (签名构造失败)")
             continue
@@ -407,18 +676,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "//",
         "// 生成器：tools/forward/gen_forwarders.py",
         "// 官方库：%s" % args.official_lib,
+        "// 目标库：%s（转发到库标识 \"%s\"）" % (profile.name, profile.library_id),
         "//",
         "// 机制：每个未实现的官方公开符号都得到一个**弱符号**转发桩，",
         "//       调用时经转发层转发给官方改名副本。",
         "//       本项目在 src/libcudart/ 里的强实现会**自动覆盖**同名弱符号。",
         "//",
         "// 签名取自官方公开头文件，只抄声明（AGENTS.md §7.2 净室要求）。",
-        "// `__cuda*` 那批内部入口的声明见 opencuda/cuda_runtime_internal.h。",
+    ]
+    if profile.library_id == "libcudart":
+        header.append("// `__cuda*` 那批内部入口的声明见 opencuda/cuda_runtime_internal.h。")
+    else:
+        header.append("// 本文件的签名来自官方公开的 %s。"
+                      % " / ".join(rel for _h, rel in profile.headers))
+    header += [
         "//",
         "",
-        "#include <cuda_runtime_api.h>",
-        "#include \"opencuda/cuda_runtime_internal.h\"",
-        "",
+    ]
+    if profile.library_id == "libcudart":
+        header += [
+            "#include <cuda_runtime_api.h>",
+            "#include \"opencuda/cuda_runtime_internal.h\"",
+            "",
+        ]
+    else:
+        for include in profile.extra_includes:
+            header.append("#include <%s>" % include)
+        header.append("")
+    header += [
         "#include \"forward/forward_dispatch.h\"",
         "",
         "namespace {",
