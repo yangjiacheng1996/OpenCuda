@@ -36,6 +36,52 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# ── CUDA toolkit（可选）：只为把自写内核编译成 PTX ───────────────────────────
+#
+# ⚠️ **本项目刻意不把 CUDA 作为「项目语言」**（不写 enable_language(CUDA)，
+#    也不写 CMAKE_CUDA_* 的任何东西）。理由是**架构性的**：
+#
+#   自写内核（M2 第二阶段的 GEMM）**不进 .so 的代码段** —— 它被编译成 **PTX**，
+#   运行时由 **CUDA 驱动**（libcuda.so.1，官方保留不替换）用 cuModuleLoadData 加载。
+#
+#   这样做的三个直接后果：
+#     ① 产物里**没有 cudart 的任何代码** → 不需要链接 libcudart
+#        → 不会出现「同一个进程里两份 cudart 实例」（AGENTS.md §5.3 的核心纪律）；
+#     ② 我们的产物**不依赖 libcudart.so.13** → 加 NEEDED 不会触发
+#        「差分隔离检查：官方原件混进进程」（tests/differential/lib/probe_cublas.py）；
+#     ③ 与官方架构一致 —— 实测官方 libcublasLt.so.13 的 NEEDED 里
+#        **既没有 libcudart 也没有 libcuda**（它运行时 dlopen 驱动）。
+#
+#   为什么用**驱动 API**而不是运行时 API（这是本项目的既定选择）：
+#     · 差分探针（tests/differential/lib/probe_cublas.py）**只用驱动 API**
+#       （cuInit / cuDevicePrimaryCtxRetain / cuMemAlloc_v2）—— 它**完全不碰 cudart**。
+#       若我们的实现走运行时 API，探针进程里就会多出一套 cudart 实例，
+#       而上下文/流/句柄属于两套不同的运行时 → 行为不可预期。
+#     · 框架侧（PyTorch）用的是 cudart，但 cudart 底层同样是驱动；
+#       驱动 API 的「当前上下文」在 cudart 建好 primary context 后就是它 →
+#       同一个上下文，同一批流 → 我们的内核与框架的 kernel 在同一张卡上排队。
+#
+#   PTX 的目标架构：默认 compute_80（Ampere 基线，AGENTS.md §2.1「Ampere 及后续」），
+#   驱动会在运行时 JIT 到实际 sm_XX（sm_86 / sm_89 / sm_90 均可）。
+#   → **只编一份 PTX**：多编多份会让 .so 变大，而 PTX 本身就是向前兼容的。
+set(OPENCUDA_PTX_ARCH "80" CACHE STRING
+    "自写内核的 PTX 目标架构（compute_XX 的 XX）。驱动会 JIT 到实际 sm_XX。")
+
+find_program(OPENCUDA_NVCC nvcc
+  HINTS /usr/local/cuda-13.0/bin /usr/local/cuda/bin /usr/local/cuda-13/bin
+  ENV{CUDA_HOME}/bin ENV{CUDA_PATH}/bin
+  DOC "nvcc 路径：只用来把 src/kernels/*.cu 编译成 PTX")
+if(OPENCUDA_NVCC)
+  message(STATUS "OpenCuda · nvcc（PTX 编译）：${OPENCUDA_NVCC}  arch=compute_${OPENCUDA_PTX_ARCH}")
+else()
+  message(STATUS "OpenCuda · 未找到 nvcc → 不编译自写内核（转发层与差分框架不受影响）")
+endif()
+
+# 把 PTX 变成一个 C 头文件（字符串字面量），供 .so 内嵌。
+# ⚠️ **为什么必须内嵌**：产物要能单独拷贝使用，不能依赖旁边的 .ptx 文件
+#   （差分框架会把产物目录单独搬走）。
+find_program(OPENCUDA_PYTHON3 python3 DOC "生成 PTX 头文件用的 python3")
+
 # ── 构建目录不得落在仓库内 ────────────────────────────────────────────────────
 # 仓库位于 Windows 盘（DrvFs/9p），在上面编译会淹没在文件 I/O 里（AGENTS.md §8.2）。
 get_filename_component(_oc_src_dir "${CMAKE_CURRENT_SOURCE_DIR}" REALPATH)
@@ -345,6 +391,65 @@ if(OPENCUDA_MODE STREQUAL "ours")
     list(APPEND OPENCUDA_GENERATED_CUBLASLT_SOURCES "${_oc_gen_cublaslt_cc}")
   endif()
 
+  # ── 自写内核（M2 第二阶段：GEMM）────────────────────────────────────────────
+  #
+  # 目录约定（AGENTS.md §8.1 / §8.2）：
+  #   src/kernels/*.cu   —— **只有 __global__ 内核**，编译成 PTX，不进 .so 的代码段
+  #   src/kernels/*.cc   —— 主机侧启动器（CUDA 驱动 API），进 .so 的代码段
+  #
+  # 为什么内核**不进** .so：
+  #   内核代码必须由**驱动**加载（cuModuleLoadData），而不是由 .so 的加载器重定位。
+  #   若把内核编进 .so，就要么依赖 cudart（→ 两份 cudart 实例），
+  #   要么依赖驱动的模块注册 API（那正是 PTX 方案要绕开的复杂度）。
+  #   PTX + cuModuleLoadData 是**唯一**既不引入 cudart、又不引入额外依赖的做法。
+  #
+  # 产物归属：**只有 libcublasLt.so.13 装内核**（cublasLtMatmul 在这个库）。
+  #   经典 cuBLAS API（cublasSgemm_v2 等）将来要装同一套内核时再复制一份进去 ——
+  #   两个产物各带各的副本（OBJECT 库天然支持），互不影响。
+  set(OPENCUDA_KERNEL_SOURCES "")
+  set(OPENCUDA_KERNEL_HOST_SOURCES "")
+  file(GLOB OPENCUDA_KERNEL_CU CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*.cu")
+  list(SORT OPENCUDA_KERNEL_CU)
+  file(GLOB OPENCUDA_KERNEL_CC CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/*.cc")
+  list(SORT OPENCUDA_KERNEL_CC)
+
+  if(OPENCUDA_KERNEL_CU AND (NOT OPENCUDA_NVCC OR NOT OPENCUDA_PYTHON3))
+    message(FATAL_ERROR
+      "src/kernels/ 下有 .cu 内核，但找不到 nvcc 或 python3。\n"
+      "  nvcc   = ${OPENCUDA_NVCC}\n"
+      "  python3= ${OPENCUDA_PYTHON3}\n"
+      "内核必须先编译成 PTX 才能内嵌进产物（见上面「CUDA toolkit」一节的架构理由）。")
+  endif()
+
+  foreach(_f IN LISTS OPENCUDA_KERNEL_CU)
+    get_filename_component(_name "${_f}" NAME_WE)
+    set(_ptx "${CMAKE_CURRENT_BINARY_DIR}/generated/${_name}.ptx")
+    set(_hdr "${CMAKE_CURRENT_BINARY_DIR}/generated/${_name}_ptx.h")
+    add_custom_command(
+      OUTPUT "${_hdr}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+      COMMAND "${OPENCUDA_NVCC}" -ptx
+              "-arch=compute_${OPENCUDA_PTX_ARCH}"
+              "-I${CMAKE_CURRENT_SOURCE_DIR}/include"
+              "-I${CMAKE_CURRENT_SOURCE_DIR}/src"
+              "-I${OPENCUDA_CUDA_INCLUDE_DIR}"
+              "${_f}" -o "${_ptx}"
+      COMMAND "${OPENCUDA_PYTHON3}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/tools/kernels/ptx_to_header.py"
+              --ptx "${_ptx}" --out "${_hdr}" --symbol "${_name}"
+      DEPENDS "${_f}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/tools/kernels/ptx_to_header.py"
+      COMMENT "编译自写内核 ${_name}.cu → PTX（compute_${OPENCUDA_PTX_ARCH}）并内嵌成头文件"
+      VERBATIM)
+    list(APPEND OPENCUDA_KERNEL_SOURCES "${_hdr}")
+  endforeach()
+  list(APPEND OPENCUDA_KERNEL_HOST_SOURCES ${OPENCUDA_KERNEL_CC})
+  if(OPENCUDA_KERNEL_CU)
+    message(STATUS "OpenCuda · 自写内核：${OPENCUDA_KERNEL_CU}")
+  endif()
+
   # ── 版本脚本：让版本化引用（cudaMalloc@libcudart.so.13）能被满足 ───────────
   # 框架的未定义符号带版本号（实测 libtorch_cuda.so: UND cudaMalloc@libcudart.so.13）。
   # 若产物没有同名版本节点，动态链接器会拒绝绑定 → 框架直接起不来。
@@ -440,6 +545,8 @@ if(OPENCUDA_MODE STREQUAL "ours")
       "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
       "$<INSTALL_INTERFACE:include>"
       "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
+      # 内嵌 PTX 的头文件落在构建目录的 generated/ 下（由 ptx_to_header.py 生成）
+      "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>"
       "${OPENCUDA_CUDA_INCLUDE_DIR}")
 
     # SONAME 必须等于被替换的官方 soname：框架的 NEEDED libcudart.so.13 才能解析到我们。
@@ -471,7 +578,8 @@ if(OPENCUDA_MODE STREQUAL "ours")
     ${OPENCUDA_CUBLAS_SOURCES} ${OPENCUDA_GENERATED_CUBLAS_SOURCES})
 
   opencuda_add_product(opencuda_cublaslt "${OPENCUDA_CUBLASLT_SONAME}" "${_oc_version_script_cublaslt}"
-    ${OPENCUDA_CUBLASLT_SOURCES} ${OPENCUDA_GENERATED_CUBLASLT_SOURCES})
+    ${OPENCUDA_CUBLASLT_SOURCES} ${OPENCUDA_GENERATED_CUBLASLT_SOURCES}
+    ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
 
   # 生成桩里有些官方 API 已废弃：定义它们会触发 deprecation 警告，与本项目无关。
   if(OPENCUDA_GENERATED_SOURCES)
@@ -508,12 +616,16 @@ if(OPENCUDA_BUILD_TESTS AND OPENCUDA_MODE STREQUAL "ours")
 
   add_executable(opencuda_unit_tests
     $<TARGET_OBJECTS:opencuda_core>
-    ${OPENCUDA_UNIT_SOURCES})
+    ${OPENCUDA_UNIT_SOURCES}
+    # 自写内核的主机侧启动器也链进单测 —— 内核必须能被**单独**测（AGENTS.md §9.1）：
+    # 「差分测试要官方对照，单元测试要能证明内核自己算得对」。
+    ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
   target_link_libraries(opencuda_unit_tests PRIVATE opencuda_flags ${CMAKE_DL_LIBS})
   target_include_directories(opencuda_unit_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${OPENCUDA_CUDA_INCLUDE_DIR}")
   target_compile_definitions(opencuda_unit_tests PRIVATE
     OPENCUDA_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
