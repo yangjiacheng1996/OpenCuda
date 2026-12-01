@@ -150,11 +150,13 @@ fi
 # ════════════════════════════════════════════════════════════════════════════
 step "③ 共享规范文件的两分支一致性（§10.1）"
 SHARED="AGENTS.md README.md VERSIONS.md .gitignore .gitattributes \
-docs/adr/ADR-001-转发层机制.md docs/versions/manifest.lock \
+docs/adr/ADR-001-转发层机制.md docs/adr/ADR-002-自写内核的承载方式.md \
+docs/versions/manifest.lock \
 scripts/setup_env.sh scripts/run_all.sh scripts/run_container.sh \
 scripts/new_version_branch.sh scripts/build.sh scripts/integration.sh \
-scripts/prepush_check.sh \
+scripts/prepush_check.sh scripts/accept_m2_gemm.sh \
 tools/quota/minimax_quota.py tools/quota/test_minimax_quota.py \
+tools/kernels/ptx_to_header.py \
 docker/Dockerfile.cuda13.0 docker/opencuda-check-driver \
 .harness/README.md .harness/prompt/my_readme.md .harness/prompt/init_project_manager.md"
 
