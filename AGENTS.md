@@ -921,6 +921,40 @@ origin/main                # 共享规范主线：AGENTS.md / BASELINE.md 模板
 >
 > 分支数据类在 §10.1 的「只多一份 `BASELINE.md`」之外**另有例外**，特此写明。
 
+> ⚠️ **并行 Agent 工作期间，PM 禁止切换分支。**
+>
+> `git switch <branch>` 会把**目标分支没有的目录从工作区删掉** ——
+> 版本分支上有 `src/` `tests/` `include/` `tools/` `CMakeLists.txt` `docs/adr/`，
+> 而 `main` 上没有 → 切过去 = **删掉正在被 Agent 写入的文件**。
+>
+> **实测事故（2026-12-01）**：PM 为把 `scripts/build.sh` 提到 `main` 执行了 `git switch main`，
+> 正在写 `src/libcudart/device/` 的 Agent 的工作目录被 git 删除；
+> 虽经校验与恢复（逐目录核查 + blob hash 比对）未造成丢失，但这是**可避免**的。
+>
+> **正确做法：用 git plumbing** 把改动提到 `main`，**完全不碰工作区**：
+>
+> ```bash
+> # 1. 取目标文件的 blob（来自版本分支）
+> BLOB=$(git rev-parse "13_0:docs/adr/ADR-001-xxx.md")
+> # 2. 用临时索引构造新 tree（不改工作区）
+> export GIT_INDEX_FILE=$(mktemp); rm -f "$GIT_INDEX_FILE"
+> git read-tree main
+> git update-index --add --cacheinfo "100644,$BLOB,docs/adr/ADR-001-xxx.md"
+> TREE=$(git write-tree)
+> # 3. 生成提交并更新 ref
+> COMMIT=$(git commit-tree "$TREE" -p "$(git rev-parse main)" -m "...")
+> git update-ref refs/heads/main "$COMMIT" "$(git rev-parse main)"
+> ```
+>
+> > **WSL 侧的坑**：WSL 里的 git **没有** `user.name` / `user.email`（Windows 侧有）→
+> > `git commit-tree` 直接失败。解法是从现有提交里**读**身份，不新增全局配置：
+> > `export GIT_AUTHOR_NAME="$(git log -1 --format=%an 13_0)"`（`GIT_AUTHOR_EMAIL` /
+> > `GIT_COMMITTER_*` 同理）。
+>
+> **另一条硬规则**：`docs/adr/` 属**规范类** → 由 `main` 拥有。
+> ADR 若在版本分支上新建，**必须**同步到 `main`（用上面的 plumbing），
+> 否则违反「各分支逐字节相同」。
+
 - 分支名格式 `<major>_<minor>`，与 `VERSIONS.md` 中的 CUDA 版本一一对应；
 - **工作分支 = 版本分支**：PM 与所有 Sub Agent **只在版本分支上工作**（当前 `13_0`）。
   **`main` 不是工作分支 —— 在 `main` 上不得开工**（它的 `BASELINE.md` 是模板，不是任何分支的真实基线）；
