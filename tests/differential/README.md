@@ -75,7 +75,8 @@ tests/differential/
 │   ├── diff_driver.py         驱动器：同一进程内跑「基线」与「被测」两段
 │   ├── replace_libs.py     ★ 替换/还原/校验工具 + 故意失败演练
 │   ├── locate_libs.py         把 manifest 的可替换面解析成实际文件路径
-│   └── elf_soname.py          DT_SONAME 读取/改写（同进程双对象隔离用）
+│   └── elf_soname.py          DT_SONAME / DT_NEEDED 读取与改写
+│                              （同进程双对象隔离 + 改名副本自洽集合，见 §5.1）
 └── out/                       结果输出（运行时生成，不入库）
 ```
 
@@ -120,6 +121,107 @@ tests/differential/
    **若两者相同 → 判 P0，直接中止**，绝不产出「全绿」的假结果。
 
 > 副本只落在临时目录，不回写 venv、不入库（`AGENTS.md` §7.2）。
+
+### 5.1 改名副本必须是**自洽集合**（`DT_NEEDED` 修补）
+
+> 产出方：**SA-0014**（E4 续作 · T-m2-real-libs）。这一节记录一个**只有在
+> cuBLAS 上才暴露**的坑，以及修补机制。
+
+上面的「改名」只做了 `DT_SONAME` 一件事。**只改 `DT_SONAME` 是不够的。**
+
+官方库之间存在依赖（实测，CUDA 13.0 / pip 落位）：
+
+```text
+libcublas.so.13    NEEDED → libcublasLt.so.13
+libcusolver.so.12  NEEDED → {libcusparse.so.12, libcublas.so.13,
+                             libcublasLt.so.13}
+```
+
+改名副本的 `DT_NEEDED` 若仍写着**原名**，动态链接器就会在搜索路径里找到
+**原版**并把它拉进进程 —— 于是进程里同时存在：
+
+| 对象 | soname | 导出符号 |
+| --- | --- | --- |
+| 原版 `libcublasLt.so.13`（PM 实测：来自 **apt 路径** `/usr/local/cuda/...`） | `libcublasLt.so.13` | `cublasLtMatmul` … |
+| 我们的改名副本 | `libcuBLt.so.13` | `cublasLtMatmul` … |
+
+两者**符号名完全相同、代码不同**。框架一旦解析到原版那份，差分测试就变成
+「官方 vs 官方」→ **永远全绿**（假绿，正是 `AGENTS.md` §5.3 / ADR-001 §3.1
+警告的场景）。而且 cuBLASLt 有 541 MB，内存直接翻倍。
+
+#### 修补机制
+
+`tools/forward/prepare_real_libs.py` 对每个副本做**两件事**：
+
+1. 改 `DT_SONAME` → 唯一的新名字（`libcublas.so.13` → `libcuBL.so.13`）；
+2. 把 `DT_NEEDED` 里指向**同一批可替换库**的条目改成
+   **对应副本的新 soname**（`libcublasLt.so.13` → `libcuBLt.so.13`）。
+
+第 2 步的映射是**自动推导**的（`plan_library_set()`）：凡是指向「本轮同一批
+可替换库」的 `DT_NEEDED` 条目一律改写。**不硬编码任何一对一的映射表** ——
+加库、改库都不需要改脚本。
+
+链接器按**文件名**在搜索路径里找依赖，所以每个副本旁还放一个符号链接：
+
+```text
+<out-dir>/libcublas.so.13.real          ← 副本本体（文件）
+<out-dir>/libcuBL.so.13   → libcublas.so.13.real     ← 新 soname 同名链接
+<out-dir>/libcuBLt.so.13  → libcublasLt.so.13.real    ← 新 soname 同名链接
+```
+
+副本的 `DT_RUNPATH` 是 `$ORIGIN`（= 副本所在目录），于是 `NEEDED libcuBLt.so.13`
+被解析到 `<out-dir>/libcuBLt.so.13` → 我们的副本。新 soname **全局唯一**
+（系统上不存在同名文件），因此**不可能**误命中原版。
+
+#### 三个必须记住的坑
+
+| # | 坑 | 后果 | 本仓库的处理 |
+| --- | --- | --- | --- |
+| 1 | **缩短 ELF 字符串必须用 NUL 补齐到原槽位长度**，不能直接缩短 | 直接缩短会让 `DT_STRTAB` 里后续字节**整体前移** → 文件结构损坏 → `readelf` 报 `Reading N bytes extends past end of file` → `dlopen` 时**段错误** | `elf_soname.py::_write_strtab_string()` **等长写入**：`新串 + NUL × (原长度 − 新串长度)` |
+| 2 | **`DT_STRTAB` 不重定位** | 新串长度必须 **≤** 原串长度 | 长度检查在 `elf_soname.py` 里，**超长明确报错**，**绝不静默截断**（截断会产生「看起来改了、其实可能撞名」的名字，比不改更危险） |
+| 3 | 官方原件**只读** | 改坏了就再也拿不到干净的基线 | 全流程只 `shutil.copyfile` + 改副本；副本长度与原件**逐字节一致**（已验证） |
+
+#### 还有一个容易漏的：pip / apt 两份构建
+
+副本的 `$ORIGIN` 指向改名区，而原件的 `$ORIGIN` 指向 pip 落位目录。改名区里
+没有原件的同级依赖，链接器就会退到 `ld.so.cache` → 拿到 **apt 那份**。
+
+实测（CUDA 13.0）：
+
+| 文件 | 大小 | build-id |
+| --- | --- | --- |
+| pip `libnvJitLink.so.13` | 103,602,848 B | `1c916549…` |
+| apt `libnvJitLink.so.13` | 98,806,736 B | `157d67e6…` |
+
+**版本号都是 13.0.88，但是两个不同的构建。** 差分测试的「基线」与「被测」必须
+加载**同一批**依赖文件，否则两边的差异里会掺进「换了一份 nvJitLink 构建」
+这种与被测对象无关的噪声。
+
+因此 `prepare_real_libs.py` 还会把**原件同目录里的非替换依赖**符号链接进改名区
+（`--no-sibling-links` 可关），让副本的 `$ORIGIN` 解析到与原件**完全相同**的
+那个文件。
+
+#### 自洽性验证（有判别力，不是橡皮图章）
+
+```bash
+python3 tools/forward/prepare_real_libs.py --out-dir <改名区> --verify
+python3 tools/forward/prepare_real_libs.py --verify-only --out-dir <改名区>
+```
+
+验证内容：`readelf -d` 无错 → `dlopen` 成功 → **`dlinfo(RTLD_DI_LINKMAP)` 遍历
+进程里已加载的对象** → 任何 basename 等于被替换库**原名**的对象出现即判失败
+（副本叫 `<soname>.real`、链接叫 `<新 soname>`，所以 basename 恰是原名
+= 原版进了进程）→ `dlsym` 抽查公开符号并用 `dladdr` 反查归属。
+
+**判别力已实测**：把 `DT_NEEDED` 改回原名（`--no-patch-needed`）后重跑，
+验证会明确报出
+
+```text
+dlopen 之后进程里出现了**原版** libcublasLt.so.13
+（路径 /usr/local/cuda/targets/x86_64-linux/lib/libcublasLt.so.13）
+```
+
+—— 与 PM 实测到的现象完全一致。
 
 ---
 
@@ -321,6 +423,7 @@ name=0  totalGlobalMem=288  major=360  minor=364  multiProcessorCount=384
 | 5 | 备份 14 个库约 1.9 GB | 工作目录必须放 ext4（默认 `/tmp`），不要放 `/mnt/*` |
 | 6 | `manifest.lock` 的 `libnvtx.so.13` 在 pip 落位不存在 | `locate_libs.py` 显式报告；**归属 E1**，本框架不修改该文件 |
 | 7 | 仓库在 Windows 盘，git 不记录可执行位 | `run.sh` 在 WSL 侧实际可执行（`/mnt/d` 挂载权限为 0777）；若 PM 需要 git 记录该位，请 `git update-index --chmod=+x tests/differential/run.sh` |
+| 8 | 改名副本的**替换集合**由 `tools/forward/prepare_real_libs.py` 的 `_NEW_SONAMES` 表决定，与 `docs/versions/manifest.lock` 的 `replaceable_lib_sonames` **不是同一份**（前者含 `libcusolver.so.12`、后者含 `libcusparseLt.so.0`） | 归属 PM / E1；机制本身是通用的，往表里加一行即可自动纳入（§5.1） |
 
 ---
 
@@ -383,6 +486,78 @@ name=0  totalGlobalMem=288  major=360  minor=364  multiProcessorCount=384
   6. opencuda-venv（E3/E5 在用）的校验和未变（我已核对：50 个文件、0 差异）。
   7. models 段：E5 的 --check 报告里 tolerance_source 指向本文件，
      且 tolerance_resolved.values 含只有本文件才有的键 → E5 已自动采用。
+```
+
+---
+
+## 13. SA-0014 续作的交付说明（`T-m2-real-libs` · E4 延续）
+
+```text
+改了什么：
+  tests/differential/lib/elf_soname.py
+      新增 read_needed() / read_runpath() / patch_needed() / patch_copy()
+      重构 patch_soname() 为 patch_copy() 的薄封装（签名与语义不变）
+      新增 _write_strtab_string()：等长写入（缩短时 NUL 补齐）、超长报错
+  tools/forward/prepare_real_libs.py
+      两阶段：先「计划」（本轮哪些库、新 soname、NEEDED 怎么改），再「改写」
+      DT_NEEDED 自动改写（plan_library_set()，不硬编码映射表）
+      每个副本旁建「新 soname 同名」符号链接（链接器按文件名找依赖）
+      原件同目录的非替换依赖符号链接进改名区（--no-sibling-links 可关）
+      --verify / --verify-only：自洽性验证（readelf + dlopen + dlinfo + dladdr）
+      --no-patch-needed：退回旧行为（只改 DT_SONAME），用于验证判别力
+      修掉一个旧 bug：--dry-run 会真的去复制文件（目录不存在就报错）
+  tests/differential/README.md
+      新增 §5.1「改名副本必须是自洽集合（DT_NEEDED 修补）」
+      §3 目录结构、§10 已知限制同步更新
+
+为什么这么改：
+  - M2 的第一步是差分测试，而差分测试的前提是「副本集合自洽」：
+    只改 DT_SONAME 会让原版 cuBLASLt 被拉进进程 → 进程里两份同名符号、
+    不同代码 → 差分变成「官方 vs 官方」→ 永远全绿（假绿）。
+  - AGENTS.md §5.3「改名而非覆盖」+「绝对路径加载」+ ADR-001 §3.1 的要求，
+    在 cuBLAS 这种「库依赖库」的场景下必须再补一条「改 DT_NEEDED」。
+
+与官方的行为差异：
+  - 本框架不实现任何 CUDA API，因此没有与官方的行为差异可言。
+  - 但有一处**必须让 PM 知道的环境差异**：改名副本的 $ORIGIN 指向改名区，
+    原件同级依赖（实测 libnvJitLink.so.13）在改名区不存在 → 会退到 ld.so.cache
+    拿到 **apt 那份**（与 pip 那份 build-id 不同、版本号却都是 13.0.88）。
+    本次用「同级依赖符号链接」消除了它；若 PM 想把 nvJitLink 也纳入替换集合，
+    在 _NEW_SONAMES 加一行即可（机制是通用的）。
+
+已知限制：
+  - 替换集合由 _NEW_SONAMES 表决定，与 manifest.lock 的 replaceable_lib_sonames
+    不是同一份（前者有 libcusolver.so.12，后者有 libcusparseLt.so.0）→ 归属 PM / E1。
+  - 符号链接是「改名区」与「pip 落位」之间的桥：pip 落位若被整体搬家，
+    链接会失效（重跑 prepare_real_libs.py 即可重建）。
+  - 只改 DT_STRTAB 里的字符串；不碰代码段、不碰任何其他偏移。
+  - 校验手段是「动态段 + dlopen + 链接器实际解析结果」，不解析任何 NVIDIA 私有结构。
+
+踩到了什么坑（后人必读）：
+  - 缩短 ELF 字符串**必须用 NUL 补齐到原槽位长度**。直接缩短会让 DT_STRTAB 里
+    后续字节整体前移 → 文件结构损坏 → readelf 报
+    "Reading N bytes extends past end of file" → dlopen 时段错误。
+  - DT_STRTAB 不重定位 → 新串长度必须 ≤ 原串长度；超长要明确报错，不静默截断。
+  - 链接器按**文件名**找依赖（不是按 soname），所以改完 DT_NEEDED 还必须
+    提供「新 soname 同名」的文件/链接，否则 dlopen 直接失败。
+  - 判「原版有没有被拉进进程」要看 **basename**，不能比绝对路径：
+    原版来自 apt 路径，与 pip 落位那份根本不是同一个文件。
+  - ctypes 的 CDLL 句柄不是裸指针，要用 ctypes.c_void_p(handle._handle) 传给
+    dlinfo；dlinfo/dladdr 必须显式声明 argtypes（64 位句柄否则被截断）。
+  - CPython 的 ctypes 不一定暴露 RTLD_NOW/RTLD_LOCAL → 用 getattr 带默认值。
+
+请求 PM 验证：
+  1. python3 tools/forward/prepare_real_libs.py --out-dir /tmp/x --verify
+     → 11 个副本全绿；--verify-only 复跑也绿。
+  2. 独立复核（不依赖本脚本的验证器）：
+     dlopen <改名区>/libcublas.so.13.real 后用 dlinfo(RTLD_DI_LINKMAP) 遍历，
+     进程里**不应**出现任何 basename 为 libcublasLt.so.13 的对象。
+  3. 反证：加 --no-patch-needed 重跑，验证器必须报出
+     「dlopen 之后进程里出现了原版 libcublasLt.so.13（/usr/local/cuda/...）」。
+  4. readelf -d 对所有副本无错；副本长度与原件一致；官方原件 sha256 全程未变。
+  5. tests/differential/lib/selftest_compare.py 仍然全绿；
+     diff_driver.py two-segment 仍然跑通（它用 patch_soname）。
+  6. real_libs.manifest 格式未变（仍是 3 列），src/forward/forward_manifest.cc 照常解析。
 ```
 
 > 免责声明：CUDA、NVIDIA 驱动及相关商标、文档受其各自许可协议约束；
