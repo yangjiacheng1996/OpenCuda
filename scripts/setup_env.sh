@@ -432,7 +432,9 @@ step_env_vars() {
 ${begin}
 export CUDA_HOME=${CUDA_HOME_DIR}
 export PATH=\$CUDA_HOME/bin:\$PATH
-export LD_LIBRARY_PATH=\$CUDA_HOME/lib64:\$LD_LIBRARY_PATH
+# 空路径元素（结尾多余的冒号）会让动态链接器去搜「当前工作目录」—— 那是一条路径注入通道。
+# 用 \${VAR:+:\$VAR} 的写法只在原值非空时才追加冒号。
+export LD_LIBRARY_PATH=\$CUDA_HOME/lib64\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
 ${end}
 EOF
     ok "已写入 ~/.bashrc：CUDA_HOME=${CUDA_HOME_DIR}"
