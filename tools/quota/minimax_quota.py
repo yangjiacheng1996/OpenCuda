@@ -71,6 +71,14 @@ import time
 import urllib.error
 import urllib.request
 
+# ⚠️ **Windows 控制台默认是 GBK** → 直接 print 中文/emoji 会抛 UnicodeEncodeError。
+#    强制 stdout/stderr 用 UTF-8（errors='replace' 兜底，绝不让输出成为失败原因）。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 # ── 配置 ────────────────────────────────────────────────────────────────────
 
 API_HOSTS = (
@@ -223,7 +231,10 @@ def evaluate(entries):
     weekly_used = None if weekly_left is None else 100.0 - weekly_left
 
     # 周额度耗尽 → 全部停止
-    if weekly_left is not None and weekly_left <= 0:
+    # ⚠️ 判据是「剩余 ≤ 0.5%」而不是「≤ 0」：剩余 0.1% 实质上已耗尽，
+    #    但按「≤ 0」判会漏过它 → 继续派单 → 撞 2056。
+    #    阈值取 0.5%：接口的百分比是整数精度，0.5 是一半格，不会有歧义。
+    if weekly_left is not None and weekly_left <= 0.5:
         verdict, code = "STOP_ALL", 2
     # 5h 窗口已用 ≥ 80% → 停止派新单
     elif interval_used is not None and interval_used >= THRESHOLD_INTERVAL_USED_PCT:
