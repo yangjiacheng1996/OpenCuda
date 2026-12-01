@@ -45,6 +45,34 @@
 4. **只追加，不重写**：`registry.jsonl` 每行是一个 Agent，**不修改历史行**；状态变更用追加新行 +
    `supersedes` 字段表达，或直接就地更新最后一行（PM 自负其责）。**历史周报只追加不重写**的规矩同样适用。
 
+> ⚠️ **写这个文件只能用 `python3`（或 `git checkout` / `git apply`），禁止用 PowerShell 的文本管道**
+> （`Get-Content | Set-Content`、`git show | Out-File` 等）—— PowerShell 会按控制台代码页重编码并
+> 改写换行，**中文与 UTF-8 会被破坏，git blob 哈希也会变**。PM 已在 2026-12-01 因此损坏过一次本文件。
+>
+> 正确姿势（幂等追加/更新）：
+>
+> ```bash
+> python3 - <<'PY'
+> import json, io
+> P = 'docs/agents/registry.jsonl'
+> rows = [json.loads(l) for l in io.open(P, encoding='utf-8') if l.strip()]
+> rows.append({...新行...})
+> with io.open(P, 'w', encoding='utf-8', newline='\n') as fh:
+>     for r in rows:
+>         fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+> PY
+> ```
+>
+> 写完**必须**校验：
+> `python3 -c "import json;[json.loads(l) for l in open('docs/agents/registry.jsonl',encoding='utf-8') if l.strip()]"`
+
+### 3.1 修改现有文件时的一般规矩（同样适用于本仓库其它文件）
+
+- 改动**已在 git 里**的文件 → 用 `git checkout <commit> -- <path>`（字节精确），
+  **不要**用 `git show | Out-File` 导出后再写回。
+- 改完**逐个校验 blob 哈希**：`git hash-object <file>` 应等于 `git rev-parse HEAD:<path>`。
+- PowerShell 适合**读**与**调 git**，不适合**写**含中文或需要精确字节的文本文件。
+
 ## 4. 查询
 
 ```bash
