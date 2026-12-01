@@ -184,7 +184,7 @@ run_step() {
                 ;;
             differential)
                 dim "    OPENCUDA_OUT_DIR  差分结果输出目录（默认 tests/differential/out）"
-                dim "    OPENCUDA_TOLERANCE 容差配置路径（默认 docs/callgraph/tolerance.json）"
+                dim "    OPENCUDA_TOLERANCE 容差配置路径（默认 tests/differential/tolerance.json）"
                 ;;
             coverage)
                 dim "    OPENCUDA_OUT_DIR  报告输出目录（默认 docs/reports）"
