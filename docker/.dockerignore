@@ -1,0 +1,9 @@
+# OpenCuda 镜像构建上下文（build context = docker/ 目录）
+#
+# 只排除不影响构建的杂项，保持上下文尽可能小 —— 上下文来自 /mnt/d（9p），
+# 传输越少越快。
+**/*.md
+
+# 注意：artifacts/ **不能**排除。
+#   Dockerfile 用 `COPY artifacts/ /opt/opencuda/lib/` 把构建好的 .so 固化进镜像；
+#   目录里默认只有 .gitkeep，所以默认是空安装点。

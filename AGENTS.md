@@ -731,6 +731,8 @@ OpenCuda/
 │   ├── callgraph/                  # 调用图原始数据
 │   │   ├── coverage.csv            # ★ SSOT：覆盖率矩阵
 │   │   └── <model>-<framework>.json
+│   ├── versions/                   # 机器可读的版本锁定清单
+│   │   └── manifest.lock           # key=value + # source:（E1 产出）
 │   ├── adr/                        # 架构决策记录（ADR-NNN-标题.md）
 │   └── reports/                    # 覆盖率 / 性能 / 兼容性报告
 ├── include/opencuda/               # 对外头文件（与官方 API 签名保持一致）
@@ -749,7 +751,7 @@ OpenCuda/
 │   ├── callgraph/                  # CUPTI / LD_PRELOAD / profiler 采集
 │   └── coverage/                   # 覆盖率矩阵生成与 CI 校验
 ├── third_party/                    # CUTLASS / Triton 等（按需 submodule）
-├── scripts/                        # 分支工具与一键复现：new_version_branch / setup_env / run_all
+├── scripts/                        # 一键复现：setup_env / run_all / run_container / new_version_branch
 ├── docker/                         # Dockerfile.cuda13.0 等
 └── .github/workflows/              # CI
 ```
