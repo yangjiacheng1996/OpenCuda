@@ -66,6 +66,9 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+# 差分测试的运行时产物（13_0 上的 tests/differential/.gitignore 也覆盖了，
+# 但 main 上没有 tests/ 目录 → 这条兜底，避免切分支时把残留暴露成未跟踪）
+tests/differential/out/
 
 # python bytecode
 __pycache__/

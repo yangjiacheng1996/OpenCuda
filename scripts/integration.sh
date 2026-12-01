@@ -25,7 +25,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OFF_VENV="${OFF_VENV:-$HOME/opencuda-venv}"
 IMP_VENV="${IMP_VENV:-$HOME/opencuda-venv-impl}"
 REAL_DIR="${REAL_DIR:-$HOME/opencuda-cuda-real}"
-BUILD_DIR="${BUILD_DIR:-$HOME/opencuda-verify-m1}"
+BUILD_DIR="${BUILD_DIR:-$HOME/opencuda-build}"
 ART="${ART:-$BUILD_DIR/libcudart.so.13}"
 OFF_VENV_REL=lib/python3.12/site-packages/nvidia/cu13/lib/libcudart.so.13
 
