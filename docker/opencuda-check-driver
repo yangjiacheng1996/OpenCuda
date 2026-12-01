@@ -126,18 +126,30 @@ done
 # ── 4. 三条红线 ─────────────────────────────────────────────────────────────
 head1 "4. 三条红线检查"
 
-# R1 —— 镜像内不得有 NVIDIA 内核驱动包
+# R1 —— 镜像内不得有 NVIDIA 内核驱动
+#  两条检查，从「本质」到「启发式」：
+#  ① 本质：容器里不得存在任何内核模块文件（*.ko）。这与包名无关，不会误判也不会漏判。
+#  ② 包名：不得安装内核驱动**包**。包名必须有尾部边界 —— `cuda-driver` 作为前缀会误伤
+#    `cuda-driver-dev-13-0`（Description 是 "CUDA Driver native dev stub library"，
+#    只含 stubs/libcuda.so 这个**链接期存根**，零 .ko，不是内核驱动）。
+ko_files="$(find / -name '*.ko*' -type f 2>/dev/null | wc -l)"
+if [ "$ko_files" -ne 0 ]; then
+    err "红线 R1 被破：容器内存在内核模块文件（${ko_files} 个）"
+    find / -name '*.ko*' -type f 2>/dev/null | head -20 | sed 's/^/      /'
+else
+    ok "红线 R1(本质)：容器内 .ko 文件 0 个"
+fi
 if command -v dpkg-query >/dev/null 2>&1; then
     drv_pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null \
-                | grep -E '^ii[[:space:]]+(nvidia-open|nvidia-dkms|nvidia-driver|cuda-driver|cuda-drivers)' || true)"
+                | grep -E '^ii[[:space:]]+(nvidia-open|nvidia-dkms|nvidia-driver|cuda-drivers|cuda-driver(-[0-9]|$))' || true)"
     if [ -n "$drv_pkgs" ]; then
         err "红线 R1 被破：容器内出现 NVIDIA 内核驱动包"
         printf '%s\n' "$drv_pkgs" | sed 's/^/      /'
     else
-        ok "红线 R1：容器内无 NVIDIA 内核驱动包（驱动由宿主提供）"
+        ok "红线 R1(包名)：容器内无 NVIDIA 内核驱动包（驱动由宿主提供）"
     fi
 else
-    warn "dpkg-query 不存在，跳过红线 R1 检查"
+    warn "dpkg-query 不存在，跳过红线 R1 的包名检查"
 fi
 
 # R2 —— compat / stubs 绝不能上库搜索路径
@@ -164,14 +176,34 @@ else
 fi
 
 # R3 —— 宿主驱动栈永不被替换或挂载覆盖
+#
+#  ⚠️ WSL 下的一个反直觉点：容器里**出现** /usr/lib/wsl/... 是**正常**的 ——
+#     nvidia-container-runtime 正是把宿主驱动注入到那里，GPU 才能用。
+#     所以「路径存在」不是红线被破。真正要防的是两件事：
+#       (a) 我们自己用 bind-mount 把宿主驱动栈**覆盖**掉了；
+#       (b) 本实现**顶替**了 libcuda.so.1（本实现只该动用户态 toolkit，不该动驱动）。
 host_stack=0
 for d in /usr/lib/wsl/lib /usr/lib/wsl/drivers; do
     [ -e "$d" ] && host_stack=1
 done
-if [ "$host_stack" -eq 1 ]; then
-    warn "红线 R3：容器里出现了宿主驱动栈路径（/usr/lib/wsl/...）—— 正常容器不应有它，请检查是否误挂载"
+shadowed=0
+if [ -r /proc/mounts ]; then
+    if grep -qE '[[:space:]]/usr/lib/wsl(/|[[:space:]])' /proc/mounts 2>/dev/null; then
+        shadowed=1
+    fi
+fi
+impl_shadow=0
+case "${cuda_path:-}" in
+    /opt/opencuda/*) impl_shadow=1 ;;
+esac
+if [ "$shadowed" -eq 1 ]; then
+    err "红线 R3 被破：宿主驱动栈被 bind-mount 覆盖了"
+    grep -E '[[:space:]]/usr/lib/wsl(/|[[:space:]])' /proc/mounts 2>/dev/null | sed 's/^/      /'
+elif [ "$impl_shadow" -eq 1 ]; then
+    err "红线 R3 被破：libcuda.so.1 解析到了本实现的安装点（${cuda_path}）—— 本实现绝不能顶替驱动"
 else
-    ok "红线 R3：容器内没有宿主驱动栈路径（未被替换 / 未被挂载覆盖）"
+    ok "红线 R3：宿主驱动栈未被挂载覆盖，libcuda.so.1 仍解析到宿主注入路径"
+    [ "$host_stack" -eq 1 ] && dim "  （容器里有 /usr/lib/wsl/... 是 WSL 下 runtime 注入的正常现象，非违规）"
 fi
 
 # ── 5. 汇总 ─────────────────────────────────────────────────────────────────
