@@ -1,0 +1,253 @@
+# =============================================================================
+# OpenCuda · CUDA 13.0 构建 / 测试镜像
+# -----------------------------------------------------------------------------
+# 产出方：E2 · 容器化 Agent（见 AGENTS.md §1.13）
+# 分支：13_0   基线：CUDA 13.0（nvcc V13.0.88）· Ubuntu 24.04 · Ada sm_89
+# 完整说明：docker/README.md
+#
+# 【本镜像的用途边界】（最容易被误解的地方，务必先读）
+#   容器镜像 ≠ 框架跑官方 CUDA 的地方。
+#   实测：libtorch_cuda.so 的 RPATH 是
+#     $ORIGIN/../../nvidia/cudnn/lib : .../nvshmem/lib : .../nccl/lib :
+#     .../cusparselt/lib : $ORIGIN/../../nvidia/cu13/lib : $ORIGIN
+#   → PyTorch 真正加载的官方 CUDA 库在 <venv>/lib/python3.12/site-packages/nvidia/cu13/lib/
+#   → 既不是 apt 的 /usr/local/cuda-13.0/targets/.../lib/，也不是本镜像里的。
+#   框架在宿主 venv 里跑、用 pip 包的库；本镜像只承担两件事：
+#     ① 我们自己 CUDA 程序（M1 的自研 kernel、差分探针）的编译 + 运行环境
+#     ② 「官方基线」侧的隔离对照：干净官方 CUDA 13.0  vs  替换后的 OpenCuda
+#
+# 【三条红线】写死在镜像里，任何人不得违反
+#   R1  镜像内不得存在 NVIDIA 内核驱动包
+#       （nvidia-open / nvidia-dkms / nvidia-driver / cuda-drivers / cuda-driver）
+#       WSL 的驱动由宿主 Windows 提供；容器靠 nvidia-container-runtime 注入宿主驱动。
+#       官方 nvidia/cuda 镜像本身也不含任何内核驱动 —— 本镜像沿用这一点。
+#   R2  /usr/local/cuda/compat（→ /usr/local/cuda-13.0/compat）绝不能进
+#       LD_LIBRARY_PATH / ld.so.conf。
+#       compat 里的 libcuda.so.1 是**原生 Linux** 驱动库（依赖真实内核模块），
+#       而 WSL 宿主注入的 Driver API 是它的**严格超集**（762 个 cu* 符号 vs 707 个）；
+#       一旦 compat 上路径 → 动态链接器先命中 compat → 盖掉宿主驱动 → CUDA 直接崩。
+#   R3  /usr/lib/wsl/lib/ 与 /usr/lib/wsl/drivers/ 属宿主驱动栈（Compat 层），
+#       永不替换、永不 bind-mount 覆盖。
+#
+# 【构建】
+#   cd <repo-root>
+#   docker build -f docker/Dockerfile.cuda13.0 -t opencuda:13.0.3-base docker
+#   ↑ build context 必须是 **docker/ 目录**（不是仓库根），否则 COPY artifacts/ 会失败。
+#   便捷封装：scripts/run_container.sh --build
+#
+# 【运行】
+#   scripts/run_container.sh --check     # 自检：GPU 可见 + 库解析路径 + 三条红线
+#   scripts/run_container.sh             # 交互式 shell
+# =============================================================================
+
+# 基础镜像：NVIDIA 官方 CUDA 13.0 + cuDNN 的 devel 镜像。
+#   · 标签只有 patch 级（13.0.0 ~ 13.0.3），**不存在** `13.0-devel-ubuntu24.04` 这类别名。
+#   · devel = 含 nvcc / cudart / CUDA-X / CUPTI / Nsight；cudnn = 额外含 cuDNN 9.x（M3 需要）。
+#   · 镜像内**没有也不该有**任何内核驱动（nvidia.ko 之类）—— 官方镜像本就没有。
+FROM nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04
+
+ARG OPENCUDA_BRANCH="13_0"
+ARG OPENCUDA_CUDA_VERSION="13.0.3"
+ARG OPENCUDA_NVCC="13.0, V13.0.88"
+ARG OPENCUDA_GPU_ARCH="sm_89 (Ada / RTX 4070 Laptop); sm_86 (Ampere / RTX 3090, opportunistic)"
+ARG OPENCUDA_HOST_OS="Ubuntu 24.04 LTS (WSL2, dedicated distro)"
+
+LABEL org.opencontainers.image.title="OpenCuda CUDA 13.0 build/test image" \
+      org.opencontainers.image.description="Build + run environment for OpenCuda (branch 13_0) and an isolated official-CUDA baseline for differential testing. NOT the source of the CUDA libraries PyTorch loads - that is the pip nvidia/cu13/lib tree inside the host venv." \
+      org.opencontainers.image.version="${OPENCUDA_CUDA_VERSION}" \
+      org.opencontainers.image.vendor="OpenCuda" \
+      org.opencuda.branch="${OPENCUDA_BRANCH}" \
+      org.opencuda.baseline.cuda="${OPENCUDA_CUDA_VERSION}" \
+      org.opencuda.baseline.nvcc="${OPENCUDA_NVCC}" \
+      org.opencuda.baseline.gpu-arch="${OPENCUDA_GPU_ARCH}" \
+      org.opencuda.baseline.host-os="${OPENCUDA_HOST_OS}" \
+      org.opencuda.install-point="/opt/opencuda/lib" \
+      org.opencuda.redline.kernel-driver="forbidden" \
+      org.opencuda.redline.cuda-compat-on-library-path="forbidden" \
+      org.opencuda.redline.host-driver-stack="never-mounted-over"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 1) 构建 / 测试依赖 —— 只装「构建 OpenCuda 自己的 .so 与测试」需要的东西
+#
+#    **不装任何 CUDA 包**：CUDA 13.0 toolkit 已由基础镜像提供
+#    （nvcc / cudart / CUDA-X / CUPTI / Nsight / cuDNN 9.x 全在里面）。
+#    重复安装只会引入版本漂移，且有误拉 `cuda` 元包（→ nvidia-open 内核驱动）的风险。
+#    尤其：**绝不**在此装 cuda / cuda-drivers-* / nvidia-driver-* / nvidia-open-* / nvidia-dkms-*。
+# -----------------------------------------------------------------------------
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+
+# 必需（main 源，必须成功）
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential \
+        cmake \
+        ninja-build \
+        binutils \
+        pkg-config \
+        git \
+        curl \
+        wget \
+        unzip \
+        zip \
+        ca-certificates \
+        xz-utils \
+        python3 \
+        python3-dev \
+        python3-pip \
+        ; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/*
+
+# 可选（universe 源；缺失只警告不失败 —— 逐包安装，避免一个缺失拖垮整层）
+#   patchelf     : 改 .so 的 soname / RPATH（转发层「改名而非覆盖」要用，AGENTS.md §5.3）
+#   strace       : 追踪 dlopen / 符号解析（E3 调用图采集、E4 差分框架）
+#   libgtest-dev : 单元测试框架（若此包只提供源码，可用 /usr/src/googletest 或 CMake FetchContent）
+RUN set -eu; \
+    apt-get update; \
+    for p in patchelf strace file libgtest-dev libgmock-dev; do \
+        if apt-get install -y --no-install-recommends "$p"; then \
+            echo "[ OK ] 可选构建依赖已安装：$p"; \
+        else \
+            echo "[WARN] 可选构建依赖安装失败（可能被精简的 apt 源挡住）：$p —— 不影响镜像构建"; \
+        fi; \
+    done; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/*
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2) 本实现的「安装点」约定 —— 全项目统一（docker/README.md + scripts/run_container.sh）
+#
+#    /opt/opencuda/lib         本实现 .so 的**首选安装点**。放与官方同名、同 soname 的库
+#                              （如 libcudart.so.13），由 LD_LIBRARY_PATH 优先命中 →
+#                              不改动系统目录即可「替换」官方库（开发期最快路径）。
+#    /opt/opencuda/include     本实现对外头文件（签名与官方一致，见 AGENTS.md §8.2）。
+#    /opt/opencuda/cuda-real   **转发层的「官方库改名区」**：把官方 libcudart.so.13.0.96
+#                              改名后拷到这里（如 libcudart.so.13.0.96.real），本实现的
+#                              libcudart.so.13 占据原 soname，再 dlopen("<abs>/...real")
+#                              转发出去（AGENTS.md §5.3「改名而非覆盖」）。
+#
+#    镜像内**默认不预置任何本实现的 .so**（源码尚未实现）。
+#    两种填充方式：
+#      (a) 构建期固化：把产物放进 docker/artifacts/ 再 build（见下方 COPY）；
+#      (b) 运行期挂载：把宿主构建产物目录 bind-mount 到 /opt/opencuda/lib（默认做法）。
+# -----------------------------------------------------------------------------
+ENV OPENCUDA_LIB_DIR="/opt/opencuda/lib" \
+    OPENCUDA_INCLUDE_DIR="/opt/opencuda/include" \
+    OPENCUDA_CUDA_REAL_DIR="/opt/opencuda/cuda-real" \
+    OPENCUDA_BUILD_DIR="/opt/opencuda-build"
+
+RUN set -eux; \
+    mkdir -p "${OPENCUDA_LIB_DIR}" "${OPENCUDA_INCLUDE_DIR}" "${OPENCUDA_CUDA_REAL_DIR}"; \
+    chmod 0755 "${OPENCUDA_LIB_DIR}" "${OPENCUDA_INCLUDE_DIR}" "${OPENCUDA_CUDA_REAL_DIR}"
+
+# 构建期产物：docker/artifacts/ 里放什么就装什么（默认为空 → 目录为空）
+COPY artifacts/ /opt/opencuda/lib/
+
+# 本实现的 .so 优先于官方同名 soname。
+#
+#   /opt/opencuda/lib      ← 本实现（**第一优先**）：同名同 soname 的 .so 放这里即可
+#                             「替换」官方库，无需改动系统目录。
+#   /usr/local/nvidia/lib*  ← 基础镜像自带（通常为空；驱动由 nvidia-container-runtime
+#                             注入到 /usr/lib/x86_64-linux-gnu，走 ldconfig 缓存）。
+#   /usr/local/cuda/lib64  ← 官方 CUDA 13.0 库（= targets/x86_64-linux/lib）。
+#                             显式列出是为了**不依赖**基础镜像是否把 CUDA 目录登记进
+#                             ldconfig 缓存 —— 若没登记，cudart 就找不到，镜像直接不可用。
+#
+#   ⚠️ 红线 R2：这里**故意不含** /usr/local/cuda/compat。
+#   ⚠️ 这里也**故意不含** /usr/local/cuda/lib64/stubs —— 里面的 libcuda.so 只是链接桩，
+#      一旦被优先选中，真实的宿主驱动就加载不到。
+ENV LD_LIBRARY_PATH="/opt/opencuda/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3) 红线 R2 的构建期加固：compat 绝不能出现在库搜索路径里
+#
+#    官方镜像里 /usr/local/cuda/compat → /usr/local/cuda-13.0/compat 存放
+#    cuda-compat 包提供的**原生 Linux** libcuda.so.1（依赖真实内核模块 nvidia.ko）。
+#    WSL 上真正的 Driver API 由宿主注入（/usr/lib/wsl/drivers/nvcvi.inf_amd64_*/libcuda.so.1.1，
+#    762 个 cu* 符号），是 compat 的**严格超集**；compat 一旦被优先选中 → CUDA 直接崩。
+#
+#    措施：① LD_LIBRARY_PATH 不含 compat（见上）
+#          ② 删掉任何指向 compat / stubs 的 ld.so.conf.d 条目并刷新 ld cache
+#          ③ 运行期硬断言（/usr/local/bin/opencuda-check-driver）
+#
+#    注意：**刻意不改动**基础镜像的 NV_CUDA_COMPAT 环境变量 —— 它不是库搜索路径，
+#    而 NVIDIA 自带工具链可能读它；贸然清空会引入未经验证的副作用。真正的守门人是 ③。
+# -----------------------------------------------------------------------------
+RUN set -eux; \
+    rm -f /etc/ld.so.conf.d/*cuda*compat* 2>/dev/null || true; \
+    for f in /etc/ld.so.conf.d/*.conf; do \
+        [ -e "$f" ] || continue; \
+        if grep -qE 'cuda/compat|/stubs' "$f" 2>/dev/null; then \
+            echo "移除指向 cuda/compat 或 stubs 的 ld.so.conf 条目：$f"; \
+            rm -f "$f"; \
+        fi; \
+    done; \
+    ldconfig; \
+    if ldconfig -p | grep -E 'libcuda\.so' | grep -qE '/compat/|/stubs/'; then \
+        echo "[WARN] ld cache 中仍存在 compat / stubs 路径的 libcuda。"; \
+        echo "       构建期环境没有宿主驱动，注入后由 nvidia-container-runtime 决定优先级；"; \
+        echo "       运行期硬断言见 /usr/local/bin/opencuda-check-driver。"; \
+        ldconfig -p | grep -E 'libcuda\.so' || true; \
+    else \
+        echo "[ OK ] ld cache 中无 compat / stubs 路径的 libcuda"; \
+    fi; \
+    echo "--- 库解析现状（构建期）---"; \
+    ldconfig -p | grep -E 'libcudart|libcuda' || echo "  （ld cache 中暂无匹配项；LD_LIBRARY_PATH 会兜底）"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4) 镜像内自检工具 + 交互式 shell 提示
+# -----------------------------------------------------------------------------
+COPY opencuda-check-driver /usr/local/bin/opencuda-check-driver
+COPY bashrc-opencuda /etc/bash.bashrc.d/opencuda
+
+RUN set -eux; \
+    mkdir -p /etc/bash.bashrc.d; \
+    chmod 0755 /usr/local/bin/opencuda-check-driver; \
+    chmod 0644 /etc/bash.bashrc.d/opencuda; \
+    printf '\n# OpenCuda container environment\nif [ -r /etc/bash.bashrc.d/opencuda ]; then . /etc/bash.bashrc.d/opencuda; fi\n' >> /etc/bash.bashrc; \
+    bash -n /usr/local/bin/opencuda-check-driver; \
+    bash -n /etc/bash.bashrc.d/opencuda
+
+# nvidia-container-runtime 据此决定注入哪些驱动能力与哪些设备。
+#   compute = libcuda + libnvidia-ptxjitcompiler 等；utility = nvidia-smi。
+ENV NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+ENV CUDA_HOME=/usr/local/cuda
+
+WORKDIR /workspace/OpenCuda
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5) 红线 R1 的构建期断言：镜像内不得出现 NVIDIA 内核驱动包
+#    （官方 nvidia/cuda 镜像本就没有；这里只是把红线固化成可执行检查）
+# -----------------------------------------------------------------------------
+RUN set -eu; \
+    pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null || true)"; \
+    if printf '%s\n' "$pkgs" | grep -Eq '^ii[[:space:]]+(nvidia-open|nvidia-dkms|nvidia-driver|cuda-driver|cuda-drivers)'; then \
+        echo "红线 R1 违规：镜像内出现 NVIDIA 内核驱动包" >&2; \
+        printf '%s\n' "$pkgs" | grep -E 'nvidia-open|nvidia-dkms|nvidia-driver|cuda-driver' >&2 || true; \
+        exit 1; \
+    fi; \
+    echo "[ OK ] 红线 R1：镜像内无 NVIDIA 内核驱动包"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6) 收尾：工具链自述（构建日志里能直接看到基线是否对得上）
+# -----------------------------------------------------------------------------
+RUN set -eux; \
+    { \
+        echo "=== OpenCuda image self-description ==="; \
+        echo "base image   : nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04"; \
+        echo "os           : $(. /etc/os-release && echo "$PRETTY_NAME")"; \
+        echo "gcc          : $(gcc --version | head -1)"; \
+        echo "cmake        : $(cmake --version | head -1)"; \
+        echo "ninja        : $(ninja --version)"; \
+        echo "nvcc         : $(nvcc --version | tail -2 | head -1)"; \
+        echo "cuda home    : ${CUDA_HOME}"; \
+        echo "libcudart    : $(ldconfig -p | grep -m1 'libcudart' || echo 'not in cache')"; \
+        echo "install point: ${OPENCUDA_LIB_DIR}"; \
+    }
+
+CMD ["/bin/bash"]

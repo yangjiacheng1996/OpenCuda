@@ -1,0 +1,27 @@
+# OpenCuda · 容器交互式 shell 的环境提示
+#
+# 由 docker/Dockerfile.cuda13.0 COPY 进镜像：/etc/bash.bashrc.d/opencuda
+# 由 /etc/bash.bashrc 末尾 source（只对交互式 shell 生效）。
+#
+# 打印一次（OPENCUDA_BANNER_SHOWN 守卫），内容含库解析路径 ——
+# 便于确认「本实现的 .so 是否已经替换掉官方同名 soname」。
+
+if [ -z "${OPENCUDA_BANNER_SHOWN:-}" ]; then
+    export OPENCUDA_BANNER_SHOWN=1
+
+    _oc_nvcc="$(nvcc --version 2>/dev/null | sed -n 's/^.*release \([^,]*\), \(V[0-9.]*\).*/\1 (\2)/p')"
+
+    printf '\n\033[1;36m== OpenCuda 容器 · CUDA 13.0 · 分支 13_0 ==\033[0m\n'
+    printf '  CUDA_HOME    : %s\n' "${CUDA_HOME:-未设置}"
+    printf '  nvcc         : %s\n' "${_oc_nvcc:-未找到}"
+    printf '  仓库         : %s\n' "${OPENCUDA_REPO:-/workspace/OpenCuda}"
+    printf '  构建目录     : %s  (宿主 %s)\n' \
+        "${OPENCUDA_BUILD_DIR:-/opt/opencuda-build}" "${OPENCUDA_BUILD_HOST_DIR:-未提供}"
+    printf '  安装点       : %s\n' "${OPENCUDA_LIB_DIR:-/opt/opencuda/lib}"
+    printf '  LD_LIBRARY_PATH: %s\n' "${LD_LIBRARY_PATH:-（空）}"
+    printf '\n\033[2m  ldconfig -p | grep -E "libcudart|libcuda"\033[0m\n'
+    ldconfig -p 2>/dev/null | grep -E 'libcudart|libcuda' | sed 's/^/    /' || printf '    （无匹配）\n'
+    printf '\n\033[2m  提示：cuda/compat 绝不能上库搜索路径（红线 R2）。自检：opencuda-check-driver\033[0m\n\n'
+
+    unset _oc_nvcc
+fi

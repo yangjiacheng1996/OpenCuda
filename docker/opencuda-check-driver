@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+#
+# OpenCuda · 容器内自检（GPU 可见性 / 库解析路径 / 三条红线）
+#
+# 由 docker/Dockerfile.cuda13.0 COPY 进镜像：
+#     /usr/local/bin/opencuda-check-driver
+# 由 scripts/run_container.sh --check 调用。
+#
+# 退出码：0 = 全部通过；1 = 有硬失败（GPU 不可见 / 红线被破）。
+#
+set -uo pipefail
+
+QUIET=0
+[ "${1:-}" = "--quiet" ] && QUIET=1
+
+RC=0
+if [ -t 1 ]; then
+    C_OK=$'\033[1;32m'; C_WARN=$'\033[1;33m'; C_ERR=$'\033[1;31m'
+    C_DIM=$'\033[2m';    C_OFF=$'\033[0m'
+else
+    C_OK=""; C_WARN=""; C_ERR=""; C_DIM=""; C_OFF=""
+fi
+
+ok()   { [ "$QUIET" -eq 1 ] || printf '%s[ OK ]%s %s\n' "$C_OK"   "$C_OFF" "$*"; }
+warn() { printf '%s[WARN]%s %s\n' "$C_WARN" "$C_OFF" "$*"; }
+err()  { printf '%s[FAIL]%s %s\n' "$C_ERR"  "$C_OFF" "$*"; RC=1; }
+dim()  { [ "$QUIET" -eq 1 ] || printf '%s       %s%s\n' "$C_DIM" "$*" "$C_OFF"; }
+head1() { printf '\n%s== %s ==%s\n' "$C_DIM" "$*" "$C_OFF"; }
+
+# 解析一个 soname 的实际落位：先 LD_LIBRARY_PATH（按顺序），再 ldconfig 缓存。
+resolve_soname() {
+    local soname="$1" d f hit=""
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        for f in "$d/$soname" "$d/lib${soname}"; do
+            if [ -e "$f" ]; then hit="$f"; break 2; fi
+        done
+    done <<< "$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n')"
+    if [ -n "$hit" ]; then printf '%s\n' "$hit"; return 0; fi
+    ldconfig -p 2>/dev/null | awk -v s="$soname" '$1==s {print $NF; exit}'
+}
+
+printf '%s==============================================================%s\n' "$C_DIM" "$C_OFF"
+printf '%s OpenCuda 容器自检 · CUDA 13.0 · 分支 13_0%s\n' "$C_DIM" "$C_OFF"
+printf '%s==============================================================%s\n' "$C_DIM" "$C_OFF"
+
+# ── 0. 基本信息 ─────────────────────────────────────────────────────────────
+head1 "0. 基本信息"
+dim "  OS         : $(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")"
+dim "  arch       : $(uname -m)"
+dim "  CUDA_HOME  : ${CUDA_HOME:-未设置}"
+if command -v nvcc >/dev/null 2>&1; then
+    dim "  nvcc       : $(nvcc --version | sed -n 's/^.*release \([^,]*\), \(V[0-9.]*\).*/\1 (\2)/p')"
+else
+    err "nvcc 不存在 —— 这不是 CUDA devel 镜像？"
+fi
+dim "  gcc        : $(gcc --version 2>/dev/null | head -1)"
+dim "  cmake      : $(cmake --version 2>/dev/null | head -1)"
+dim "  build dir  : ${OPENCUDA_BUILD_DIR:-/opt/opencuda-build} (宿主: ${OPENCUDA_BUILD_HOST_DIR:-未提供})"
+dim "  repo       : ${OPENCUDA_REPO:-/workspace/OpenCuda}"
+
+# ── 1. GPU 可见性 ───────────────────────────────────────────────────────────
+head1 "1. GPU 可见性（nvidia-smi）"
+if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi 2>&1 | sed -n '1,12p'
+    echo
+    gpu_list="$(nvidia-smi -L 2>/dev/null || true)"
+    if printf '%s' "$gpu_list" | grep -q 'GPU'; then
+        printf '%s\n' "$gpu_list" | sed 's/^/  /'
+        expect="${OPENCUDA_EXPECT_GPU:-RTX 4070}"
+        if printf '%s' "$gpu_list" | grep -qiF "$expect"; then
+            ok "GPU 可见，且包含期望设备：$expect"
+        else
+            warn "GPU 可见，但没看到期望设备「$expect」（当前机器可能是次验证机 RTX 3090 —— 机会性资源，不进 CI）"
+        fi
+    else
+        err "nvidia-smi 在容器里存在，但看不到任何 GPU —— 容器多半没加 --gpus all，或 nvidia-container-runtime 未注册"
+    fi
+else
+    err "nvidia-smi 不存在 —— 宿主驱动没有被注入容器（需要 nvidia-container-runtime + --gpus all）"
+fi
+
+# ── 2. 库解析路径 ───────────────────────────────────────────────────────────
+head1 "2. 库解析路径：ldconfig -p | grep -E 'libcudart|libcuda'"
+if command -v ldconfig >/dev/null 2>&1; then
+    ldconfig -p | grep -E 'libcudart|libcuda' || warn "没有匹配的条目（既没有 libcudart 也没有 libcuda）"
+else
+    warn "ldconfig 不存在，无法解析库缓存"
+fi
+echo
+dim "  LD_LIBRARY_PATH = ${LD_LIBRARY_PATH:-（空）}"
+echo
+
+cudart_path="$(resolve_soname libcudart.so.13)"
+cuda_path="$(resolve_soname libcuda.so.1)"
+dim "  libcudart.so.13 → ${cudart_path:-未解析}"
+dim "  libcuda.so.1    → ${cuda_path:-未解析}"
+
+case "${cudart_path:-}" in
+    /opt/opencuda/lib/*)
+        ok "libcudart.so.13 命中**本实现**（替换已生效）"
+        ;;
+    /usr/local/cuda/*)
+        ok "libcudart.so.13 命中**官方 CUDA**（当前是官方基线状态；替换后应变成 /opt/opencuda/lib/...）"
+        ;;
+    "")
+        warn "libcudart.so.13 未解析到任何路径"
+        ;;
+    *)
+        warn "libcudart.so.13 解析到了意料之外的路径：${cudart_path}"
+        ;;
+esac
+
+# ── 3. 本实现的安装点 ───────────────────────────────────────────────────────
+head1 "3. 本实现安装点"
+for d in /opt/opencuda/lib /opt/opencuda/cuda-real /opt/opencuda/include; do
+    if [ -d "$d" ]; then
+        n="$(find "$d" -maxdepth 1 -type f | wc -l)"
+        dim "  $d  (${n} 个文件)"
+        if [ "$n" -gt 0 ]; then find "$d" -maxdepth 1 -type f -printf '      %f\n' 2>/dev/null | head -20; fi
+    else
+        dim "  $d  (不存在)"
+    fi
+done
+
+# ── 4. 三条红线 ─────────────────────────────────────────────────────────────
+head1 "4. 三条红线检查"
+
+# R1 —— 镜像内不得有 NVIDIA 内核驱动包
+if command -v dpkg-query >/dev/null 2>&1; then
+    drv_pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null \
+                | grep -E '^ii[[:space:]]+(nvidia-open|nvidia-dkms|nvidia-driver|cuda-driver|cuda-drivers)' || true)"
+    if [ -n "$drv_pkgs" ]; then
+        err "红线 R1 被破：容器内出现 NVIDIA 内核驱动包"
+        printf '%s\n' "$drv_pkgs" | sed 's/^/      /'
+    else
+        ok "红线 R1：容器内无 NVIDIA 内核驱动包（驱动由宿主提供）"
+    fi
+else
+    warn "dpkg-query 不存在，跳过红线 R1 检查"
+fi
+
+# R2 —— compat / stubs 绝不能上库搜索路径
+compat_in_ldpath=0
+case ":${LD_LIBRARY_PATH:-}:" in
+    *compat*|*stubs*) compat_in_ldpath=1 ;;
+esac
+compat_in_ldconf=0
+for f in /etc/ld.so.conf /etc/ld.so.conf.d/*.conf; do
+    [ -e "$f" ] || continue
+    if grep -qE 'cuda/compat|/stubs' "$f" 2>/dev/null; then compat_in_ldconf=1; fi
+done
+compat_in_cache=0
+case "${cuda_path:-}" in
+    *compat*|*stubs*) compat_in_cache=1 ;;
+esac
+if [ "$compat_in_ldpath" -eq 1 ] || [ "$compat_in_ldconf" -eq 1 ] || [ "$compat_in_cache" -eq 1 ]; then
+    err "红线 R2 被破：cuda/compat 或 lib64/stubs 出现在库搜索路径里（会盖掉宿主注入的 Driver API → CUDA 崩）"
+    dim "  LD_LIBRARY_PATH 含 compat/stubs : ${compat_in_ldpath}"
+    dim "  ld.so.conf 含 compat/stubs      : ${compat_in_ldconf}"
+    dim "  libcuda.so.1 解析到 compat/stubs : ${compat_in_cache}"
+else
+    ok "红线 R2：cuda/compat 与 lib64/stubs 都不在 LD_LIBRARY_PATH / ld.so.conf / 解析路径里"
+fi
+
+# R3 —— 宿主驱动栈永不被替换或挂载覆盖
+host_stack=0
+for d in /usr/lib/wsl/lib /usr/lib/wsl/drivers; do
+    [ -e "$d" ] && host_stack=1
+done
+if [ "$host_stack" -eq 1 ]; then
+    warn "红线 R3：容器里出现了宿主驱动栈路径（/usr/lib/wsl/...）—— 正常容器不应有它，请检查是否误挂载"
+else
+    ok "红线 R3：容器内没有宿主驱动栈路径（未被替换 / 未被挂载覆盖）"
+fi
+
+# ── 5. 汇总 ─────────────────────────────────────────────────────────────────
+head1 "5. 汇总"
+if [ "$RC" -eq 0 ]; then
+    printf '%s[ OK ]%s 容器自检通过\n' "$C_OK" "$C_OFF"
+else
+    printf '%s[FAIL]%s 容器自检未通过（见上面 FAIL/WARN 行）\n' "$C_ERR" "$C_OFF"
+fi
+exit "$RC"
