@@ -28,6 +28,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # ── 步骤定义（路径相对仓库根）──────────────────────────────────────────────
 STEP_SETUP="scripts/setup_env.sh"
+STEP_BASELINE="tests/models/run_baseline.sh"
 STEP_CALLGRAPH="tools/callgraph/collect.sh"
 STEP_DIFFERENTIAL="tests/differential/run.sh"
 STEP_COVERAGE="tools/coverage/gen_coverage.py"
@@ -35,6 +36,7 @@ STEP_COVERAGE="tools/coverage/gen_coverage.py"
 # 各步骤的执行入口：优先用同名的 .sh / .py；不存在时给出提示
 declare -A STEP_CMD=(
     [setup]="$STEP_SETUP"
+    [baseline]="$STEP_BASELINE"
     [callgraph]="$STEP_CALLGRAPH"
     [differential]="$STEP_DIFFERENTIAL"
     [coverage]="$STEP_COVERAGE"
@@ -42,6 +44,7 @@ declare -A STEP_CMD=(
 
 declare -A STEP_OWNER=(
     [setup]="E1（环境与版本锁定 Agent）"
+    [baseline]="E5（官方基线复现 Agent）"
     [callgraph]="E3（调用图采集 Agent）"
     [differential]="E4（差分测试框架 Agent）"
     [coverage]="E3（调用图采集 Agent）"
@@ -49,12 +52,13 @@ declare -A STEP_OWNER=(
 
 declare -A STEP_PURPOSE=(
     [setup]="环境复现：apt 国内源 / 工具链 / Docker / CUDA 13.0 / venv + PyTorch"
+    [baseline]="在「未经改动的官方 CUDA 13.0」上跑通选定模型，留下带指纹的基线输出"
     [callgraph]="采集框架在真实模型上调用到的 CUDA 库与符号，产出 docs/callgraph/*.json"
     [differential]="同输入、同设备、同调用序列下对比「官方 CUDA」与「OpenCuda」的行为"
     [coverage]="读 coverage.csv 与调用图 JSON，生成覆盖率报告 docs/reports/coverage.md"
 )
 
-declare -A STEP_ORDER=( [setup]=1 [callgraph]=2 [differential]=3 [coverage]=4 )
+declare -A STEP_ORDER=( [setup]=1 [baseline]=2 [callgraph]=3 [differential]=4 [coverage]=5 )
 
 if [ -t 1 ]; then
     C_INFO=$'\033[1;36m'; C_OK=$'\033[1;32m'; C_WARN=$'\033[1;33m'
@@ -80,6 +84,8 @@ OpenCuda 全流程入口（CUDA 13.0 · 分支 13_0）
 步骤（按此顺序执行）：
   setup         $STEP_SETUP
                 ${STEP_PURPOSE[setup]}
+  baseline      $STEP_BASELINE
+                ${STEP_PURPOSE[baseline]}
   callgraph     $STEP_CALLGRAPH
                 ${STEP_PURPOSE[callgraph]}
   differential  $STEP_DIFFERENTIAL
@@ -124,7 +130,7 @@ done
 for s in "${ONLY[@]+"${ONLY[@]}"}"; do
     if [ -z "${STEP_CMD[$s]+x}" ]; then
         err "未知步骤: $s"
-        err "可用步骤: setup callgraph differential coverage"
+        err "可用步骤: setup baseline callgraph differential coverage"
         exit 2
     fi
 done
@@ -148,7 +154,7 @@ step_exists() {
 list_steps() {
     step "步骤清单"
     local name p
-    for name in setup callgraph differential coverage; do
+    for name in setup baseline callgraph differential coverage; do
         p="${STEP_CMD[$name]}"
         if step_exists "$p"; then
             printf '  %s%-12s%s %s %s(exists)%s\n' "$C_OK" "$name" "$C_OFF" "$p" "$C_DIM" "$C_OFF"
@@ -177,6 +183,9 @@ run_step() {
             setup)
                 dim "    OPENCUDA_VENV    venv 路径"
                 dim "    --check           只做断言不安装"
+                ;;
+            baseline)
+                dim "    --check           复跑并与基线逐位比对（不重写基线）"
                 ;;
             callgraph)
                 dim "    OPENCUDA_MODEL    模型标识（决定输出文件名）"
@@ -234,6 +243,7 @@ main() {
         run_step setup
     fi
 
+    if wanted baseline;   then run_step baseline;   fi
     if wanted callgraph;   then run_step callgraph;   fi
     if wanted differential; then run_step differential; fi
     if wanted coverage;    then run_step coverage;    fi
