@@ -113,13 +113,41 @@
 
 | 路径 | 做法 | 优点 | 代价 |
 | --- | --- | --- | --- |
-| **A. 容器** | **本地构建**镜像（`FROM ubuntu:24.04` + apt 装 `cuda-toolkit-13-0`），用 `docker run --gpus all` | 版本精确（就是 13.0）；**替换官方 CUDA 只在容器内做**，天然满足 §1.8 的还原红线；基础镜像仅 ~30 MB，拉取快 | ⚠️ **不可**直接拉 `nvidia/cuda` 官方镜像：<br>① 上游**不存在** `nvidia/cuda:13.0-devel-ubuntu24.04` 这个标签（只有 patch 级 `13.0.0`–`13.0.3`，无小版本别名）；<br>② Docker Hub 在本机**不可达**（`registry-1.docker.io` / `auth.docker.io` 均超时），公共代理的 blob 实测仅 **93 KB/s**（3.97 GB ≈ 12 小时） |
+| **A. 容器** | **用官方镜像** `nvidia/cuda:13.0.3-cudnn-devel-ubuntu24.04`（**只存在 patch 级标签**，无 `13.0-devel-*` 小版本别名），`docker run --gpus all` | 版本精确且**原封不动**（cuDNN 9.x / CUPTI / Nsight / nvcc 全带）；**镜像里没有内核驱动**（驱动永远在宿主）；与 apt 的 13.0.3-1、pip 的 `cuda-toolkit==13.0.3` 三方版本对齐 | 需走国内 registry 代理（Docker Hub 直连超时）；实测 **2.19 MB/s → 4325 MB ≈ 33 分钟**，一次性投入后由 dockerd 缓存复用。<br>⚠️ **容器不承担「给框架提供 CUDA」** —— PyTorch 的 RPATH 指向 pip 包的 `nvidia/cu13/lib/`（见下「CUDA 库的三种等价载体」） |
 | **B. WSL 原生（推荐）** | 加 NVIDIA 的 **`ubuntu2404`** apt 源（与 24.04 发行版**严格对应**，依赖无版本冲突），直接 `sudo apt install -y cuda-toolkit-13-0`（**驱动无关，可安全安装**）；若需用户态 `libcuda` 再加 `cuda-compat-13-0`（**仅用户态库、无内核模块**，正是 WSL2 的正确做法） | WSL 里直接有 `nvcc`，迭代编译最快；无容器启动开销；**因为发行版就是 24.04，apt 依赖完美匹配**；**一次安装即得到完整 CUDA-X**（cuBLAS / cuFFT / cuRAND / cuSolver / cuSPARSE） | NVIDIA 官方源在本机 **301 跳转到 `developer.download.nvidia.cn`（中国 CDN）**，实测 **2.2 MB/s** → 3.5 GB ≈ **27 分钟**（不是原估的 60 分钟） |
 
 > **注意**：`cuda-toolkit-13-0` 只存在于 NVIDIA 的 **`ubuntu2404`** 源（`ubuntu2604` 源里没有 13-0，只有 13-2 等后续版本）—— 这也正是选用 `Ubuntu-24.04` 发行版的原因。
 > CUDA 13.0 的**安装前缀实测为 `/usr/local/cuda-13.0/`**（`/usr/local/cuda` 为其符号链接）。
 > 同一个 `ubuntu2404` 源里还有 **`nvidia-container-toolkit`（最高 `1.20.2-1`）** → 装 container-toolkit **不必**访问慢速的 `nvidia.github.io`（实测 192 KB/s）。
 > 两条路径可叠加：容器用于隔离的差分测试，原生安装用于日常快速编译迭代。
+
+### CUDA 库的三种等价载体（2026-12-01 实测）
+
+同一套 **CUDA 13.0.3** 构建有三条分发渠道，**二进制同源、版本逐个对齐**：
+
+| 载体 | 落位 | 谁在用 |
+| --- | --- | --- |
+| **apt** | `/usr/local/cuda-13.0/targets/x86_64-linux/lib/` | 我们自己编译的 CUDA 程序 |
+| **pip** | `<venv>/lib/python3.12/site-packages/nvidia/cu13/lib/` | **PyTorch 实际加载的就是这里**（`libtorch_cuda.so` 的 RPATH 指向 `$ORIGIN/../../nvidia/cu13/lib`） |
+| **官方镜像** | `/usr/local/cuda-13.0/`（容器内） | 容器里的编译与隔离对照 |
+
+版本对应（pip ↔ apt）：
+
+```text
+nvidia-cuda-runtime 13.0.96  ≡ cuda-cudart-13-0  13.0.96-1
+nvidia-cublas        13.1.1.3 ≡ libcublas-13-0    13.1.1.3-1
+nvidia-cufft         12.0.0.61≡ libcufft-13-0     12.0.0.61-1
+nvidia-curand        10.4.0.35≡ libcurand-13-0    10.4.0.35-1
+nvidia-cusolver      12.0.4.66≡ libcusolver-13-0  12.0.4.66-1
+nvidia-cusparse      12.6.3.3 ≡ libcusparse-13-0  12.6.3.3-1
+nvidia-cufile        1.15.1.6 ≡ libcufile-13-0    1.15.1.6-1
+nvidia-cuda-cupti    13.0.85  ≡ cuda-cupti-13-0   13.0.85-1
+nvidia-cuda-nvrtc    13.0.88  ≡ cuda-nvrtc-13-0   13.0.88-1
+```
+
+> **「官方基线」的选型因此不是问题** —— 三者等价；但**替换必须作用在 pip 落位**上，
+> 否则对 PyTorch 无效（这正是 `AGENTS.md` §5.3 转发层的前提）。
+> `cuda-toolkit==13.0.3` 本身是纯 meta 包（0.0 MB），只负责把上表的 granular 包拉进来。
 
 ## 本分支的近期目标（M0 验收）
 
