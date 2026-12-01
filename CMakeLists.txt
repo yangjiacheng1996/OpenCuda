@@ -264,11 +264,18 @@ if(OPENCUDA_MODE STREQUAL "ours")
   # <soname>.so —— 因为替换工具（E4 的 replace_libs.py）按**文件名**覆盖目标文件，
   # 多一层后缀就覆盖不上（实测坑：CMake 的 OUTPUT_NAME 会自动加 "lib" 前缀和 ".so" 后缀）。
   #   OUTPUT_NAME = "libcudart.so.13" + PREFIX = "" + SUFFIX = ""  →  libcudart.so.13
+  #
+  # -Bsymbolic：与官方 libcudart 的 (SYMBOLIC) 动态标志**对齐**。
+  #   官方实测 `readelf -d libcudart.so.13` 有 `(SYMBOLIC) 0x0` → 官方库内部的引用
+  #   【自绑定】，不会被同名符号劫持。没有它时，我们的内部引用会走全局符号查找，
+  #   理论上可能被先加载的同名符号劫持。
+  #   实测加它之后：导出符号数不变（392）、T/W 比例不变（39/352）、单元测试 75/75 通过，
+  #   且「转发层解析到官方改名副本」「产物符号属于我们」两条判据仍然成立。
   set_target_properties(opencuda_cudart PROPERTIES
     PREFIX ""
     SUFFIX ""
     OUTPUT_NAME "${OPENCUDA_SONAME}"
-    LINK_FLAGS "-Wl,-soname,${OPENCUDA_SONAME} -Wl,--version-script=${_oc_version_script}")
+    LINK_FLAGS "-Wl,-soname,${OPENCUDA_SONAME} -Wl,-Bsymbolic -Wl,--version-script=${_oc_version_script}")
 
   # 生成桩里有些官方 API 已废弃：定义它们会触发 deprecation 警告，与本项目无关。
   if(OPENCUDA_GENERATED_SOURCES)
