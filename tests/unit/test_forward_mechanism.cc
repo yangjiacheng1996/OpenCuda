@@ -161,15 +161,27 @@ TEST(ForwardMechanism, SymbolResolutionIsCached) {
   ForwardLibrary* lib = GetLibrary(kCudartSoname);
   ASSERT_TRUE(lib != nullptr);
 
+  // ⚠️ 缓存是**进程级共享状态**：别的用例可能已经解析过同一符号
+  //    （device 组的用例就解析了 cudaGetDeviceCount）。
+  //    若不显式确认前置条件，「首次解析 +1」就只在「本用例先跑」时成立
+  //    → 断言依赖测试执行顺序 → 谁先跑谁背锅（实测踩过）。
+  //
+  // 探针符号选的是 **cudaProfilerStart**：官方导出、但本仓库无任何用例引用它
+  //    （唯一出现处是 gen_forwarders.py 的符号清单，不是调用）。
+  const char* kProbe = "cudaProfilerStart";
+  ASSERT_TRUE(!lib->IsCached(kProbe));
+
   const size_t before = lib->CachedSymbolCount();
-  void* first = lib->Resolve("cudaGetDeviceCount");
+  void* first = lib->Resolve(kProbe);
   ASSERT_TRUE(first != nullptr);
 
+  // 前置条件已显式确认 → 「首次解析必然新增一条」是确定性的
   const size_t after_first = lib->CachedSymbolCount();
   EXPECT_EQ(after_first, before + 1);
+  EXPECT_TRUE(lib->IsCached(kProbe));
 
   // 第二次解析：地址必须相同，且缓存表**不再增长**。
-  void* second = lib->Resolve("cudaGetDeviceCount");
+  void* second = lib->Resolve(kProbe);
   EXPECT_TRUE(first == second);
   EXPECT_EQ(lib->CachedSymbolCount(), after_first);
 }

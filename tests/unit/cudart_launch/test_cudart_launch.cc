@@ -24,18 +24,31 @@
 //   由差分测试框架（E4）比对（§9.2）。本层只断言「我们转发的返回值 == 官方那份
 //   直接调用的返回值」，**不写死**任何官方错误码的数值。
 //
-// ── 为什么把被测实现「文本包含」进来 ───────────────────────────────────────
+// ── 为什么不再用「文本包含」把被测实现塞进测试单元 ──────────────────────────
 //
-// CMakeLists.txt 里单元测试目标只链接 `opencuda_core`（common + forward），
-// **没有**链接 `src/libcudart/**`（那是共享库 `opencuda_cudart` 的源）。
-// 本 Agent 的白名单不允许改 CMakeLists.txt，所以这里用 `#include` 把被测的
-// .cc 文本包含进来 —— 测的**就是交付的那份代码**，不是另写一遍的替身。
+// 【历史】本文件曾经用预处理指令把
+// `src/libcudart/launch/launch_func_attributes.cc`
+// 与 `src/libcudart/launch/launch_kernel.cc`
+// 这两个**源文件**直接**文本包含**进测试单元。三个问题：
 //
-// ⚠️ 副作用（已知且可接受）：本测试二进制因此**自己导出**这 7 个符号。
-// 这与**生产形态完全一致** —— 替换官方库后，我们的 `libcudart.so.13` 就在
-// 全局作用域里提供同名符号。而且官方 libcudart 带 **SYMBOLIC** 动态标志
-// （实测 readelf -d：`(SYMBOLIC) 0x0`），它内部的引用**自绑定**，
-// 不会被本测试二进制劫持 → 不存在「转发转自己」的无限递归。
+//   1. **测的是源码，不是产物** —— 包含进来的是一份**副本**，
+//      与框架真正加载的 `libcudart.so.13` 里那一份**不是同一个东西**。
+//   2. **重复符号的定时炸弹** —— 单元测试目标（CMakeLists.txt 的
+//      `opencuda_unit_tests`）只链接 `opencuda_core`（common + forward），
+//      **不含** `src/libcudart/**`。一旦有人把 `src/libcudart/**` 加进
+//      单元测试目标，立刻变成 **duplicate symbol** 链接错误。
+//      这个坑「很隐蔽」：源码读着完全正常，只有在改构建配置时才炸。
+//   3. **测试二进制自己导出这 7 个符号** —— 生产形态与测试形态不一致。
+//
+// 【现在】改成与 memory / stream_event 两组一致的**双层**范式：
+//
+//   * **本文件**：走转发层的公开入口 `opencuda::forward::ForwardCudart`，
+//     复刻**转发链路**（解析 → 归属自检 → 计数 → 原样透传）——
+//     与 `src/libcudart/launch/` 里那 7 个强实现的函数体**逐字同构**
+//     （`OPENCUDA_FORWARD_CUDA` 宏展开后即此）。
+//   * **test_cudart_launch_product.cc**：直接 `dlopen` 本项目构建出来的
+//     `libcudart.so.13`，用 `dlsym` 取符号、用 `dladdr` 反查归属 ——
+//     验证「那 7 个强实现**真的进了产物**」「归属是**我们**而不是官方改名副本」。
 //
 // ── 前置条件 ───────────────────────────────────────────────────────────────
 //
@@ -57,16 +70,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "common/common_path.h"
 #include "forward/forward_dispatch.h"
 #include "forward/forward_manifest.h"
+#include "opencuda/cuda_runtime_internal.h"
 #include "opencuda/opencuda_forward.h"
 #include "test_framework.h"
-
-// 被测实现（文本包含，理由见文件头）。
-#include "libcudart/launch/launch_func_attributes.cc"
-#include "libcudart/launch/launch_kernel.cc"
 
 namespace {
 
@@ -76,6 +87,14 @@ constexpr char kCudartSoname[] = "libcudart.so.13";
 //
 // 用 decltype(&::符号) 取**官方头文件里那个声明**的类型 —— 不手抄签名，
 // 类型与官方实现逐字节一致（§5.3 的 ABI 零变更）。
+//
+// ⚠️ `__cudaLaunchKernel` / `__cudaLaunchKernel_ptsz` 的声明在官方
+//    `crt/device_functions.h` 里，被 `#if defined(__CUDACC__)` 挡住了
+//    （本项目用纯 g++ 编译，§8.2）—— 声明由 `opencuda/cuda_runtime_internal.h`
+//    逐字抄录（只复制声明，符合 §7.2）。
+//
+// ⚠️ decltype 的操作数是**不求值**的 → 只取类型，不产生符号引用 →
+//    即使单元测试目标不链接 src/libcudart/**，也不会有未定义符号。
 using SetAttributeFn = decltype(&::cudaFuncSetAttribute);
 using GetAttributesFn = decltype(&::cudaFuncGetAttributes);
 using OccupancyFn = decltype(&::cudaOccupancyMaxActiveBlocksPerMultiprocessor);
@@ -83,6 +102,18 @@ using LaunchKernelFn = decltype(&::cudaLaunchKernel);
 using LaunchKernelExFn = decltype(&::cudaLaunchKernelExC);
 using InternalLaunchFn = decltype(&::__cudaLaunchKernel);
 using InternalLaunchPtszFn = decltype(&::__cudaLaunchKernel_ptsz);
+
+// 「我们那份」：走转发层的公开入口。
+//
+// 与 src/libcudart/launch/ 里 OPENCUDA_FORWARD_CUDA 宏展开后的调用完全一致：
+//   ForwardCudart<Fn>(symbol, args...) = ResolveAs + ForwardCall
+//
+// 解析失败时它返回**官方的错误码** 500（cudaErrorSymbolNotFound），
+// 绝不返回 cudaSuccess（§5.3「不要伪造成功」）。
+template <typename Fn, typename... Args>
+cudaError_t Forward(const char* symbol, Args&&... args) {
+  return opencuda::forward::ForwardCudart<Fn>(symbol, std::forward<Args>(args)...);
+}
 
 // 改名副本是否就绪。返回副本的绝对路径；不在则返回空串。
 std::string PreparedRealCopyPath() {
@@ -181,12 +212,14 @@ TEST(CudartLaunch, ForwardsFuncSetAttributeArgumentsAndReturnCode) {
   const cudaError_t official_valid =
       official(nullptr, cudaFuncAttributeMaxDynamicSharedMemorySize, 1024);
   const cudaError_t ours_valid =
-      ::cudaFuncSetAttribute(nullptr, cudaFuncAttributeMaxDynamicSharedMemorySize, 1024);
+      Forward<SetAttributeFn>("cudaFuncSetAttribute", nullptr,
+                              cudaFuncAttributeMaxDynamicSharedMemorySize, 1024);
   EXPECT_EQ(static_cast<int>(ours_valid), static_cast<int>(official_valid));
 
   // 非法 attr（官方会先在这里返回错误）。
   const cudaError_t official_bogus = official(nullptr, static_cast<cudaFuncAttribute>(99), 1024);
-  const cudaError_t ours_bogus = ::cudaFuncSetAttribute(nullptr, static_cast<cudaFuncAttribute>(99), 1024);
+  const cudaError_t ours_bogus =
+      Forward<SetAttributeFn>("cudaFuncSetAttribute", nullptr, static_cast<cudaFuncAttribute>(99), 1024);
   EXPECT_EQ(static_cast<int>(ours_bogus), static_cast<int>(official_bogus));
 
   // 判据本身必须有**分辨力**：官方对两种 attr 的结果必须不同。
@@ -219,7 +252,7 @@ TEST(CudartLaunch, ForwardsFuncGetAttributesOutputBuffer) {
   std::memset(&our_attrs, 0x5A, sizeof(our_attrs));
 
   const cudaError_t official_rc = official(&official_attrs, nullptr);
-  const cudaError_t our_rc = ::cudaFuncGetAttributes(&our_attrs, nullptr);
+  const cudaError_t our_rc = Forward<GetAttributesFn>("cudaFuncGetAttributes", &our_attrs, nullptr);
 
   EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
 
@@ -228,7 +261,7 @@ TEST(CudartLaunch, ForwardsFuncGetAttributesOutputBuffer) {
 
   // 第一个参数（输出指针）是否原样送达：NULL 与非 NULL 的官方结果必须不同。
   const cudaError_t official_null = official(nullptr, nullptr);
-  const cudaError_t our_null = ::cudaFuncGetAttributes(nullptr, nullptr);
+  const cudaError_t our_null = Forward<GetAttributesFn>("cudaFuncGetAttributes", nullptr, nullptr);
   EXPECT_EQ(static_cast<int>(our_null), static_cast<int>(official_null));
   EXPECT_NE(static_cast<int>(official_null), static_cast<int>(official_rc));
 }
@@ -247,8 +280,8 @@ TEST(CudartLaunch, ForwardsOccupancyQuery) {
   int our_blocks = -1;
 
   const cudaError_t official_rc = official(&official_blocks, nullptr, 128, 0);
-  const cudaError_t our_rc =
-      ::cudaOccupancyMaxActiveBlocksPerMultiprocessor(&our_blocks, nullptr, 128, 0);
+  const cudaError_t our_rc = Forward<OccupancyFn>(
+      "cudaOccupancyMaxActiveBlocksPerMultiprocessor", &our_blocks, nullptr, 128, size_t(0));
 
   EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
   EXPECT_EQ(our_blocks, official_blocks);
@@ -275,31 +308,34 @@ TEST(CudartLaunch, ForwardsKernelLaunchSymbols) {
   // __cudaLaunchKernel
   const cudaError_t official_internal_rc =
       official_internal(nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, 0, 0);
-  const cudaError_t our_internal_rc =
-      ::__cudaLaunchKernel(nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, 0, 0);
+  const cudaError_t our_internal_rc = Forward<InternalLaunchFn>(
+      "__cudaLaunchKernel", nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, size_t(0),
+      static_cast<cudaStream_t>(0));
   EXPECT_EQ(static_cast<int>(our_internal_rc), static_cast<int>(official_internal_rc));
   EXPECT_NE(static_cast<int>(our_internal_rc), static_cast<int>(cudaSuccess));
 
   // __cudaLaunchKernel_ptsz（per-thread 默认流变体）
   const cudaError_t official_ptsz_rc =
       official_internal_ptsz(nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, 0, 0);
-  const cudaError_t our_ptsz_rc =
-      ::__cudaLaunchKernel_ptsz(nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, 0, 0);
+  const cudaError_t our_ptsz_rc = Forward<InternalLaunchPtszFn>(
+      "__cudaLaunchKernel_ptsz", nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, size_t(0),
+      static_cast<cudaStream_t>(0));
   EXPECT_EQ(static_cast<int>(our_ptsz_rc), static_cast<int>(official_ptsz_rc));
   EXPECT_NE(static_cast<int>(our_ptsz_rc), static_cast<int>(cudaSuccess));
 
   // cudaLaunchKernel
   const cudaError_t official_public_rc =
       official_public(nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, 0, 0);
-  const cudaError_t our_public_rc =
-      ::cudaLaunchKernel(nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, 0, 0);
+  const cudaError_t our_public_rc = Forward<LaunchKernelFn>(
+      "cudaLaunchKernel", nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, size_t(0),
+      static_cast<cudaStream_t>(0));
   EXPECT_EQ(static_cast<int>(our_public_rc), static_cast<int>(official_public_rc));
   EXPECT_NE(static_cast<int>(our_public_rc), static_cast<int>(cudaSuccess));
 
   // cudaLaunchKernelExC（config 必须有效 —— 官方会解引用它）
   cudaLaunchConfig_t config = MakeLaunchConfig();
   const cudaError_t official_ex_rc = official_public_ex(&config, nullptr, nullptr);
-  const cudaError_t our_ex_rc = ::cudaLaunchKernelExC(&config, nullptr, nullptr);
+  const cudaError_t our_ex_rc = Forward<LaunchKernelExFn>("cudaLaunchKernelExC", &config, nullptr, nullptr);
   EXPECT_EQ(static_cast<int>(our_ex_rc), static_cast<int>(official_ex_rc));
   EXPECT_NE(static_cast<int>(our_ex_rc), static_cast<int>(cudaSuccess));
 }
@@ -316,10 +352,12 @@ TEST(CudartLaunch, CountsForwardedCalls) {
   const uint64_t before_launch = opencuda::forward::CallCount("__cudaLaunchKernel");
 
   for (int i = 0; i < 3; ++i) {
-    ::cudaFuncSetAttribute(nullptr, cudaFuncAttributeMaxDynamicSharedMemorySize, 1024);
+    Forward<SetAttributeFn>("cudaFuncSetAttribute", nullptr,
+                            cudaFuncAttributeMaxDynamicSharedMemorySize, 1024);
   }
   for (int i = 0; i < 2; ++i) {
-    ::__cudaLaunchKernel(nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, 0, 0);
+    Forward<InternalLaunchFn>("__cudaLaunchKernel", nullptr, dim3(1, 1, 1), dim3(1, 1, 1),
+                              nullptr, size_t(0), static_cast<cudaStream_t>(0));
   }
 
   EXPECT_EQ(opencuda::forward::CallCount("cudaFuncSetAttribute") - before_set,
@@ -403,15 +441,16 @@ TEST(CudartLaunch, ResolvesToOfficialRenamedCopy) {
 TEST(CudartLaunch, NoRealLibraryYieldsErrorCode) {
   const bool have_library = !PreparedRealCopyPath().empty();
 
-  const cudaError_t set_rc =
-      ::cudaFuncSetAttribute(nullptr, cudaFuncAttributeMaxDynamicSharedMemorySize, 1024);
+  const cudaError_t set_rc = Forward<SetAttributeFn>(
+      "cudaFuncSetAttribute", nullptr, cudaFuncAttributeMaxDynamicSharedMemorySize, 1024);
   EXPECT_NE(static_cast<int>(set_rc), static_cast<int>(cudaSuccess));
 
-  const cudaError_t launch_rc =
-      ::__cudaLaunchKernel(nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, 0, 0);
+  const cudaError_t launch_rc = Forward<InternalLaunchFn>(
+      "__cudaLaunchKernel", nullptr, dim3(1, 1, 1), dim3(1, 1, 1), nullptr, size_t(0),
+      static_cast<cudaStream_t>(0));
   EXPECT_NE(static_cast<int>(launch_rc), static_cast<int>(cudaSuccess));
 
-  const cudaError_t get_rc = ::cudaFuncGetAttributes(nullptr, nullptr);
+  const cudaError_t get_rc = Forward<GetAttributesFn>("cudaFuncGetAttributes", nullptr, nullptr);
   EXPECT_NE(static_cast<int>(get_rc), static_cast<int>(cudaSuccess));
 
   if (!have_library) {

@@ -102,6 +102,15 @@ class ForwardLibrary {
   // 已缓存的符号数量（单元测试用它验证「缓存确实命中」而不是每次都 dlsym）。
   size_t CachedSymbolCount() const;
 
+  // 某个符号当前是否已在缓存里。
+  //
+  // 为什么需要它：缓存是**进程级共享状态** —— 别的用例可能已经解析过同一符号。
+  // 单看「缓存总数 +1」这种相对量，无法区分「本次新增了一条」与
+  // 「本次命中了别人解析过的条目」→ 断言会依赖测试执行顺序。
+  // 有了这个查询，测试可以**显式声明前置条件**（该符号尚未被缓存），
+  // 从而让「首次解析必然 +1」成为确定性事实，而不是巧合。
+  bool IsCached(const char* symbol_name) const;
+
  private:
   // EnsureLoaded 的内部版本（调用方已持有 mutex_）。
   bool EnsureLoadedLocked();

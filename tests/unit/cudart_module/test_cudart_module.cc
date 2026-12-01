@@ -14,7 +14,7 @@
 // 【要测】**转发行为**（AGENTS.md §9.1 的单元测试层）：
 //   1. 出参**原样透传**：官方在错误路径上**不写**出参（出参保持哨兵值），
 //      我们也不能写；在成功路径上官方写了出参，我们必须**原样写回**；
-//   2. 返回值 / 错误码**原样透传**（含非 0 错误码）；
+//   2. 返回值 / 错误码**原样**透传（含非 0 错误码）；
 //   3. 调用被**计数**（转发层即覆盖率探针，§6.2）；
 //   4. 符号解析确实落到了**官方改名副本**（dladdr 反查，§5.3 的归属自检）；
 //   5. 解析失败时**不伪造成功**（返回错误码而不是 cudaSuccess）。
@@ -23,18 +23,32 @@
 //   由差分测试框架（E4）比对（§9.2）。本层只断言「我们转发的返回值 == 官方那份
 //   直接调用的返回值」，**不写死**任何官方错误码的数值。
 //
-// ── 为什么把被测实现「文本包含」进来 ───────────────────────────────────────
+// ── 为什么不再用「文本包含」把被测实现塞进测试单元 ──────────────────────────
 //
-// CMakeLists.txt 里单元测试目标只链接 `opencuda_core`（common + forward），
-// **没有**链接 `src/libcudart/**`（那是共享库 `opencuda_cudart` 的源）。
-// 本 Agent 的白名单不允许改 CMakeLists.txt，所以这里用 `#include` 把被测的
-// .cc 文本包含进来 —— 测的**就是交付的那份代码**，不是另写一遍的替身。
+// 【历史】本文件曾经用预处理指令把
+// `src/libcudart/module/module_func_config.cc`
+// `src/libcudart/module/module_func_lookup.cc`
+// `src/libcudart/module/module_func_query.cc`
+// 这三个**源文件**直接**文本包含**进测试单元。三个问题：
 //
-// ⚠️ 副作用（已知且可接受）：本测试二进制因此**自己导出**这 6 个符号。
-// 这与**生产形态完全一致** —— 替换官方库后，我们的 `libcudart.so.13` 就在
-// 全局作用域里提供同名符号。而且官方 libcudart 带 **SYMBOLIC** 动态标志
-// （实测 readelf -d：`(SYMBOLIC) 0x0`），它内部的引用**自绑定**，
-// 不会被本测试二进制劫持 → 不存在「转发转自己」的无限递归。
+//   1. **测的是源码，不是产物** —— 包含进来的是一份**副本**，
+//      与框架真正加载的 `libcudart.so.13` 里那一份**不是同一个东西**。
+//   2. **重复符号的定时炸弹** —— 单元测试目标（CMakeLists.txt 的
+//      `opencuda_unit_tests`）只链接 `opencuda_core`（common + forward），
+//      **不含** `src/libcudart/**`。一旦有人把 `src/libcudart/**` 加进
+//      单元测试目标，立刻变成 **duplicate symbol** 链接错误。
+//      这个坑「很隐蔽」：源码读着完全正常，只有在改构建配置时才炸。
+//   3. **测试二进制自己导出这 6 个符号** —— 生产形态与测试形态不一致。
+//
+// 【现在】改成与 memory / stream_event 两组一致的**双层**范式：
+//
+//   * **本文件**：走转发层的公开入口 `opencuda::forward::ForwardCudart`，
+//     复刻**转发链路**（解析 → 归属自检 → 计数 → 原样透传）——
+//     与 `src/libcudart/module/` 里那 6 个强实现的函数体**逐字同构**
+//     （`OPENCUDA_FORWARD_CUDA` 宏展开后即此）。
+//   * **test_cudart_module_product.cc**：直接 `dlopen` 本项目构建出来的
+//     `libcudart.so.13`，用 `dlsym` 取符号、用 `dladdr` 反查归属 ——
+//     验证「那 6 个强实现**真的进了产物**」「归属是**我们**而不是官方改名副本」。
 //
 // ── 前置条件 ───────────────────────────────────────────────────────────────
 //
@@ -73,6 +87,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "common/common_path.h"
 #include "forward/forward_dispatch.h"
@@ -80,11 +95,6 @@
 #include "forward/forward_manifest.h"
 #include "opencuda/opencuda_forward.h"
 #include "test_framework.h"
-
-// 被测实现（文本包含，理由见文件头）。
-#include "libcudart/module/module_func_config.cc"
-#include "libcudart/module/module_func_lookup.cc"
-#include "libcudart/module/module_func_query.cc"
 
 namespace {
 
@@ -94,6 +104,9 @@ constexpr char kCudartSoname[] = "libcudart.so.13";
 //
 // 用 decltype(&::符号) 取**官方头文件里那个声明**的类型 —— 不手抄签名，
 // 类型与官方实现逐字节一致（§5.3 的 ABI 零变更）。
+//
+// ⚠️ decltype 的操作数是**不求值**的 → 只取类型，不产生符号引用 →
+//    即使单元测试目标不链接 src/libcudart/**，也不会有未定义符号。
 using SetCacheConfigFn = decltype(&::cudaFuncSetCacheConfig);
 using GetNameFn = decltype(&::cudaFuncGetName);
 using GetParamInfoFn = decltype(&::cudaFuncGetParamInfo);
@@ -112,6 +125,18 @@ using SetSharedMemConfigFn = decltype(&::cudaFuncSetSharedMemConfig);
 using LibraryLoadDataFn = decltype(&::cudaLibraryLoadData);
 using LibraryGetKernelFn = decltype(&::cudaLibraryGetKernel);
 using LibraryUnloadFn = decltype(&::cudaLibraryUnload);
+
+// 「我们那份」：走转发层的公开入口。
+//
+// 与 src/libcudart/module/ 里 OPENCUDA_FORWARD_CUDA 宏展开后的调用完全一致：
+//   ForwardCudart<Fn>(symbol, args...) = ResolveAs + ForwardCall
+//
+// 解析失败时它返回**官方的错误码** 500（cudaErrorSymbolNotFound），
+// 绝不返回 cudaSuccess（§5.3「不要伪造成功」）。
+template <typename Fn, typename... Args>
+cudaError_t Forward(const char* symbol, Args&&... args) {
+  return opencuda::forward::ForwardCudart<Fn>(symbol, std::forward<Args>(args)...);
+}
 
 // 手写的最小 PTX：一个带**一个 u32 参数**的 kernel。
 //
@@ -165,7 +190,12 @@ Fn OfficialSymbol(const char* name) {
   if (handle == nullptr) {
     return nullptr;
   }
-  return reinterpret_cast<Fn>(dlsym(handle, name));
+  dlerror();
+  void* address = dlsym(handle, name);
+  if (address == nullptr) {
+    return nullptr;
+  }
+  return reinterpret_cast<Fn>(address);
 }
 
 // dladdr 反查：地址属于哪个共享对象文件。
@@ -270,7 +300,7 @@ TEST(CudartModule, ForwardsFuncGetNameOutParam) {
 
   // 我们这一侧（走转发层）。
   const char* our_name = reinterpret_cast<const char*>(kOutSentinel);
-  const cudaError_t our_rc = ::cudaFuncGetName(&our_name, kernel);
+  const cudaError_t our_rc = Forward<GetNameFn>("cudaFuncGetName", &our_name, kernel);
 
   // 返回值原样透传。
   EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
@@ -308,7 +338,8 @@ TEST(CudartModule, ForwardsFuncGetParamInfoOutParams) {
 
   size_t our_offset = static_cast<size_t>(kOutSentinel);
   size_t our_size = static_cast<size_t>(kOutSentinel);
-  const cudaError_t our_rc = ::cudaFuncGetParamInfo(kernel, 0, &our_offset, &our_size);
+  const cudaError_t our_rc =
+      Forward<GetParamInfoFn>("cudaFuncGetParamInfo", kernel, size_t(0), &our_offset, &our_size);
 
   EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
 
@@ -340,7 +371,8 @@ TEST(CudartModule, ForwardsFuncGetParamInfoOutParams) {
     size_t our_bad_offset = static_cast<size_t>(kOutSentinel);
     size_t our_bad_size = static_cast<size_t>(kOutSentinel);
     const cudaError_t our_bad_rc =
-        ::cudaFuncGetParamInfo(kernel, 1, &our_bad_offset, &our_bad_size);
+        Forward<GetParamInfoFn>("cudaFuncGetParamInfo", kernel, size_t(1), &our_bad_offset,
+                                &our_bad_size);
 
     EXPECT_EQ(static_cast<int>(our_bad_rc), static_cast<int>(official_bad_rc));
     // 出参在越界路径上必须保持哨兵（官方不写，我们也不能写）。
@@ -376,7 +408,7 @@ TEST(CudartModule, DoesNotFabricateOutParamsOnErrorPath) {
   // ── cudaFuncGetName：出参为 NULL ──
   {
     const cudaError_t official_rc = official_name_fn(nullptr, nullptr);
-    const cudaError_t our_rc = ::cudaFuncGetName(nullptr, nullptr);
+    const cudaError_t our_rc = Forward<GetNameFn>("cudaFuncGetName", nullptr, nullptr);
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     // 非 0 错误码不能被改写成成功（§5.3「不要伪造成功」）。
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
@@ -387,7 +419,7 @@ TEST(CudartModule, DoesNotFabricateOutParamsOnErrorPath) {
     const char* official_name = reinterpret_cast<const char*>(kOutSentinel);
     const cudaError_t official_rc = official_name_fn(&official_name, nullptr);
     const char* our_name = reinterpret_cast<const char*>(kOutSentinel);
-    const cudaError_t our_rc = ::cudaFuncGetName(&our_name, nullptr);
+    const cudaError_t our_rc = Forward<GetNameFn>("cudaFuncGetName", &our_name, nullptr);
 
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
@@ -405,7 +437,9 @@ TEST(CudartModule, DoesNotFabricateOutParamsOnErrorPath) {
 
     size_t our_offset = static_cast<size_t>(kOutSentinel);
     size_t our_size = static_cast<size_t>(kOutSentinel);
-    const cudaError_t our_rc = ::cudaFuncGetParamInfo(nullptr, 0, &our_offset, &our_size);
+    const cudaError_t our_rc =
+        Forward<GetParamInfoFn>("cudaFuncGetParamInfo", nullptr, size_t(0), &our_offset,
+                                &our_size);
 
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
@@ -437,7 +471,8 @@ TEST(CudartModule, ForwardsFuncSetConfigArguments) {
   // 非法 func：官方与我们的结果必须一致，且非 0。
   {
     const cudaError_t official_rc = official_cache(nullptr, cudaFuncCachePreferNone);
-    const cudaError_t our_rc = ::cudaFuncSetCacheConfig(nullptr, cudaFuncCachePreferNone);
+    const cudaError_t our_rc =
+        Forward<SetCacheConfigFn>("cudaFuncSetCacheConfig", nullptr, cudaFuncCachePreferNone);
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
   }
@@ -445,7 +480,8 @@ TEST(CudartModule, ForwardsFuncSetConfigArguments) {
   if (have_kernel) {
     // 合法 func：官方成功，我们也要成功（不能把成功变成失败）。
     const cudaError_t official_rc = official_cache(kernel, cudaFuncCachePreferShared);
-    const cudaError_t our_rc = ::cudaFuncSetCacheConfig(kernel, cudaFuncCachePreferShared);
+    const cudaError_t our_rc =
+        Forward<SetCacheConfigFn>("cudaFuncSetCacheConfig", kernel, cudaFuncCachePreferShared);
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
 
@@ -473,7 +509,9 @@ TEST(CudartModule, ForwardsFuncSetSharedMemConfigArguments) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     const cudaError_t official_rc = official_shared(nullptr, cudaSharedMemBankSizeDefault);
-    const cudaError_t our_rc = ::cudaFuncSetSharedMemConfig(nullptr, cudaSharedMemBankSizeDefault);
+    const cudaError_t our_rc =
+        Forward<SetSharedMemConfigFn>("cudaFuncSetSharedMemConfig", nullptr,
+                                     cudaSharedMemBankSizeDefault);
 #pragma GCC diagnostic pop
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
@@ -483,7 +521,8 @@ TEST(CudartModule, ForwardsFuncSetSharedMemConfigArguments) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     const cudaError_t official_rc = official_shared(kernel, cudaSharedMemBankSizeFourByte);
-    const cudaError_t our_rc = ::cudaFuncSetSharedMemConfig(kernel, cudaSharedMemBankSizeFourByte);
+    const cudaError_t our_rc = Forward<SetSharedMemConfigFn>(
+        "cudaFuncSetSharedMemConfig", kernel, cudaSharedMemBankSizeFourByte);
 #pragma GCC diagnostic pop
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
@@ -502,7 +541,7 @@ TEST(CudartModule, ForwardsGetFuncBySymbolOutParam) {
   // ── 出参为 NULL ──
   {
     const cudaError_t official_rc = official(nullptr, nullptr);
-    const cudaError_t our_rc = ::cudaGetFuncBySymbol(nullptr, nullptr);
+    const cudaError_t our_rc = Forward<GetFuncBySymbolFn>("cudaGetFuncBySymbol", nullptr, nullptr);
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
   }
@@ -513,7 +552,7 @@ TEST(CudartModule, ForwardsGetFuncBySymbolOutParam) {
     const cudaError_t official_rc = official(&official_fn, nullptr);
 
     cudaFunction_t our_fn = reinterpret_cast<cudaFunction_t>(kOutSentinel);
-    const cudaError_t our_rc = ::cudaGetFuncBySymbol(&our_fn, nullptr);
+    const cudaError_t our_rc = Forward<GetFuncBySymbolFn>("cudaGetFuncBySymbol", &our_fn, nullptr);
 
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
@@ -535,7 +574,8 @@ TEST(CudartModule, ForwardsLibraryGetUnifiedFunctionOutParam) {
   // ── 出参为 NULL ──
   {
     const cudaError_t official_rc = official(nullptr, nullptr, nullptr);
-    const cudaError_t our_rc = ::cudaLibraryGetUnifiedFunction(nullptr, nullptr, nullptr);
+    const cudaError_t our_rc =
+        Forward<LibraryGetUnifiedFn>("cudaLibraryGetUnifiedFunction", nullptr, nullptr, nullptr);
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
   }
@@ -546,7 +586,8 @@ TEST(CudartModule, ForwardsLibraryGetUnifiedFunctionOutParam) {
     const cudaError_t official_rc = official(&official_fptr, nullptr, "opencuda_module_probe");
 
     void* our_fptr = reinterpret_cast<void*>(kOutSentinel);
-    const cudaError_t our_rc = ::cudaLibraryGetUnifiedFunction(&our_fptr, nullptr, "opencuda_module_probe");
+    const cudaError_t our_rc = Forward<LibraryGetUnifiedFn>(
+        "cudaLibraryGetUnifiedFunction", &our_fptr, nullptr, "opencuda_module_probe");
 
     EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
     EXPECT_NE(static_cast<int>(our_rc), static_cast<int>(cudaSuccess));
@@ -573,16 +614,17 @@ TEST(CudartModule, CountsForwardedCalls) {
   before_shared = opencuda::forward::CallCount("cudaFuncSetSharedMemConfig");
 #pragma GCC diagnostic pop
 
-  ::cudaFuncSetCacheConfig(nullptr, cudaFuncCachePreferNone);
-  ::cudaFuncSetCacheConfig(nullptr, cudaFuncCachePreferNone);
+  Forward<SetCacheConfigFn>("cudaFuncSetCacheConfig", nullptr, cudaFuncCachePreferNone);
+  Forward<SetCacheConfigFn>("cudaFuncSetCacheConfig", nullptr, cudaFuncCachePreferNone);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  ::cudaFuncSetSharedMemConfig(nullptr, cudaSharedMemBankSizeDefault);
+  Forward<SetSharedMemConfigFn>("cudaFuncSetSharedMemConfig", nullptr,
+                                cudaSharedMemBankSizeDefault);
 #pragma GCC diagnostic pop
-  ::cudaFuncGetName(nullptr, nullptr);
-  ::cudaFuncGetParamInfo(nullptr, 0, nullptr, nullptr);
-  ::cudaGetFuncBySymbol(nullptr, nullptr);
-  ::cudaLibraryGetUnifiedFunction(nullptr, nullptr, nullptr);
+  Forward<GetNameFn>("cudaFuncGetName", nullptr, nullptr);
+  Forward<GetParamInfoFn>("cudaFuncGetParamInfo", nullptr, size_t(0), nullptr, nullptr);
+  Forward<GetFuncBySymbolFn>("cudaGetFuncBySymbol", nullptr, nullptr);
+  Forward<LibraryGetUnifiedFn>("cudaLibraryGetUnifiedFunction", nullptr, nullptr, nullptr);
 
   EXPECT_EQ(opencuda::forward::CallCount("cudaFuncSetCacheConfig") - before_cache,
             static_cast<uint64_t>(2));
@@ -669,13 +711,18 @@ TEST(CudartModule, NoRealLibraryYieldsErrorCode) {
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  const cudaError_t shared_rc = ::cudaFuncSetSharedMemConfig(nullptr, cudaSharedMemBankSizeDefault);
+  const cudaError_t shared_rc =
+      Forward<SetSharedMemConfigFn>("cudaFuncSetSharedMemConfig", nullptr,
+                                    cudaSharedMemBankSizeDefault);
 #pragma GCC diagnostic pop
-  const cudaError_t cache_rc = ::cudaFuncSetCacheConfig(nullptr, cudaFuncCachePreferNone);
-  const cudaError_t name_rc = ::cudaFuncGetName(nullptr, nullptr);
-  const cudaError_t param_rc = ::cudaFuncGetParamInfo(nullptr, 0, nullptr, nullptr);
-  const cudaError_t by_symbol_rc = ::cudaGetFuncBySymbol(nullptr, nullptr);
-  const cudaError_t unified_rc = ::cudaLibraryGetUnifiedFunction(nullptr, nullptr, nullptr);
+  const cudaError_t cache_rc =
+      Forward<SetCacheConfigFn>("cudaFuncSetCacheConfig", nullptr, cudaFuncCachePreferNone);
+  const cudaError_t name_rc = Forward<GetNameFn>("cudaFuncGetName", nullptr, nullptr);
+  const cudaError_t param_rc =
+      Forward<GetParamInfoFn>("cudaFuncGetParamInfo", nullptr, size_t(0), nullptr, nullptr);
+  const cudaError_t by_symbol_rc = Forward<GetFuncBySymbolFn>("cudaGetFuncBySymbol", nullptr, nullptr);
+  const cudaError_t unified_rc =
+      Forward<LibraryGetUnifiedFn>("cudaLibraryGetUnifiedFunction", nullptr, nullptr, nullptr);
 
   EXPECT_NE(static_cast<int>(shared_rc), static_cast<int>(cudaSuccess));
   EXPECT_NE(static_cast<int>(cache_rc), static_cast<int>(cudaSuccess));

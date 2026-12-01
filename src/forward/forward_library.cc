@@ -164,6 +164,14 @@ size_t ForwardLibrary::CachedSymbolCount() const {
   return symbols_.size();
 }
 
+bool ForwardLibrary::IsCached(const char* symbol_name) const {
+  if (symbol_name == nullptr) {
+    return false;
+  }
+  std::lock_guard<std::mutex> guard(mutex_);
+  return symbols_.find(symbol_name) != symbols_.end();
+}
+
 ForwardLibrary* GetLibrary(const std::string& soname) {
   std::lock_guard<std::mutex> guard(LoaderTableMutex());
   auto& table = LoaderTable();

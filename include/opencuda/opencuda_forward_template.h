@@ -117,6 +117,22 @@
 #define OPENCUDA_FORWARD_CUDA(sym, ...)                                         \
   ::opencuda::forward::ForwardCudart<decltype(&::sym)>(#sym, __VA_ARGS__)
 
+// ── 变体：**无参**函数 ───────────────────────────────────────────────────────
+//
+//     extern "C" cudaError_t cudaDeviceSynchronize(void) {
+//       return OPENCUDA_FORWARD_CUDA_NOARG(cudaDeviceSynchronize);
+//     }
+//
+// ⚠️ **为什么需要单独的宏**：`OPENCUDA_FORWARD_CUDA` 展开成
+//    `ForwardCudart<...>(#sym, __VA_ARGS__)`，而 `__VA_ARGS__` 为空时
+//    会产生**尾逗号** → `expected primary-expression before ')' token`
+//    （device 组实测踩到）。
+//
+// 放在这里而不是让每个 Agent 在自己的文件里定义 —— 那会造成**同名宏重复定义**
+//（device 组曾在两个文件里各写一份），且下一个实现无参符号的 Agent 还要再踩一次。
+#define OPENCUDA_FORWARD_CUDA_NOARG(sym)                                        \
+  ::opencuda::forward::ForwardCudart<decltype(&::sym)>(#sym)
+
 // ── 变体：转发到非 libcudart 的库（cuBLAS / cuDNN 等，M2/M3 用）───────────────
 //
 //     extern "C" cublasStatus_t cublasSgemm(...) {
