@@ -177,33 +177,45 @@ fi
 
 # R3 —— 宿主驱动栈永不被替换或挂载覆盖
 #
-#  ⚠️ WSL 下的一个反直觉点：容器里**出现** /usr/lib/wsl/... 是**正常**的 ——
-#     nvidia-container-runtime 正是把宿主驱动注入到那里，GPU 才能用。
-#     所以「路径存在」不是红线被破。真正要防的是两件事：
-#       (a) 我们自己用 bind-mount 把宿主驱动栈**覆盖**掉了；
-#       (b) 本实现**顶替**了 libcuda.so.1（本实现只该动用户态 toolkit，不该动驱动）。
-host_stack=0
-for d in /usr/lib/wsl/lib /usr/lib/wsl/drivers; do
-    [ -e "$d" ] && host_stack=1
-done
+#  ⚠️ WSL 下的关键事实：容器里**出现** /usr/lib/wsl/... 与对应的 /proc/mounts 条目都是
+#     **正常**的 —— nvidia-container-runtime 正是用挂载把宿主驱动注入进来的
+#     （9p / overlay，aname=drivers），没有它 GPU 就用不了。
+#     所以「路径存在」或「有挂载」都**不是**红线被破。真正要防的是两件事：
+#       (a) 那些挂载的**源**来自我们可控的路径 → 说明是我们自己把宿主驱动栈盖住了；
+#       (b) libcuda.so.1 解析到了本实现的安装点 → 本实现绝不能顶替驱动。
+our_paths="/opt/opencuda ${OPENCUDA_REPO:-} ${OPENCUDA_BUILD_DIR:-} ${OPENCUDA_BUILD_HOST_DIR:-}"
 shadowed=0
+shadow_src=""
 if [ -r /proc/mounts ]; then
-    if grep -qE '[[:space:]]/usr/lib/wsl(/|[[:space:]])' /proc/mounts 2>/dev/null; then
-        shadowed=1
-    fi
+    while read -r src tgt rest; do
+        case "$tgt" in
+            /usr/lib/wsl|/usr/lib/wsl/*) ;;
+            *) continue ;;
+        esac
+        for p in $our_paths; do
+            [ -n "$p" ] || continue
+            case "$src" in
+                "$p"|"$p"/*) shadowed=1; shadow_src="$src -> $tgt"; break ;;
+            esac
+        done
+        [ "$shadowed" -eq 1 ] && break
+    done < /proc/mounts
 fi
 impl_shadow=0
 case "${cuda_path:-}" in
     /opt/opencuda/*) impl_shadow=1 ;;
 esac
 if [ "$shadowed" -eq 1 ]; then
-    err "红线 R3 被破：宿主驱动栈被 bind-mount 覆盖了"
-    grep -E '[[:space:]]/usr/lib/wsl(/|[[:space:]])' /proc/mounts 2>/dev/null | sed 's/^/      /'
+    err "红线 R3 被破：宿主驱动栈被我们自己的路径 bind-mount 覆盖了"
+    dim "  ${shadow_src}"
 elif [ "$impl_shadow" -eq 1 ]; then
     err "红线 R3 被破：libcuda.so.1 解析到了本实现的安装点（${cuda_path}）—— 本实现绝不能顶替驱动"
 else
-    ok "红线 R3：宿主驱动栈未被挂载覆盖，libcuda.so.1 仍解析到宿主注入路径"
-    [ "$host_stack" -eq 1 ] && dim "  （容器里有 /usr/lib/wsl/... 是 WSL 下 runtime 注入的正常现象，非违规）"
+    ok "红线 R3：宿主驱动栈未被我们的路径挂载覆盖，libcuda.so.1 仍解析到宿主注入路径"
+    if [ -d /usr/lib/wsl/drivers ] || [ -d /usr/lib/wsl/lib ]; then
+        dim "  （容器里有 /usr/lib/wsl/... 及其挂载条目，是 nvidia-container-runtime 在 WSL 下"
+        dim "    注入宿主驱动的正常现象 —— 源不是我们的路径，故非违规）"
+    fi
 fi
 
 # ── 5. 汇总 ─────────────────────────────────────────────────────────────────
