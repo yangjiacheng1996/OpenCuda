@@ -1,0 +1,123 @@
+# OpenCuda · 版本锁定清单（机器可读）
+#
+# 分支：13_0 · CUDA Toolkit：13.0
+# 实测日期：2026-12-01
+# 实测环境：WSL2 `Ubuntu-24.04` 发行版（Ubuntu 24.04.5 LTS，systemd 已开）
+#           / 宿主 Windows + RTX 4070 Laptop（Ada sm_89，8188 MiB）/ 驱动 617.14
+#
+# 用途：
+#   - `source docs/versions/manifest.lock` 可直接把它读成 shell 变量
+#   - CI / E2 的 Dockerfile / E3 的采集配置 / E4 的差分配置都从这里取版本号，
+#     避免同一个版本号在多处漂移（AGENTS.md §6.2「测试资产要固定」）。
+#
+# 格式：每行 `key=value`，行尾以 `# source:` 注释写明**实测命令**。
+# 值里不含未转义的 shell 特殊字符，可直接 `source`。
+#
+# 约定：`replaceable_libraries` 里的 `$SITE` 占位符 = <venv>/lib/python3.12/site-packages
+#       （消费方自行替换；相对路径形式见 replaceable_libdirs）。
+#
+# ⚠️ 本文件只记录**实测值**。任何一条变了都要同步改 VERSIONS.md 与 BASELINE.md。
+#
+# ── CUDA Toolkit ───────────────────────────────────────────────────────────
+cuda_toolkit=13.0                              # source: /usr/local/cuda-13.0/bin/nvcc --version → "release 13.0, V13.0.88"
+cuda_toolkit_version=13.0.3-1                  # source: dpkg-query -W -f='${Version}' cuda-toolkit-13-0 → "13.0.3-1"
+cuda_toolkit_prefix=/usr/local/cuda-13.0       # source: ls -ld /usr/local/cuda-13.0（/usr/local/cuda → /etc/alternatives/cuda 符号链接）
+cuda_compat_version=580.196.11-1ubuntu1        # source: dpkg-query -W -f='${Version}' cuda-compat-13-0 → "580.196.11-1ubuntu1"
+nvcc_version=13.0.88                           # source: /usr/local/cuda-13.0/bin/nvcc --version | tail -2 → "release 13.0, V13.0.88"
+cudart_version=13.0.96-1                       # source: dpkg-query -W -f='${Version}' cuda-cudart-13-0 → "13.0.96-1"（soname libcudart.so.13.0.96）
+#
+# ── 工具链 ─────────────────────────────────────────────────────────────────
+gcc_version=13.3.0                             # source: gcc --version | head -1 → "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+gxx_version=13.3.0                             # source: g++ --version | head -1 → "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+cmake_version=3.28.3                           # source: cmake --version | head -1 → "cmake version 3.28.3"
+ninja_version=1.11.1                           # source: ninja --version → "1.11.1"
+make_version=4.3                               # source: make --version | head -1 → "GNU Make 4.3"
+python_version=3.12.3                          # source: python3 --version → "Python 3.12.3"
+pip_version=24.0                               # source: python3 -m ensurepip --version → "pip 24.0"（系统 pip；venv 内 pip 由 ensurepip 提供）
+#
+# ── 容器 ───────────────────────────────────────────────────────────────────
+docker_version=29.10.1                         # source: docker --version → "Docker version 29.10.1, build c48360f"
+container_toolkit_version=1.20.2               # source: nvidia-ctk --version → "NVIDIA Container Toolkit CLI version 1.20.2"
+docker_apt_mirror=https://mirrors.aliyun.com/docker-ce/linux/ubuntu  # source: grep URIs /etc/apt/sources.list.d/docker.sources（Suites: noble / Components: stable）
+docker_registry_mirror=https://docker.1ms.run  # source: cat /etc/docker/daemon.json → registry-mirrors 数组（实测 token 流程通，manifest HTTP 200，blob ≈ 564 KB/s）
+#
+# ── 驱动与 GPU ─────────────────────────────────────────────────────────────
+driver_version=617.14                          # source: nvidia-smi（宿主 Windows 与 WSL 内各一次）→ 宿主 driver 617.14
+driver_kmd_version=617.14                      # source: nvidia-smi | head -4（WSL 内）→ "KMD Version: 617.14"
+driver_cuda_umd_version=13.4                   # source: nvidia-smi | head -4（WSL 内）→ "CUDA UMD Version: 13.4"（向下兼容运行 CUDA 13.0 运行时）
+gpu_name=NVIDIA_GeForce_RTX_4070_Laptop_GPU   # source: nvidia-smi --query-gpu=name → "NVIDIA GeForce RTX 4070 Laptop GPU"（下划线以便 source）
+gpu_arch=sm_89                                 # source: nvidia-smi --query-gpu=compute_cap → "8.9" → Ada Lovelace = sm_89
+gpu_compute_cap=8.9                            # source: nvidia-smi --query-gpu=compute_cap → "8.9"
+gpu_vram_mib=8188                              # source: nvidia-smi --query-gpu=memory.total → "8188 MiB"
+gpu_min_arch=sm_75                              # source: CUDA 13.0 Release Notes —— 离线编译下限已移除 Maxwell / Pascal / Volta
+gpu_max_arch=sm_120                             # source: CUDA 13.0 支持的算力上限
+#
+# ── 操作系统 ───────────────────────────────────────────────────────────────
+os_id=ubuntu                                   # source: . /etc/os-release && echo $ID → "ubuntu"
+os_version=24.04.5                             # source: . /etc/os-release && echo $VERSION_ID → "24.04"（完整版本 24.04.5 LTS）
+os_pretty=Ubuntu_24.04.5_LTS                   # source: . /etc/os-release && echo $PRETTY_NAME → "Ubuntu 24.04.5 LTS"（下划线以便 source）
+wsl_distro=Ubuntu-24.04                        # source: wsl -l -v → "Ubuntu-24.04  Running  2"（专用发行版；Ubuntu-26.04 是用户日常环境，不得改动）
+wsl_systemd=true                               # source: cat /etc/wsl.conf → "[boot] systemd=true"
+wsl_driver_libcuda_dir=/usr/lib/wsl/drivers/nvcvi.inf_amd64_de1e40aabfb30afd  # source: ls -d /usr/lib/wsl/drivers/*/ → nvcvi.inf_amd64_de1e40aabfb30afd（宿主驱动包投放的真实 Driver API，762 个 cu* 符号）
+#
+# ── 框架 ───────────────────────────────────────────────────────────────────
+torch_version=2.14.1+cu130                     # source: https://download.pytorch.org/whl/cu130/torch/ 索引 + wheel METADATA → "Version: 2.14.1+cu130"
+torch_index_url=https://download.pytorch.org/whl/cu130  # source: 该索引是 torch cu130 变体的唯一来源（实测 cp312/linux_x86_64 wheel 存在）
+torch_cuda_toolkit_pkg=13.0.3                  # source: torch METADATA → "Requires-Dist: cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.0.3"
+cudnn_version=9.24.0.43                        # source: torch METADATA → "Requires-Dist: nvidia-cudnn-cu13==9.24.0.43"（提供 libcudnn.so.9）
+nccl_version=2.30.7                            # source: torch METADATA → "Requires-Dist: nvidia-nccl-cu13==2.30.7"（提供 libnccl.so.2）
+cusparselt_version=0.8.1                       # source: torch METADATA → "Requires-Dist: nvidia-cusparselt-cu13==0.8.1"
+nvshmem_version=3.4.5                          # source: torch METADATA → "Requires-Dist: nvidia-nvshmem-cu13==3.4.5"
+triton_version=3.8.0                           # source: torch METADATA → "Requires-Dist: triton~=3.8.0"
+cuda_bindings_min=13.0.3                       # source: torch METADATA → "Requires-Dist: cuda-bindings<14,>=13.0.3"
+tensorflow_version=none                        # source: https://pypi.org/pypi/tensorflow/2.22.0/json → requires_dist 全为 nvidia-*-cu12 且约束 <13.0 → 不支持 CUDA 13
+jax_version=none                               # source: https://pypi.org/pypi/jax-cuda13-plugin/json → 0.12.1 存在，但 XLA 融合会掩盖底层 CUDA 调用 → 不纳入基线
+#
+# ── apt / PyPI 源 ──────────────────────────────────────────────────────────
+apt_mirror=https://mirrors.aliyun.com/ubuntu/  # source: grep URIs /etc/apt/sources.list.d/ubuntu.sources（实测 1.92 MB/s；官方 archive.ubuntu.com 仅 100 KB/s）
+apt_mirror_backup=/etc/apt/sources.list.d/ubuntu.sources.bak  # source: ls -l /etc/apt/sources.list.d/ubuntu.sources.bak → 换源前的原始 deb822 备份
+cuda_apt_repo=https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/  # source: cat /etc/apt/sources.list.d/cuda-ubuntu2404-x86_64.list（CUDA 13.0 只存在于 ubuntu2404 源）
+cuda_keyring_version=1.1-1                    # source: dpkg-query -W -f='${Version}' cuda-keyring → "1.1-1"
+cuda_keyring_url=https://developer.download.nvidia.cn/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb  # source: 实测走中国 CDN（301 → .cn），下载速度 ≈ 2.2 MB/s
+container_toolkit_apt_repo=same_as_cuda_apt_repo  # source: nvidia-container-toolkit 1.20.2-1 就在同一个 ubuntu2404 源里，不必访问 nvidia.github.io（实测仅 192 KB/s）
+pypi_index=https://pypi.org/simple             # source: 默认 PyPI 实测 1.05 MB/s；国内镜像 aliyun 2.23 MB/s / tuna 1.49 MB/s（按需临时指定，不改全局配置）
+pypi_mirror=https://mirrors.aliyun.com/pypi/simple  # source: curl -o /dev/null -w '%{speed_download}' https://mirrors.aliyun.com/pypi/simple/numpy/ → 2.23 MB/s
+#
+# ── 镜像（E2 的输入；上游**没有**小版本别名标签）─────────────────────────
+container_base_image=ubuntu:24.04              # source: 官方 nvidia/cuda 镜像 3.97 GB 拉不动（blob ≈ 564 KB/s）→ 改为本地构建，基础镜像仅 29.8 MB
+container_cuda_tag=13.0.3-devel-ubuntu24.04    # source: GET /v2/nvidia/cuda/manifests/13.0.3-devel-ubuntu24.04 → HTTP 200（amd64 digest sha256:7d56ebe2…f59119c，14 层，压缩后 3973.7 MB）
+container_cuda_tag_forbidden=13.0-devel-ubuntu24.04  # source: GET /v2/nvidia/cuda/manifests/13.0-devel-ubuntu24.04 → HTTP 404 unknown tag（上游 2177 个标签中无任何 13.x-devel-* 小版本别名）
+container_image_local=opencuda:13.0            # source: 本地构建产物名（由 E2 的 Dockerfile 产出，docker build -t opencuda:13.0 .）
+#
+# ── 红线断言用的期望值（scripts/setup_env.sh --check 会核对）────────────────
+assert_no_kernel_driver_packages=nvidia-open,nvidia-dkms,cuda-drivers,nvidia-driver  # source: dpkg-query -W -f='${Package} ${db:Status-Status}' → 实测输出为空（干净）；cuda-toolkit-13-0 的依赖闭包不含这些包
+assert_compat_dir=/usr/local/cuda-13.0/compat  # source: ls -ld /usr/local/cuda-13.0/compat → 存在但**不得**进库搜索路径（其中的原生 Linux libcuda 会盖掉 WSL 的 loader）
+assert_expected_libcuda=/usr/lib/wsl/lib/libcuda.so.1  # source: ldconfig -p | grep libcuda.so.1 → "libcuda.so.1 (libc6,x86-64) => /usr/lib/wsl/lib/libcuda.so.1"（WSL loader shim；真实 Driver API 在 nvcvi.inf_amd64_* 目录）
+assert_torch_needed_soname=libcudart.so.13     # source: readelf -d libtorch_cuda.so | grep NEEDED → 含 libcudart.so.13（11 个 CUDA 库全是动态链接；nm -D 导出 0 个本地 cudart 符号）
+assert_nvcc_cudart_linkage=static_by_default   # source: nvcc 默认静态链接 cudart（readelf -d 无 libcudart.so.13 的 NEEDED 条目）→ 自编译的 .cu 必须加 -cudart shared
+#
+# ── 官方 CUDA 库的真实落位（pip 包，不是 apt、不是镜像）───────────────────
+cuda_lib_source=pip:nvidia/cu13/lib            # source: readelf -d libtorch_cuda.so | grep RPATH → "$ORIGIN/../../nvidia/{cudnn,nvshmem,nccl,cusparselt,cu13}/lib:$ORIGIN"；$ORIGIN=<venv>/lib/python3.12/site-packages/torch/lib
+replaceable_libdirs=nvidia/cu13/lib,nvidia/cudnn/lib,nvidia/nccl/lib,nvidia/cusparselt/lib,nvidia/nvshmem/lib  # source: 同上 RPATH（相对 <venv>/lib/python3.12/site-packages/）→ PyTorch 真正加载的官方 CUDA 库所在目录
+replaceable_libdirs_base=venv_site_packages    # source: RPATH 的 $ORIGIN 向上两级即为 site-packages/ → "nvidia/cu13/lib" 等路径都相对于它
+site_packages_rel=lib/python3.12/site-packages  # source: RPATH 的 $ORIGIN = <venv>/lib/python3.12/site-packages/torch/lib，向上两级即本值
+opencuda_venv_default=opencuda-venv           # source: scripts/setup_env.sh 的 VENV_DIR 默认值（$HOME/opencuda-venv，可用 OPENCUDA_VENV 覆盖）
+replaceable_libraries='$SITE/nvidia/cu13/lib/libcudart.so.13,$SITE/nvidia/cu13/lib/libcublas.so.13,$SITE/nvidia/cu13/lib/libcublasLt.so.13,$SITE/nvidia/cu13/lib/libcufft.so.12,$SITE/nvidia/cu13/lib/libcurand.so.10,$SITE/nvidia/cu13/lib/libcusparse.so.12,$SITE/nvidia/cu13/lib/libcusolver.so.12,$SITE/nvidia/cu13/lib/libcufile.so.0,$SITE/nvidia/cu13/lib/libnvrtc.so.13,$SITE/nvidia/cu13/lib/libnvjitlink.so.13,$SITE/nvidia/cu13/lib/libnvtx.so.13,$SITE/nvidia/cu13/lib/libcupti.so.13,$SITE/nvidia/cudnn/lib/libcudnn.so.9,$SITE/nvidia/nccl/lib/libnccl.so.2,$SITE/nvidia/cusparselt/lib/libcusparseLt.so.0'  # source: readelf -d libtorch_cuda.so | grep NEEDED → 11 个 CUDA 库 + libtorch_nvshmem.so；$SITE = <venv>/lib/python3.12/site-packages
+non_replaceable_libraries='/usr/lib/wsl/lib/libcuda.so.1,/usr/lib/wsl/drivers/nvcvi.inf_amd64_*/libcuda.so.1.1,/usr/lib/wsl/drivers/nvcvi.inf_amd64_*/libnvidia-ptxjitcompiler.so.1,/usr/lib/wsl/drivers/nvcvi.inf_amd64_*/libnvidia-nvvm.so.4'  # source: ls /usr/lib/wsl/drivers/nvcvi.inf_amd64_*/ → 真实 Driver API（762 个 cu* 符号）+ PTX JIT + GSP 固件；Compat 层永不替换
+replaceable_lib_sonames='libcudart.so.13 libcublas.so.13 libcublasLt.so.13 libcufft.so.12 libcurand.so.10 libcusparse.so.12 libcusolver.so.12 libcufile.so.0 libnvrtc.so.13 libnvjitlink.so.13 libnvtx.so.13 libcupti.so.13 libcudnn.so.9 libnccl.so.2 libcusparseLt.so.0'  # source: readelf -d libtorch_cuda.so | grep NEEDED（与 replaceable_libraries 一一对应；空格分隔便于 shell for 循环）
+# 下面这组是 pip granular 包与 apt 包的**逐个版本对齐**（同一套 CUDA 13.0.3 构建）
+cuda_toolkit_pip_meta_pkg=cuda-toolkit         # source: torch METADATA → "Requires-Dist: cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.0.3"（纯 meta 包，py2.py3-none-any.whl，0.0 MB）
+cuda_toolkit_pip_meta_version=13.0.3           # source: 同上；PEP440 下 13.0.3 与 13.0.3.0 等价（实测 packaging 判定 13.0.3.0 in ==13.0.3 → True）
+nvidia_cuda_runtime_version=13.0.96            # source: dpkg-query -W -f='${Version}' cuda-cudart-13-0 → "13.0.96-1"（对应 pip nvidia-cuda-runtime 13.0.96）
+nvidia_cublas_version=13.1.1.3                 # source: dpkg-query -W -f='${Version}' libcublas-13-0 → "13.1.1.3-1"（对应 pip nvidia-cublas 13.1.1.3）
+nvidia_cufft_version=12.0.0.61                 # source: dpkg-query -W -f='${Version}' libcufft-13-0 → "12.0.0.61-1"（对应 pip nvidia-cufft 12.0.0.61）
+nvidia_curand_version=10.4.0.35                # source: dpkg-query -W -f='${Version}' libcurand-13-0 → "10.4.0.35-1"（对应 pip nvidia-curand 10.4.0.35）
+nvidia_cusolver_version=12.0.4.66              # source: dpkg-query -W -f='${Version}' libcusolver-13-0 → "12.0.4.66-1"（对应 pip nvidia-cusolver 12.0.4.66）
+nvidia_cusparse_version=12.6.3.3               # source: dpkg-query -W -f='${Version}' libcusparse-13-0 → "12.6.3.3-1"（对应 pip nvidia-cusparse 12.6.3.3）
+nvidia_cufile_version=1.15.1.6                 # source: dpkg-query -W -f='${Version}' libcufile-13-0 → "1.15.1.6-1"（对应 pip nvidia-cufile 1.15.1.6）
+nvidia_cuda_cupti_version=13.0.85              # source: dpkg-query -W -f='${Version}' cuda-cupti-13-0 → "13.0.85-1"（对应 pip nvidia-cuda-cupti 13.0.85）
+nvidia_cuda_nvrtc_version=13.0.88              # source: dpkg-query -W -f='${Version}' cuda-nvrtc-13-0 → "13.0.88-1"（对应 pip nvidia-cuda-nvrtc 13.0.88）
+nvidia_nvjitlink_version=13.0.88               # source: dpkg-query -W -f='${Version}' libnvjitlink-13-0 → "13.0.88-1"（对应 pip nvidia-nvjitlink >=13.0.88）
+nvidia_nvtx_version=13.0.85                    # source: dpkg-query -W -f='${Version}' cuda-nvtx-13-0 → "13.0.85-1"（对应 pip nvidia-nvtx 13.0.85）
+nvidia_npp_version=13.0.1.2                    # source: dpkg-query -W -f='${Version}' libnpp-13-0 → "13.0.1.2-1"（对应 pip nvidia-npp 13.0.1.2）
+nvidia_nvjpeg_version=13.0.1.86                # source: dpkg-query -W -f='${Version}' libnvjpeg-13-0 → "13.0.1.86-1"（对应 pip nvidia-nvjpeg 13.0.1.86）
