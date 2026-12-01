@@ -74,6 +74,26 @@
 
 > **PM 是 Sub Agent 的唯一指挥者（R11）**：人类不直接管理 Sub Agent，PM 全权负责调度。
 
+> **PM 不得在本项目的任何自动化里启动 ComfyUI。**
+>
+> ComfyUI 跑在**另一台机器**（台式机 / RTX 3090），**当前这台是开发与验证机**
+> （笔记本 / RTX 4070 Laptop / 8 GB 显存）—— 显存要留给 CUDA 测试。
+>
+> **实测教训（2026-12-01）**：这台机器上**并没有** ComfyUI 在跑，也没有它的任何自启项
+> （注册表 Run / 启动文件夹 / 191 个 `.lnk` / 全部计划任务 + 任务 XML 原文 / WMI 订阅 /
+> Windows 服务 / 两个 WSL 发行版的 systemd·cron·profile —— 全部查过，都没有）。
+> `D:\ComfyUI_windows_portable` 是 **54 天前**装完就没再用过的遗留目录。
+> 那 3.1 GB 显存的真正归属是：**`NVIDIA Overlay.exe` 1762 MB + `dwm.exe` 1228 MB**
+> （WDDM 下 `nvidia-smi` 的 per-process 显存一律显示 `N/A`，只能用 Windows 性能计数器
+> `GPU Process Memory` 才查得到 —— **别再凭猜测归因**）。
+>
+> → 顺带：**真正该回收的是 NVIDIA Overlay 的 1.7 GB**（NVIDIA App → 设置 → 覆盖 → 关闭），
+> 这比「停 ComfyUI」对本项目的帮助大得多 —— 因为 ComfyUI 压根不在这台机器上。
+>
+> **唯一能让进程「关机后自己回来」的机制是 Windows 快速启动**（`HiberbootEnabled=1`）：
+> 它把内核会话写进休眠映像，开机时整个恢复 → **在自启项里根本查不到**。
+> 这条已记入 `.harness/weekly_reports/2026-W49.md` §23，是否关闭由人类决定。
+
 **实现 Sub Agent**
 
 | 可以自主做 | 必须先问 PM | 禁止做 |
