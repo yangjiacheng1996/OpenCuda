@@ -54,12 +54,74 @@ else
   pass "password.md 未入库"
 fi
 
-# 已知凭据的字面量（来自 .harness/prompt/password.md）
-if git grep -q -I -E 'As542397|qazwsxedc|18616832139' -- . 2>/dev/null; then
-  fail "入库文件里出现账号/密码字面量"
-  git grep -n -I -E 'As542397|qazwsxedc|18616832139' -- . 2>/dev/null | head -5 | sed 's/^/       /'
+# 凭据**不硬编码在本脚本里** —— 本脚本是要入库的，硬编码等于把密钥再抄一份。
+# 改成运行时从 .harness/prompt/password.md（被 .gitignore 挡住，永不入库）读出来。
+#
+# ⚠️ 早期版本把账号/密码的字面量直接写进本脚本 → 检查器**命中了自己**
+#    （`git grep` 把脚本里那几行也搜出来了）→ 假阳性。
+#    这也说明：**检查器的判据不能来自被检查的仓库本身**。
+#
+# ⚠️ 第二版把整个凭据文件里的 token 都当凭据 → 把「OpenCuda」「Ubuntu-24.04」
+#    这类正常词也当成了密钥 → 假阳性。
+#    → 只取**特定字段**（密码 / 用户名 / key / token）的值。
+CRED_FILE="$ROOT/.harness/prompt/password.md"
+CRED_PATTERNS=""
+CRED_MINLEN=4
+if [ -f "$CRED_FILE" ]; then
+  # 分两类取：
+  #   ① 秘密类（密码/密钥/token）→ **必查**
+  #   ② 标识类（用户名）→ 只在够长时才查
+  #      理由：Linux 用户名（如 lucy）会合法地出现在路径示例里
+  #      （文档里写 /home/lucy/... 是正常的），查它只会产生假阳性；
+  #      但手机号这种 11 位的账号标识属于敏感信息 → 必须查。
+  #      判据：长度 >= 6 才算敏感标识。
+  SECRET_FIELDS='密码|口令|password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key'
+  ID_FIELDS='用户名|username|user'
+
+  CRED_PATTERNS=$(sed -nE \
+    "s/^[[:space:]]*[-*]?[[:space:]]*($SECRET_FIELDS)[[:space:]]*[:：][[:space:]]*(.+)\$/\2/ip" \
+    "$CRED_FILE" 2>/dev/null | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' | sort -u)
+
+  # 标识类：够长的才算敏感
+  ID_PATTERNS=$(sed -nE \
+    "s/^[[:space:]]*[-*]?[[:space:]]*($ID_FIELDS)[[:space:]]*[:：][[:space:]]*(.+)\$/\2/ip" \
+    "$CRED_FILE" 2>/dev/null | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' | sort -u)
+  for p in $ID_PATTERNS; do
+    [ ${#p} -ge 6 ] && CRED_PATTERNS="$CRED_PATTERNS
+$p"
+  done
+
+  # ⚠️ **解析失败不能静默跳过** —— 早期版本 sed 的组引用写错（\3 而不是 \2）
+  #    → sed 报错 → 输出为空 → 这一项被「跳过」→ 看起来像通过，实际没查。
+  if ! sed -nE \
+      "s/^[[:space:]]*[-*]?[[:space:]]*($SECRET_FIELDS|$ID_FIELDS)[[:space:]]*[:：][[:space:]]*(.+)\$/\2/ip" \
+      "$CRED_FILE" >/dev/null 2>&1; then
+    fail "凭据解析失败 —— 本项检查【没有真正执行】，不能当作通过"
+  fi
+
+  CRED_COUNT=$(printf '%s\n' "$CRED_PATTERNS" | grep -c . || true)
+  if [ "$CRED_COUNT" -gt 0 ]; then
+    info "从 $CRED_FILE 的凭据字段读到 $CRED_COUNT 个需检查的值（秘密类 + 够长的标识类）"
+    FOUND=""
+    for p in $CRED_PATTERNS; do
+      [ ${#p} -lt "$CRED_MINLEN" ] && continue
+      if git grep -q -I -F "$p" -- . ':!scripts/prepush_check.sh' 2>/dev/null; then
+        FOUND="$FOUND $p"
+      fi
+    done
+    if [ -n "$FOUND" ]; then
+      fail "入库文件里出现凭据字面量:$FOUND"
+      for p in $FOUND; do
+        git grep -n -I -F "$p" -- . ':!scripts/prepush_check.sh' 2>/dev/null | head -3 | sed 's/^/       /'
+      done
+    else
+      pass "入库文件里无凭据字面量（$CRED_COUNT 个值逐个查过）"
+    fi
+  else
+    info "凭据文件里没有可解析的凭据字段 —— 本项无可检查内容（不算失败）"
+  fi
 else
-  pass "无账号/密码字面量"
+  info "找不到 $CRED_FILE —— 跳过凭据字面量检查（不影响其余检查）"
 fi
 
 # 真实 API Key（排除文档里的占位符与前缀说明）
