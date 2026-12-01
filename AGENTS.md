@@ -41,6 +41,12 @@
 4. 读 `README.md` 的 [§4 项目蓝图](README.md#三项目蓝图用户态-cuda-toolkit-子集) 与本文件 [§4 里程碑](#4-项目里程碑与进度管理)。
 5. 查 `docs/callgraph/coverage.csv` —— 找到你负责的符号，看它当前是 `implemented` / `forwarded` / `uncovered`。
 6. 如果该符号已被他人认领（`owner` 列非空且状态为 `doing`），**换目标，不要并行重复实现**。
+7. **（PM 专属）查 MiniMax Token Plan 额度** —— 派单前必查，避免 Agent 撞上 2056 中断：
+   ```bash
+   python3 tools/quota/minimax_quota.py --quiet
+   ```
+   退出码：`0` = 可派单；`1` = 5 小时窗口已用 ≥ 80% → **停止派新单**；
+   `2` = 周额度耗尽 → **全部停止**。详见 [§0.4](#04-配额纪律派单前必查)。
 
 ### 0.2 每次提交前（必做自检）
 
@@ -75,6 +81,69 @@
 | 实现任务书指定的**这一个** CUDA 函数 | 修改白名单外的任何文件 | 编译、打包、执行测试（R4 / R5） |
 | 编写该函数的单元测试与差分测试代码 | 修改公共头文件 | 与其他 Sub Agent 通信（R2） |
 | 在交付说明中记录行为差异与已知限制 | 需要跑测试时申请排期 | 自行 `commit` / `push` |
+
+### 0.4 配额纪律（派单前必查）
+
+> **为什么需要这一节**：Agent 撞上 Token Plan 上限时的中断是**静默且昂贵**的 ——
+> 它可能已经跑了几十分钟、写了文件、甚至准备提交，然后被一刀切断。
+> 本轮 M1 就有 **3 个 Agent** 这样死的（2 个文件已落盘但未验证，1 个零产出）。
+> **额度是外部约束，PM 必须主动管理，不能等 Agent 报错才知道。**
+
+#### 查法（零模型 token 消耗）
+
+```bash
+python3 tools/quota/minimax_quota.py            # 一屏摘要
+python3 tools/quota/minimax_quota.py --quiet    # 只出一行（最省，派单前用这个）
+python3 tools/quota/minimax_quota.py --json     # 机器可读
+```
+
+脚本走 MiniMax 官方接口 `GET https://api.minimaxi.com/v1/token_plan/remains`，
+**纯 HTTP，不消耗任何模型 token**（用模型查额度等于用额度查额度）。
+Key 从环境变量 `MINIMAX_API_KEY` 或 OpenCode 的 `~/.local/share/opencode/auth.json`
+读取 —— **不入库、不写盘**。
+
+#### 阈值与动作（人类指定，2026-12-01）
+
+| 退出码 | 判定 | PM 的动作 |
+| --- | --- | --- |
+| `0` | `DISPATCH_OK` | 正常派单 |
+| `1` | `HOLD_DISPATCH` | **5 小时窗口已用 ≥ 80%** → **不再派新任务**；当前正在跑的任务**继续跑到结束**；等下一个刷新点再派 |
+| `2` | `STOP_ALL` | **周额度耗尽** → **全部停止**（连当前任务也不再接新活） |
+| `3` | 查询失败 | 按「额度未知」保守处理：**暂停派单**，先排查网络/鉴权 |
+
+#### 额度窗口的实测事实
+
+| 项 | 值 | 依据 |
+| --- | --- | --- |
+| 5 小时窗口 | 每日 **0 / 5 / 10 / 15 / 20** 点整切换 | API 的 `start_time`/`end_time`（实测 `10:00 → 15:00`） |
+| 周窗口 | **周一 00:00 → 下周一 00:00** | API 的 `weekly_start_time`/`weekly_end_time`（实测 2026-11-30 Monday → 2026-12-07 Monday） |
+| 周加成 | `weekly_boost_permille = 1500` → **1.5 倍** | API 返回值 |
+
+#### ⚠️ 字段语义陷阱（必须知道，否则判据会反）
+
+| 字段 | 真实含义 | 坑 |
+| --- | --- | --- |
+| `current_interval_usage_count` | **剩余量**，不是已用量 | 名字骗人；多个第三方脚本都栽在这 |
+| `current_interval_total_count` | 窗口总次数 | 对 `general`（文本模型）**返回 0** —— 配额未 provision（已知 issue #48） |
+| **`current_interval_remaining_percent`** | **剩余百分比** | ✅ **唯一可靠判据** |
+| **`current_weekly_remaining_percent`** | **剩余百分比** | ✅ **唯一可靠判据** |
+
+**判定规则**：一律用 `*_remaining_percent`；「已用%」= `100 - 剩余%`。
+次数型额度（video / image 等）才用 `total_count` / `usage_count`。
+
+> **实测交叉验证**：video 模型 `total=3, usage=0, remaining_percent=100`
+> → 证实 `usage_count` 是**剩余量**（不是已用）。
+> 同时也证实 `general` 的 count 字段全是 0 → **对它必须用百分比**。
+
+#### PM 的操作纪律
+
+1. **派单前**查一次（`--quiet` 一行，成本可忽略）；
+2. **每派完一批**再查一次 —— 一个 Agent 跑完可能吃掉大量额度；
+3. 判定为 `HOLD_DISPATCH` 时，**明确告诉人类「已停止派单，等 15:00 刷新点」**，
+   并在周报里记一笔；
+4. **不要**因为「想赶进度」而在额度不足时硬派 —— 静默中断的代价远大于等待；
+5. 若额度不足但有**非 Sub Agent** 的活（PM 自己的调度、验收、文档、跑测试），
+   **照做** —— 那些不消耗额外额度。
 
 ---
 
