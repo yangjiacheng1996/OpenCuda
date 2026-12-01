@@ -156,7 +156,7 @@ scripts/setup_env.sh scripts/run_all.sh scripts/run_container.sh \
 scripts/new_version_branch.sh scripts/build.sh scripts/integration.sh \
 scripts/prepush_check.sh scripts/accept_m2_gemm.sh \
 tools/quota/minimax_quota.py tools/quota/test_minimax_quota.py \
-tools/kernels/ptx_to_header.py \
+tools/kernels/ptx_to_header.py tools/kernels/test_ptx_to_header.py \
 docker/Dockerfile.cuda13.0 docker/opencuda-check-driver \
 .harness/README.md .harness/prompt/my_readme.md .harness/prompt/init_project_manager.md"
 
