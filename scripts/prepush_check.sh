@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+#
+# OpenCuda · 推送前自检
+#
+# 为什么需要它
+# ────────────
+# 「推得频繁」和「推得安全」是一对矛盾：
+#   · 推得少 → 磁盘坏了就全没了（88 个提交只存在一块盘上，没有任何备份）
+#   · 推得多 → 万一推上去的是个**构建不过 / 测试红**的状态，remote 就脏了
+#
+# 本脚本把「自洽」这件事**变成可执行的检查**，让人可以放心地频繁推：
+#   跑一遍全绿 → 推；有一项红 → 先修再推。
+#
+# 用法
+# ─────
+#   bash scripts/prepush_check.sh              # 全量检查（工作区 + 两分支）
+#   bash scripts/prepush_check.sh --branches   # 只查两分支一致性（快）
+#   bash scripts/prepush_check.sh --push       # 检查通过后执行 push（需显式指定）
+#
+# ⚠️ **默认不 push** —— §7.4：智能体不得擅自 push；人来决定。
+#    `--push` 只是把「检查」与「推送」串起来，推的动作仍然由人发起。
+#
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+CHECK_ONLY_BRANCHES=0
+DO_PUSH=0
+for a in "$@"; do
+  case "$a" in
+    --branches) CHECK_ONLY_BRANCHES=1 ;;
+    --push)     DO_PUSH=1 ;;
+    -h|--help)  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "未知参数: $a" >&2; exit 2 ;;
+  esac
+done
+
+FAIL=0
+pass() { printf '[ OK ] %s\n' "$*"; }
+fail() { printf '[FAIL] %s\n' "$*" >&2; FAIL=$((FAIL+1)); }
+info() { printf '[INFO] %s\n' "$*"; }
+step() { printf '\n==> %s\n' "$*"; }
+
+CURRENT_BRANCH=$(git branch --show-current)
+
+# ════════════════════════════════════════════════════════════════════════════
+# ① 敏感信息（这是 push 到公开仓库前**最不能出错**的一项）
+# ════════════════════════════════════════════════════════════════════════════
+step "① 敏感信息"
+if git ls-files | grep -qi 'password\.md$'; then
+  fail "password.md 出现在入库文件里！"
+else
+  pass "password.md 未入库"
+fi
+
+# 已知凭据的字面量（来自 .harness/prompt/password.md）
+if git grep -q -I -E 'As542397|qazwsxedc|18616832139' -- . 2>/dev/null; then
+  fail "入库文件里出现账号/密码字面量"
+  git grep -n -I -E 'As542397|qazwsxedc|18616832139' -- . 2>/dev/null | head -5 | sed 's/^/       /'
+else
+  pass "无账号/密码字面量"
+fi
+
+# 真实 API Key（排除文档里的占位符与前缀说明）
+if git grep -q -I -E 'sk-[a-z]{2}-[A-Za-z0-9]{20,}' -- . 2>/dev/null; then
+  fail "入库文件里出现疑似真实 API Key"
+  git grep -n -I -E 'sk-[a-z]{2}-[A-Za-z0-9]{20,}' -- . 2>/dev/null | head -5 | sed 's/^/       /'
+else
+  pass "无疑似真实 API Key"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# ② 工作区状态
+# ════════════════════════════════════════════════════════════════════════════
+step "② 工作区"
+DIRTY=$(git status --porcelain)
+if [ -z "$DIRTY" ]; then
+  pass "干净"
+else
+  info "有未提交改动："
+  printf '%s\n' "$DIRTY" | head -12 | sed 's/^/       /'
+  info "（未提交的改动【不会】被 push —— push 只推已提交的历史）"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# ③ 两分支的共享规范一致性（AGENTS.md §10.1）
+# ════════════════════════════════════════════════════════════════════════════
+step "③ 共享规范文件的两分支一致性（§10.1）"
+SHARED="AGENTS.md README.md VERSIONS.md .gitignore .gitattributes \
+docs/adr/ADR-001-转发层机制.md docs/versions/manifest.lock \
+scripts/setup_env.sh scripts/run_all.sh scripts/run_container.sh \
+scripts/new_version_branch.sh scripts/build.sh scripts/integration.sh \
+scripts/prepush_check.sh \
+tools/quota/minimax_quota.py tools/quota/test_minimax_quota.py \
+docker/Dockerfile.cuda13.0 docker/opencuda-check-driver \
+.harness/README.md .harness/prompt/my_readme.md .harness/prompt/init_project_manager.md"
+
+if git cat-file -e main:AGENTS.md 2>/dev/null && git cat-file -e 13_0:AGENTS.md 2>/dev/null; then
+  n=0; bad=0
+  for f in $SHARED; do
+    git cat-file -e "main:$f" 2>/dev/null || continue
+    git cat-file -e "13_0:$f" 2>/dev/null || continue
+    n=$((n+1))
+    ma=$(git ls-tree main "$f" | awk '{print $1}')
+    mb=$(git ls-tree 13_0 "$f" | awk '{print $1}')
+    ha=$(git rev-parse "main:$f")
+    hb=$(git rev-parse "13_0:$f")
+    if [ "$ma" != "$mb" ] || [ "$ha" != "$hb" ]; then
+      fail "分叉: $f （main=$ma 13_0=$mb，内容 $([ "$ha" = "$hb" ] && echo 同 || echo 不同)）"
+      bad=$((bad+1))
+    fi
+  done
+  [ "$bad" -eq 0 ] && pass "$n 个共享文件全部一致（内容 + 权限位）"
+else
+  info "只有一个分支存在（或分支名不同）—— 跳过"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# ④ 提交信息规范（§10.3 Conventional Commits）
+# ════════════════════════════════════════════════════════════════════════════
+step "④ 提交信息规范（§10.3）"
+if git rev-parse --verify origin/main >/dev/null 2>&1; then
+  RANGE="origin/main..main"
+elif git rev-parse --verify origin/HEAD >/dev/null 2>&1; then
+  RANGE="origin/HEAD..HEAD"
+else
+  RANGE=""
+fi
+if [ -n "$RANGE" ]; then
+  BADFMT=$(git log --format='%s' $RANGE | grep -vcE '^(feat|fix|docs|test|refactor|build|ci|chore|perf)(\([a-z0-9_-]+\))?: .+' || true)
+  if [ "$BADFMT" -eq 0 ]; then
+    pass "提交信息格式全部合规（$(git log --oneline $RANGE | wc -l) 个待推提交）"
+  else
+    info "有 $BADFMT 条提交信息不符合 Conventional Commits（不阻塞 push）："
+    git log --format='%s' $RANGE | grep -vE '^(feat|fix|docs|test|refactor|build|ci|chore|perf)(\([a-z0-9_-]+\))?: .+' | head -5 | sed 's/^/       /'
+  fi
+else
+  info "找不到远端基线 —— 跳过"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
+# ⑤ 产物体检（如果构建过）
+# ════════════════════════════════════════════════════════════════════════════
+step "⑤ 产物体检"
+ART_FOUND=0
+# 优先用【最新】的构建目录（按 mtime 倒序）—— 否则会命中早期那版纯转发层产物
+for d in $(ls -dt "$HOME"/opencuda-build* 2>/dev/null); do
+  [ -f "$d/libcudart.so.13" ] || continue
+  ART="$d/libcudart.so.13"
+  ART_FOUND=1
+  SON=$(readelf -d "$ART" 2>/dev/null | grep -oP 'SONAME.*\[\K[^\]]+')
+  T=$(nm -D --defined-only "$ART" 2>/dev/null | grep -c ' T ' || true)
+  W=$(nm -D --defined-only "$ART" 2>/dev/null | grep -c ' W ' || true)
+  TOT=$(nm -D --defined-only "$ART" 2>/dev/null | wc -l)
+  info "$ART"
+  info "  SONAME=$SON  导出=$TOT (T=$T / W=$W)  $(stat -c %s "$ART") 字节"
+  if [ "$SON" = "libcudart.so.13" ]; then pass "产物 soname 正确"
+  else fail "产物 soname 不对：$SON"; fi
+  # 强实现数量：M1 收口时应为 52（5 个符号组）
+  if [ "$T" -ge 52 ]; then
+    pass "强实现 $T 个（≥52，M1 的 5 个符号组齐全）"
+  else
+    info "强实现 $T 个（<52 —— 可能是较早的构建目录，或某组还没落地）"
+  fi
+  break
+done
+[ "$ART_FOUND" -eq 0 ] && info "没找到构建产物（跳过 —— 首次构建前没有产物是正常的）"
+
+# ════════════════════════════════════════════════════════════════════════════
+# ⑥ 待推提交统计
+# ════════════════════════════════════════════════════════════════════════════
+step "⑥ 待推提交"
+for b in main 13_0; do
+  if git rev-parse --verify "origin/$b" >/dev/null 2>&1; then
+    c=$(git log --oneline "origin/$b..$b" | wc -l)
+    printf '  %-6s %3d 个待推\n' "$b" "$c"
+  else
+    printf '  %-6s （远端无此分支）\n' "$b"
+  fi
+done
+
+# ════════════════════════════════════════════════════════════════════════════
+echo
+echo "================================================================"
+if [ "$FAIL" -eq 0 ]; then
+  echo " 预检通过 —— 可以推"
+else
+  echo " 有 $FAIL 项不通过 —— 先修再推"
+fi
+echo "================================================================"
+
+if [ "$DO_PUSH" -eq 1 ] && [ "$FAIL" -eq 0 ]; then
+  echo
+  echo "==> 执行 push（main 与 13_0）"
+  git push origin main
+  rc1=$?
+  git push origin 13_0
+  rc2=$?
+  [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && echo " push 完成" || { echo " push 失败（main=$rc1 13_0=$rc2）"; exit 1; }
+elif [ "$DO_PUSH" -eq 1 ]; then
+  echo "预检未通过 —— 不 push"
+  exit 1
+fi
+
+exit "$FAIL"
