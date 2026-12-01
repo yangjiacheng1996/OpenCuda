@@ -254,6 +254,23 @@ echo "================================================================"
 
 if [ "$DO_PUSH" -eq 1 ] && [ "$FAIL" -eq 0 ]; then
   echo
+  # ⚠️ **SSH key 可能只在 Windows 侧** —— 本项目的仓库在 /mnt/d 上，
+  #    但 git 认证用的密钥在 Windows 的 ssh-agent 里（实测：WSL 侧
+  #    `ssh -T git@github.com` → Permission denied (publickey)，
+  #    Windows 侧 → 认证成功）。
+  #    → **在 WSL 里跑 --push 会失败**。正确做法：
+  #       ① 在 WSL 跑本脚本（不带 --push）做预检
+  #       ② 在 Windows 的 PowerShell 里跑 `git push origin main` / `git push origin 13_0`
+  #    或把密钥装到 WSL（ssh-agent forwarding / 复制私钥）。
+  #
+  # 先探测一下，探测不到就明确提示，而不是让 push 失败后一头雾水。
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com >/dev/null 2>&1; then
+    echo "  ⚠️  本环境的 SSH 认证不可用（多半是密钥只在 Windows 侧）"
+    echo "     → 请在 Windows 的 PowerShell 里执行："
+    echo "         git push origin main"
+    echo "         git push origin 13_0"
+    exit 3
+  fi
   echo "==> 执行 push（main 与 13_0）"
   git push origin main
   rc1=$?
