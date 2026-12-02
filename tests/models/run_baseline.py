@@ -1,15 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""官方基线运行器 —— OpenCuda · E5 官方基线复现。
+"""官方基线运行器 —— OpenCuda · E5 官方基线复现 / E6 第二模型基线。
 
 职责：**在未经 OpenCuda 改动的官方 CUDA 13.0 上**跑一遍选定的模型，
 把「运行指纹 + 输出摘要」落盘，作为差分测试（E4）的对照侧。
 
 本脚本**只读**官方库：不替换、不覆盖、不修改 venv 里的任何 ``.so``。
 
+**多模型泛化**：模型的一切事实都来自「模型规格 JSON」（``--spec``）：
+
+* ``model.arch``        → torchvision 的构造器（``torchvision.models.<fn>``）
+* ``model.weights_enum``→ torchvision 的权重枚举（``<枚举类>.<成员>``），
+  **预处理参数也来自它**（``enum.transforms()``）—— 不在本脚本里写死
+  任何均值/方差/插值；
+* ``model.feature_point``→ 取哪一层的输出当 ``features``（见下）。
+
+默认规格仍是 ResNet-50（保持既有用法不变）。
+
 用法：
-    # 生成基线
+    # 生成基线（默认 ResNet-50）
     python run_baseline.py --out baseline/resnet50_imagenet1k_v1.json
+
+    # 换一个模型（ViT-B/16）
+    python run_baseline.py --spec vit_b16_imagenet1k_v1.json \\
+                           --out baseline/vit_b16_imagenet1k_v1.json
 
     # 自检：复跑并与已有基线比对（官方 ↔ 官方 必须逐位一致）
     python run_baseline.py --check baseline/resnet50_imagenet1k_v1.json
@@ -139,7 +153,8 @@ def loaded_cuda_libraries() -> Dict[str, List[str]]:
     }
 
 
-def fingerprint(spec: Dict, weights_path: str, seed: int) -> Dict[str, object]:
+def fingerprint(spec: Dict, weights_path: str, seed: int,
+               spec_path: str) -> Dict[str, object]:
     import torch
     import torchvision
 
@@ -160,7 +175,8 @@ def fingerprint(spec: Dict, weights_path: str, seed: int) -> Dict[str, object]:
         "seed": seed,
         "weights_path": weights_path,
         "weights_sha256": sha256_file(weights_path),
-        "spec_sha256": sha256_file(os.path.join(HERE, "resnet50_imagenet1k_v1.json")),
+        "spec_path": os.path.basename(spec_path),
+        "spec_sha256": sha256_file(spec_path),
         # 下列字段**每次运行天然不同**（时间戳 / 采样瞬间的 GPU 状态），
         # 不属于「基线数值」的一部分 —— 比对时只看 results 里的数值指纹。
         "volatile_fields": ["generated_at_utc", "raw_head"],
@@ -217,13 +233,101 @@ def configure_determinism(spec: Dict) -> Dict[str, object]:
 
 
 # ── 模型 ───────────────────────────────────────────────────────────────────
-def load_model(spec: Dict, device: str, weights_path: Optional[str] = None):
-    """加载 resnet50 + IMAGENET1K_V1 权重，返回 (model, categories, 权重路径)。"""
-    import torch
-    from torchvision.models import ResNet50_Weights, resnet50
+#
+# 特征抽取点：每个架构取「哪一层的输出」作为 features。
+#
+# features 的作用是**定位首个发散层**：logits 相同不代表中间层相同。
+#
+#   resnet50 → avgpool 之后的 2048 维（形状 (1, 2048, 1, 1)）
+#   vit_b_16 → encoder 之后的 CLS token（形状 (1, 768)）
+#
+# 规格里可以用 model.feature_point 显式覆盖（架构表只是默认值）。
+FEATURE_POINTS = {
+    "resnet50": "avgpool",
+    "vit_b_16": "encoder_cls",
+}
 
-    enum = ResNet50_Weights.IMAGENET1K_V1
-    model = resnet50(weights=enum).eval().to(device)
+
+def resolve_weights_enum(spec: Dict):
+    """把 ``model.weights_enum``（``<枚举类>.<成员>``）解析成 torchvision 的权重枚举。
+
+    例：``"ViT_B_16_Weights.IMAGENET1K_V1"`` → ``ViT_B_16_Weights.IMAGENET1K_V1``。
+    """
+    import torchvision.models as tvm
+
+    raw = spec.get("model", {}).get("weights_enum")
+    if not raw or "." not in raw:
+        raise ValueError("规格缺少 model.weights_enum（应为 <枚举类>.<成员>）")
+    cls_name, _, member = raw.partition(".")
+    cls = getattr(tvm, cls_name, None)
+    if cls is None:
+        raise ValueError("torchvision 里没有权重枚举 %s" % cls_name)
+    enum = getattr(cls, member, None)
+    if enum is None:
+        raise ValueError("权重枚举 %s 里没有成员 %s" % (cls_name, member))
+    return enum
+
+
+def resolve_builder(spec: Dict):
+    """把 ``model.arch``（``torchvision.models.<fn>``）解析成 torchvision 的构造器。"""
+    import torchvision.models as tvm
+
+    arch = spec.get("model", {}).get("arch", "")
+    name = arch.rsplit(".", 1)[-1]
+    fn = getattr(tvm, name, None)
+    if fn is None:
+        raise ValueError("torchvision 里没有构造器 %s（arch=%s）" % (name, arch))
+    return fn
+
+
+def feature_point_of(spec: Dict) -> str:
+    """确定 ``features`` 的抽取点（规格优先，其次架构表）。"""
+    model_spec = spec.get("model", {})
+    point = model_spec.get("feature_point")
+    if point:
+        return point
+    name = model_spec.get("arch", "").rsplit(".", 1)[-1]
+    point = FEATURE_POINTS.get(name)
+    if point is None:
+        raise ValueError(
+            "未知架构 %r —— 无法确定 features 抽取点；"
+            "请在规格里显式写 model.feature_point" % model_spec.get("arch"))
+    return point
+
+
+def build_transform(spec: Dict):
+    """返回规格对应的 torchvision 官方预处理流水线。
+
+    参数（resize / crop / 插值 / mean / std）**全部**来自
+    ``spec["model"]["weights_enum"]`` 指向的官方枚举的 ``transforms()`` ——
+    本脚本不写死任何数值，避免「凭记忆写预处理参数」。
+    """
+    return resolve_weights_enum(spec).transforms()
+
+
+def build_input_tensor(spec: Dict, input_id: str, seed: int,
+                        model_cache: Optional[str] = None):
+    """按规格构造输入张量（CPU, float32）。
+
+    * 合成图：尺寸取规格里的 ``base_size``（与官方 transforms 的 resize_size 对齐）
+    * 图片资产：交给 ``make_input``（它负责缓存路径与「文件缺失」的提示）
+    * 预处理：走**规格对应的**官方 ``transforms()``
+    """
+    entry = next((i for i in spec.get("inputs", []) if i["id"] == input_id), {})
+    kind = entry.get("kind")
+    if kind == "synthetic":
+        size = tuple(entry.get("base_size") or make_input.DEFAULT_BASE_SIZE)
+        img = make_input.synthetic_image(seed=seed, size=size)
+    else:
+        img = make_input.build_input(input_id, seed=seed, model_cache=model_cache)
+    return build_transform(spec)(img).unsqueeze(0).contiguous()
+
+
+def load_model(spec: Dict, device: str, weights_path: Optional[str] = None):
+    """按规格加载模型，返回 (model, categories, 权重路径)。"""
+    enum = resolve_weights_enum(spec)
+    builder = resolve_builder(spec)
+    model = builder(weights=enum).eval().to(device)
 
     # 权重实际落盘位置（torchvision 会校验 hash 前缀；这里再核一次完整 sha256）
     path = weights_path
@@ -234,16 +338,27 @@ def load_model(spec: Dict, device: str, weights_path: Optional[str] = None):
     return model, enum.meta["categories"], path
 
 
-def forward_capture(model, x):
-    """前向一次，同时用 hook 抓取 avgpool 之后的 2048 维特征。"""
+def forward_capture(model, x, feature_point: str):
+    """前向一次，同时按特征抽取点抓取中间特征。
+
+    * ``avgpool``      —— ResNet-50：avgpool 的输出（1, 2048, 1, 1）
+    * ``encoder_cls``  —— ViT-B/16：encoder 输出 (N, 1+16*16, 768) 的 CLS token → (N, 768)
+    """
     import torch
 
     captured = {}
 
-    def hook(_module, _inp, out):
-        captured["features"] = out.detach()
+    if feature_point == "avgpool":
+        def hook(_module, _inp, out):
+            captured["features"] = out.detach()
+        handle = model.avgpool.register_forward_hook(hook)
+    elif feature_point == "encoder_cls":
+        def hook(_module, _inp, out):
+            captured["features"] = out.detach()[:, 0, :]
+        handle = model.encoder.register_forward_hook(hook)
+    else:
+        raise ValueError("未知的特征抽取点: %r" % feature_point)
 
-    handle = model.avgpool.register_forward_hook(hook)
     try:
         with torch.no_grad():
             logits = model(x)
@@ -427,7 +542,8 @@ def check_against_baseline(new: Dict, baseline_path: str, tol: Dict) -> Dict:
 
 
 # ── 主流程 ─────────────────────────────────────────────────────────────────
-def run(spec: Dict, device: str, model_cache: Optional[str]) -> Dict:
+def run(spec: Dict, device: str, model_cache: Optional[str],
+        spec_path: str) -> Dict:
     import torch
 
     flags = configure_determinism(spec)
@@ -438,16 +554,18 @@ def run(spec: Dict, device: str, model_cache: Optional[str]) -> Dict:
         raise FileNotFoundError(
             f"权重不存在：{weights_path}\n请先执行：bash tests/models/download_weights.sh")
 
+    feature_point = feature_point_of(spec)
+
     results: Dict[str, Dict] = {}
     input_meta: Dict[str, Dict] = {}
 
     for spec_input in spec["inputs"]:
         iid = spec_input["id"]
         iseed = int(spec_input.get("seed") if spec_input.get("seed") is not None else seed)
-        x_cpu = make_input.build_tensor(iid, seed=iseed, model_cache=model_cache)
+        x_cpu = build_input_tensor(spec, iid, seed=iseed, model_cache=model_cache)
         x = x_cpu.to(device)
 
-        logits, features = forward_capture(model, x)
+        logits, features = forward_capture(model, x, feature_point)
 
         results[iid] = {
             "input_sha256": sha256_tensor(x_cpu),
@@ -477,7 +595,7 @@ def run(spec: Dict, device: str, model_cache: Optional[str]) -> Dict:
         del x, x_cpu, logits, features
         torch.cuda.empty_cache()
 
-    fp = fingerprint(spec, weights_path, seed)
+    fp = fingerprint(spec, weights_path, seed, spec_path)
     fp["determinism_flags"]["applied"] = flags
 
     return {
@@ -487,6 +605,11 @@ def run(spec: Dict, device: str, model_cache: Optional[str]) -> Dict:
         "milestone": spec.get("milestone"),
         "side": "official",              # 对照侧 = 未被 OpenCuda 改动的官方 CUDA
         "baseline_kind": "official_cuda_13.0",
+        "model": {
+            "arch": spec.get("model", {}).get("arch"),
+            "weights_enum": spec.get("model", {}).get("weights_enum"),
+            "feature_point": feature_point,
+        },
         "fingerprint": fp,
         "inputs_meta": input_meta,
         "results": results,
@@ -497,7 +620,8 @@ def run(spec: Dict, device: str, model_cache: Optional[str]) -> Dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="OpenCuda E5 · 官方 CUDA 13.0 基线运行器")
-    ap.add_argument("--spec", default=os.path.join(HERE, "resnet50_imagenet1k_v1.json"))
+    ap.add_argument("--spec", default=os.path.join(HERE, "resnet50_imagenet1k_v1.json"),
+                    help="模型规格 JSON（默认 ResNet-50 那份）")
     ap.add_argument("--out", default=None, help="基线输出 JSON 路径")
     ap.add_argument("--check", default=None,
                     help="与该基线文件比对（官方 ↔ 官方，要求逐位一致）")
@@ -517,7 +641,7 @@ def main(argv=None) -> int:
         print("ERROR: CUDA 不可用 —— 这不是官方基线运行环境", file=sys.stderr)
         return 2
 
-    result = run(spec, args.device, args.model_cache)
+    result = run(spec, args.device, args.model_cache, os.path.abspath(args.spec))
 
     # 容差要在跑完之后解析：需要「本次实际加载了哪些库」作为反查 E4 逐库容差的依据
     loaded = result["fingerprint"].get("replaceable_libs_loaded") or []

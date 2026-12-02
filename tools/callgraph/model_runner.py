@@ -18,11 +18,15 @@
 * <out-dir>/<model>-<framework>.interposer.json  拦截器快照（符号级调用次数）
 * <out-dir>/<model>-<framework>.profiler.json     PyTorch profiler 解析出的 op 级 dtype / shape
 * <out-dir>/<model>-<framework>.run.json          本次运行的元信息
+
+另有一种**不跑模型**的用法（``--merge-callgraphs``）：把多份单模型调用图
+合并成一份**多模型调用图**，并给出与 ``docs/callgraph/coverage.csv`` 的差异清单。
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import ctypes
 import glob
 import hashlib
@@ -32,12 +36,40 @@ import subprocess
 import sys
 import time
 
-WEIGHTS = {
+# ── 支持的模型 ────────────────────────────────────────────────────────────
+# 每个条目声明：torchvision 权重枚举、权重 URL / 文件名 / sha256 / 字节数、
+# 以及**输入张量的边长**（= 官方 transforms 的 crop_size）。
+#
+# 「加一个模型」= 在这里加一条 + 在 torchvision 里有对应的构造器。
+MODELS = {
     "resnet50": {
+        "weights_enum": "ResNet50_Weights.IMAGENET1K_V1",
         "url": "https://download.pytorch.org/models/resnet50-0676ba61.pth",
         "file": "resnet50-0676ba61.pth",
         "sha256": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
         "size": 102530333,
+        "input_size": 224,
+    },
+    "resnet18": {
+        "weights_enum": "ResNet18_Weights.IMAGENET1K_V1",
+        "url": "https://download.pytorch.org/models/resnet18-f37072fd.pth",
+        "file": "resnet18-f37072fd.pth",
+        "sha256": None,
+        "size": None,
+        "input_size": 224,
+    },
+    # ViT-B/16：Transformer —— 注意力是**批量 GEMM**（bmm），MLP 是 GEMM。
+    # 采集它是为了让覆盖率矩阵里出现「批量 / 瘦矩阵」形状的 GEMM 符号，
+    # 用来论证「经典 cuBLAS 的批量入口」为什么值得实现。
+    "vit_b16": {
+        "weights_enum": "ViT_B_16_Weights.IMAGENET1K_V1",
+        # torchvision 的构造器名是 vit_b_16（带下划线），模型标识是 vit_b16
+        "builder": "vit_b_16",
+        "url": "https://download.pytorch.org/models/vit_b_16-c867db91.pth",
+        "file": "vit_b_16-c867db91.pth",
+        "sha256": "c867db91d3e12c6cbadabb610d73c24a546bf82d8c03a9fea34f43a712ddb0e9",
+        "size": 346328529,
+        "input_size": 224,
     },
 }
 
@@ -58,18 +90,37 @@ def _interposer():
 
 
 def build_model(name: str):
+    """按模型名构造 torchvision 模型，返回 (model, weights)。
+
+    权重枚举与构造器都来自 ``MODELS`` 声明 —— 不在这里写死具体模型。
+    """
     import torch
     import torchvision.models as tvm
 
-    if name == "resnet50":
-        weights = tvm.ResNet50_Weights.IMAGENET1K_V1
-        model = tvm.resnet50(weights=weights)
-    elif name == "resnet18":
-        weights = tvm.ResNet18_Weights.IMAGENET1K_V1
-        model = tvm.resnet18(weights=weights)
-    else:
-        raise SystemExit("暂不支持的模型: %s" % name)
+    spec = MODELS.get(name)
+    if spec is None:
+        raise SystemExit("暂不支持的模型: %s（可用: %s）"
+                         % (name, ", ".join(sorted(MODELS))))
+    cls_name, _, member = spec["weights_enum"].partition(".")
+    enum_cls = getattr(tvm, cls_name, None)
+    if enum_cls is None:
+        raise SystemExit("torchvision 里没有权重枚举 %s" % cls_name)
+    weights = getattr(enum_cls, member, None)
+    if weights is None:
+        raise SystemExit("权重枚举 %s 里没有成员 %s" % (cls_name, member))
+    builder = getattr(tvm, spec.get("builder", name), None)
+    if builder is None:
+        raise SystemExit("torchvision 里没有构造器 %s" % spec.get("builder", name))
+    model = builder(weights=weights)
     return model.eval(), weights
+
+
+def input_size_of(name: str) -> int:
+    """模型输入张量的边长（= 官方 transforms 的 crop_size）。"""
+    spec = MODELS.get(name)
+    if spec is None:
+        raise SystemExit("暂不支持的模型: %s" % name)
+    return int(spec.get("input_size", 224))
 
 
 DTYPE_MAP = {
@@ -164,6 +215,193 @@ def _run_profiler(args, model, x_cpu):
     return ops
 
 
+# ── 多模型调用图合并 ──────────────────────────────────────────────────────
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _read_coverage(csv_path: str):
+    """只读 coverage.csv → {(library, symbol): calls}。
+
+    **矩阵是 PM 的白名单**（AGENTS.md §1.5 第 9 步）—— 本函数**只读不写**。
+    """
+    if not csv_path or not os.path.isfile(csv_path):
+        return {}, None
+    table = {}
+    with open(csv_path, "r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            try:
+                calls = int(row.get("calls") or 0)
+            except ValueError:
+                calls = 0
+            table[(row.get("library", ""), row.get("symbol", ""))] = calls
+    return table, _sha256_file(csv_path)
+
+
+def merge_callgraphs(paths, out_path: str, coverage_csv=None) -> int:
+    """把多份单模型调用图 JSON 合并成一份**多模型调用图**。
+
+    输出（schema ``opencuda.callgraph.multimodel/1``）：
+
+    * ``models[]``      —— 每个模型的元信息（模型名 / totals / run）
+    * ``symbols[]``     —— 按 ``(library, symbol)`` 归并；每个符号带
+                          ``calls_by_model`` / ``calls_total`` /
+                          ``calls_after_load_by_model``
+    * ``coverage_diff`` —— 与 ``docs/callgraph/coverage.csv`` 的差异清单
+                          （新出现的符号 / 调用次数变大的符号 / 各模型各自的增量）
+
+    ⚠️ **口径提醒**：单模型调用图的 ``calls`` = 「一次完整模型运行」；
+    合并后的 ``calls_total`` = 各模型之和，**语义与单模型不同** ——
+    覆盖率矩阵的 ``calls`` 列仍应取**单模型**调用图。
+    """
+    docs = []
+    for p in paths:
+        if not os.path.isfile(p):
+            print("[merge] 缺少调用图: %s" % p, file=sys.stderr)
+            return 2
+        with open(p, "r", encoding="utf-8") as fh:
+            docs.append((p, json.load(fh)))
+
+    merged = {}
+    models = []
+    for path, doc in docs:
+        name = doc.get("model") or os.path.splitext(os.path.basename(path))[0]
+        models.append({
+            "model": name,
+            "framework": doc.get("framework"),
+            "callgraph": os.path.basename(path),
+            "totals": doc.get("totals", {}),
+            "run": doc.get("run", {}),
+        })
+        for s in doc.get("symbols", []):
+            key = (s.get("library", ""), s.get("symbol", ""))
+            slot = merged.setdefault(key, {
+                "library": key[0],
+                "soname": s.get("soname", ""),
+                "symbol": key[1],
+                "calls_by_model": {},
+                "calls_after_load_by_model": {},
+                "dtypes": set(),
+                "shapes": set(),
+                "op_attribution_by_model": {},
+            })
+            slot["calls_by_model"][name] = int(s.get("calls", 0))
+            slot["calls_after_load_by_model"][name] = int(s.get("calls_after_load", 0))
+            slot["dtypes"].update(s.get("dtypes", []) or [])
+            slot["shapes"].update(s.get("shapes", []) or [])
+            if s.get("op_attribution"):
+                slot["op_attribution_by_model"][name] = s["op_attribution"]
+
+    symbols = []
+    for slot in merged.values():
+        row = {
+            "library": slot["library"],
+            "soname": slot["soname"],
+            "symbol": slot["symbol"],
+            "calls_by_model": slot["calls_by_model"],
+            "calls_total": sum(slot["calls_by_model"].values()),
+            "calls_after_load_by_model": slot["calls_after_load_by_model"],
+            "calls_after_load_total": sum(slot["calls_after_load_by_model"].values()),
+            "models_called": sorted(m for m, c in slot["calls_by_model"].items() if c > 0),
+            "dtypes": sorted(slot["dtypes"]),
+            "shapes": sorted(slot["shapes"]),
+            "op_attribution_by_model": slot["op_attribution_by_model"],
+        }
+        symbols.append(row)
+    symbols.sort(key=lambda x: (x["library"], x["symbol"]))
+
+    # ── 与 coverage.csv 的差异（只读）──────────────────────────────────────
+    csv_path = coverage_csv
+    if csv_path is None:
+        root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                            "..", ".."))
+        csv_path = os.path.join(root, "docs", "callgraph", "coverage.csv")
+    table, csv_sha = _read_coverage(csv_path)
+
+    new_symbols = []
+    increased = []
+    unchanged = 0
+    for row in symbols:
+        key = (row["library"], row["symbol"])
+        old = table.get(key)
+        if old is None:
+            if row["calls_total"] > 0:
+                new_symbols.append({
+                    "library": row["library"],
+                    "symbol": row["symbol"],
+                    "calls_by_model": row["calls_by_model"],
+                    "calls_total": row["calls_total"],
+                    "dtypes": row["dtypes"],
+                    "shapes": row["shapes"],
+                })
+        elif row["calls_total"] > old:
+            increased.append({
+                "library": row["library"],
+                "symbol": row["symbol"],
+                "coverage_calls": old,
+                "merged_calls_total": row["calls_total"],
+                "calls_by_model": row["calls_by_model"],
+            })
+        else:
+            unchanged += 1
+
+    per_model_new = {}
+    for row in symbols:
+        for m, c in row["calls_by_model"].items():
+            if c <= 0:
+                continue
+            key = (row["library"], row["symbol"])
+            if key not in table:
+                per_model_new.setdefault(m, []).append({
+                    "library": row["library"],
+                    "symbol": row["symbol"],
+                    "calls": c,
+                })
+
+    doc = {
+        "schema": "opencuda.callgraph.multimodel/1",
+        "generated_by": "tools/callgraph/model_runner.py --merge-callgraphs",
+        "models": models,
+        "totals": {
+            "models": len(models),
+            "symbols": len(symbols),
+            "symbols_called": sum(1 for s in symbols if s["calls_total"] > 0),
+            "calls_total": sum(s["calls_total"] for s in symbols),
+            "calls_after_load_total": sum(s["calls_after_load_total"] for s in symbols),
+        },
+        "calls_semantics": (
+            "单模型调用图的 calls = 一次完整模型运行（模型加载 + 一次推理）；"
+            "本文件的 calls_total = 各模型之和，**与单模型口径不同** —— "
+            "覆盖率矩阵的 calls 列仍应取单模型调用图。"
+        ),
+        "symbols": symbols,
+        "coverage_diff": {
+            "coverage_csv": os.path.relpath(csv_path, os.path.abspath(
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))),
+            "coverage_csv_sha256": csv_sha,
+            "note": ("覆盖率矩阵是 PM 的白名单（AGENTS.md §1.5 第 9 步）—— "
+                     "本节只**读**它算差异，不修改它。"),
+            "new_symbols": new_symbols,
+            "increased_calls": increased,
+            "unchanged_symbols": unchanged,
+            "per_model_new_symbols": per_model_new,
+        },
+    }
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2, ensure_ascii=False)
+    print("[merge] 写出 %s：%d 个模型 / %d 个符号（其中被调用 %d 个）"
+          % (out_path, len(models), len(symbols), doc["totals"]["symbols_called"]))
+    print("[merge] 与 coverage.csv 的差异：新符号 %d 个，调用次数变大 %d 个"
+          % (len(new_symbols), len(increased)))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="OpenCuda E3 · 模型运行器")
     ap.add_argument("--model", default="resnet50")
@@ -180,7 +418,23 @@ def main() -> int:
                     help="只跑 profiler 那一段（由父进程以子进程方式调用）")
     ap.add_argument("--allow-no-interposer", action="store_true",
                     help="没有 LD_PRELOAD 拦截器时也继续跑（nsys 采集时用）")
+    ap.add_argument("--merge-callgraphs", nargs="+", metavar="JSON",
+                    default=None,
+                    help="不跑模型：把多份单模型调用图 JSON 合并成一份多模型调用图")
+    ap.add_argument("--merge-output", default=None,
+                    help="合并结果输出路径（配合 --merge-callgraphs）")
+    ap.add_argument("--coverage-csv", default=None,
+                    help="覆盖率矩阵路径（配合 --merge-callgraphs，**只读**，默认 "
+                         "docs/callgraph/coverage.csv）")
     args = ap.parse_args()
+
+    # ── 多模型调用图合并（不需要 GPU / torch）─────────────────────────────
+    if args.merge_callgraphs:
+        out = args.merge_output
+        if not out:
+            stem = os.path.splitext(os.path.basename(args.merge_callgraphs[-1]))[0]
+            out = os.path.join(args.out_dir, stem + ".merged.json")
+        return merge_callgraphs(args.merge_callgraphs, out, args.coverage_csv)
 
     os.makedirs(args.out_dir, exist_ok=True)
     stem = "%s-%s" % (args.model, args.framework)
@@ -198,7 +452,8 @@ def main() -> int:
 
     model, weights = build_model(args.model)
     model = model.cuda()
-    x_cpu = torch.randn(args.batch, 3, 224, 224)
+    size = input_size_of(args.model)
+    x_cpu = torch.randn(args.batch, 3, size, size)
 
     # ── 只跑 profiler 的模式（由父进程以子进程方式调用）──────────────────
     if args.profile_only:
@@ -274,12 +529,13 @@ def main() -> int:
 
     # ── 权重指纹（权重不入库，只记录 URL + sha256）────────────────────────
     wpath = None
+    model_spec = MODELS.get(args.model, {})
     for cand in glob.glob(os.path.join(
             os.environ.get("TORCH_HOME", os.path.expanduser("~/.cache/torch")),
             "hub", "checkpoints", "*")):
-        if os.path.basename(cand) == WEIGHTS[args.model]["file"]:
+        if os.path.basename(cand) == model_spec.get("file"):
             wpath = cand
-    weight_info = dict(WEIGHTS[args.model])
+    weight_info = dict(model_spec)
     if wpath and os.path.exists(wpath):
         h = hashlib.sha256()
         with open(wpath, "rb") as fh:
@@ -287,6 +543,7 @@ def main() -> int:
                 h.update(chunk)
         weight_info["sha256_observed"] = h.hexdigest()
         weight_info["local_path"] = wpath
+    weight_info["input_size"] = size
 
     run_meta = {
         "schema": "opencuda.callgraph.run/1",
@@ -304,6 +561,7 @@ def main() -> int:
         "seed": args.seed,
         "measured_seconds": elapsed,
         "weights": weight_info,
+        "input_shape": list(x_cpu.shape),
         "output_shape": list(y.shape),
         "interposer_json": os.path.basename(post_path),
         "interposer_pre_json": os.path.basename(pre_path),

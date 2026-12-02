@@ -6,32 +6,41 @@
 # 每次下载都按 sha256 强校验 —— 上游若变动会**显式失败**，
 # 而不是悄悄换掉基线的对照内容。
 #
+# **资产清单来自「模型规格 JSON」**（--spec）—— 不在本脚本里写死任何 URL /
+# sha256 / 落位路径，因此「加第二个模型」只需要加一份规格。
+#
 # 用法：
-#   bash tests/models/download_weights.sh            # 缺什么下什么
-#   bash tests/models/download_weights.sh --force    # 强制重新下载
+#   bash tests/models/download_weights.sh                          # 默认 ResNet-50 那份规格
+#   bash tests/models/download_weights.sh --spec vit_b16_imagenet1k_v1.json
+#   bash tests/models/download_weights.sh --force                  # 强制重新下载
 #
 set -euo pipefail
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 FORCE=0
-[ "${1:-}" = "--force" ] && FORCE=1
+SPEC="$HERE/resnet50_imagenet1k_v1.json"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --force) FORCE=1; shift ;;
+        --spec)
+            [ $# -ge 2 ] || { echo "--spec 需要一个路径参数" >&2; exit 2; }
+            SPEC="$2"; shift 2 ;;
+        --spec=*) SPEC="${1#--spec=}"; shift ;;
+        *) echo "未知参数: $1" >&2; exit 2 ;;
+    esac
+done
 
-# ── 资产清单（URL + sha256 + 落位）──────────────────────────────────────────
-WEIGHTS_URL="https://download.pytorch.org/models/resnet50-0676ba61.pth"
-WEIGHTS_SHA256="0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a"
-WEIGHTS_SIZE="102530333"
-
-DOG_URL="https://github.com/pytorch/hub/raw/master/images/dog.jpg"
-DOG_SHA256="f3f87bb8ab3c26c7ecfd3ac60421d7f32b0503d1d6c5baf8bac42ed93d86351a"
-DOG_SIZE="661378"
-
-# 落位：权重放在 torch hub 的规范位置，torchvision 会直接命中缓存、不会重复下载；
-#       示例图放在 OpenCuda 自己的资产目录。
-TORCH_HOME_DIR="${TORCH_HOME:-$HOME/.cache/torch}"
-WEIGHTS_DIR="$TORCH_HOME_DIR/hub/checkpoints"
-WEIGHTS_PATH="$WEIGHTS_DIR/resnet50-0676ba61.pth"
-
-MODEL_CACHE="${OPENCUDA_MODEL_CACHE:-$HOME/.cache/opencuda/models}"
-DOG_PATH="$MODEL_CACHE/dog.jpg"
+# 解析规格里的资产清单需要 python —— 优先用官方 venv，其次系统 python3
+VENV="${OPENCUDA_VENV:-$HOME/opencuda-venv}"
+if [ -x "$VENV/bin/python" ]; then
+    PY="$VENV/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PY="python3"
+else
+    echo "[FAIL] 找不到 python（用于解析规格里的资产清单）" >&2
+    exit 2
+fi
 
 info() { printf '[INFO] %s\n' "$*"; }
 ok()   { printf '[ OK ] %s\n' "$*"; }
@@ -44,7 +53,8 @@ fetch() {
         local have_sha have_size
         have_sha="$(sha256sum "$dest" | cut -d' ' -f1)"
         have_size="$(stat -c%s "$dest")"
-        if [ "$have_sha" = "$want_sha" ] && [ "$have_size" = "$want_size" ]; then
+        if [ "$have_sha" = "$want_sha" ] \
+           && { [ -z "$want_size" ] || [ "$have_size" = "$want_size" ]; }; then
             ok "$label 已就绪（sha256 匹配）: $dest"
             return 0
         fi
@@ -56,7 +66,7 @@ fetch() {
     info "下载 $label ..."
     info "  url  : $url"
     info "  dest : $dest"
-    curl -fL --retry 3 --retry-delay 2 --max-time 1800 -o "$dest" "$url"
+    curl -fL --retry 3 --retry-delay 2 --max-time 3600 -o "$dest" "$url"
 
     local got_sha got_size
     got_sha="$(sha256sum "$dest" | cut -d' ' -f1)"
@@ -68,7 +78,7 @@ fetch() {
         rm -f "$dest"
         exit 1
     fi
-    if [ "$got_size" != "$want_size" ]; then
+    if [ -n "$want_size" ] && [ "$got_size" != "$want_size" ]; then
         err "$label 大小不符：期望 $want_size，实际 $got_size"
         rm -f "$dest"
         exit 1
@@ -79,13 +89,70 @@ fetch() {
 echo "=============================================================="
 echo " OpenCuda · E5 基线资产下载"
 echo "=============================================================="
+info "模型规格: $SPEC"
 
-fetch "$WEIGHTS_URL" "$WEIGHTS_PATH" "$WEIGHTS_SHA256" "$WEIGHTS_SIZE" "ResNet-50 IMAGENET1K_V1 权重"
-fetch "$DOG_URL"       "$DOG_PATH"    "$DOG_SHA256"    "$DOG_SIZE"    "示例图 dog.jpg"
+# ── 从规格里读出资产清单 ───────────────────────────────────────────────────
+# 每行 6 个字段（制表符分隔）：<label> <url> <sha256> <size_bytes> <cache_dir> <filename>
+ASSETS="$("$PY" - "$SPEC" <<'PY'
+import json, os, sys
+
+spec = json.load(open(sys.argv[1], encoding="utf-8"))
+
+TEMPLATES = {
+    "${TORCH_HOME:-~/.cache/torch}":
+        os.environ.get("TORCH_HOME", os.path.expanduser("~/.cache/torch")),
+    "${OPENCUDA_MODEL_CACHE:-~/.cache/opencuda/models}":
+        os.environ.get("OPENCUDA_MODEL_CACHE",
+                       os.path.expanduser("~/.cache/opencuda/models")),
+}
+
+
+def expand(path):
+    for tpl, real in TEMPLATES.items():
+        path = path.replace(tpl, real)
+    return path.replace("~", os.path.expanduser("~"))
+
+
+def emit(label, a, cache_key="cache_dir"):
+    url = a.get("url")
+    if not url:
+        return
+    print("\t".join([
+        label,
+        url,
+        a.get("sha256", ""),
+        str(a.get("size_bytes", "")),
+        expand(a.get(cache_key, "")),
+        a.get("cache_filename", os.path.basename(url)),
+    ]))
+
+
+m = spec.get("model", {})
+emit("权重 (%s)" % m.get("arch", "?"), m.get("weights") or {})
+for inp in spec.get("inputs", []):
+    asset = inp.get("asset") or {}
+    if asset.get("url"):
+        emit("输入资产 %s" % inp.get("id"), asset)
+PY
+)"
+
+if [ -z "$ASSETS" ]; then
+    err "规格里没有可下载的资产：$SPEC"
+    exit 1
+fi
+
+while IFS=$'\t' read -r label url want_sha want_size cache_dir filename; do
+    [ -n "${url:-}" ] || continue
+    [ -n "${filename:-}" ] || continue
+    fetch "$url" "$cache_dir/$filename" "$want_sha" "$want_size" "$label"
+done <<< "$ASSETS"
 
 echo
 info "资产落位："
-info "  权重 : $WEIGHTS_PATH"
-info "  示例图: $DOG_PATH"
+while IFS=$'\t' read -r label url want_sha want_size cache_dir filename; do
+    [ -n "${url:-}" ] || continue
+    [ -n "${filename:-}" ] || continue
+    info "  $label -> $cache_dir/$filename"
+done <<< "$ASSETS"
 echo
 ok "全部资产就绪"
