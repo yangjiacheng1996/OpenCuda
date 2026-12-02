@@ -125,14 +125,16 @@ echo
 #   * GL/EGL 噪声行   → 收进末尾的 WARN 段（见下）
 #   * 其他 error/warning → 照常打印（构建要求零错误零警告，不隐藏）
 #
-# **GL/EGL 噪声是什么**（已知、非缺陷）：
+# **GL/EGL 噪声是什么**（条件性、非缺陷）：
 #   生成器要扫 `cuda_gl_interop.h` / `cuda_egl_interop.h` 才能拿到 cudaGL* /
 #   cudaEGL* 的声明。这两个头文件 `#include <GL/gl.h>` / `<EGL/egl.h>`，
-#   而 WSL 里**没装** OpenGL / EGL 的开发头 → 预处理器报
+#   而**没装** OpenGL / EGL 开发头的机器上预处理器会报
 #       cuda_gl_interop.h:66:10: fatal error: GL/gl.h: No such file or directory
-#   生成器**已经优雅处理**：该头文件解析失败 → 跳过 → 对应的 cudaGL*/cudaEGL*
-#   符号没有兜底桩。所以它不是构建失败，是**已知的覆盖缺口**
-#   （要补齐得装 libgl-dev / libegl-dev，属环境变更，不在本 Agent 白名单内）。
+#   生成器**优雅处理**：该头文件解析失败 → 跳过 → 对应的 cudaGL*/cudaEGL*
+#   符号没有兜底桩（不是构建失败）。
+#   → 2026-12-02 起，本机已装 libgl-dev / libegl-dev → 这个缺口闭合，
+#     那 18 个符号都有兜底桩 → **这段噪声在本机不再出现**；
+#     下面的 WARN 段只在「确实没装系统头」的机器上才有内容。
 info "=== 2. build ==="
 BUILD_LOG="$BUILD_DIR/build.log"
 if ! cmake --build "$BUILD_DIR" -j >"$BUILD_LOG" 2>&1; then
@@ -339,15 +341,28 @@ echo "================================================================"
 echo
 
 # ── 已知警告（WARN）：GL/EGL 头文件探测 ─────────────────────────────────────
-# 这不是构建缺陷，是**覆盖缺口**：生成器扫不到 cudaGL*/cudaEGL* 的声明 →
-# 这两个系列的符号没有兜底桩。修法是装 OpenGL / EGL 的开发头
-# （libgl-dev / libegl-dev），属环境变更，不在构建 Agent 的白名单内。
+# 现状（2026-12-02 起）：**这个缺口已经闭合**。
+# 人类授权安装了 `libgl-dev` / `libegl-dev` → 生成器能解析
+# `cuda_gl_interop.h` / `cuda_egl_interop.h` → 官方导出的 **18 个**
+# `cudaGL*` / `cudaEGL*` 符号**全部有了兜底桩**（转发给官方）。
+# → 图形渲染用的 CUDA 互操作函数（CUDA–OpenGL / CUDA–EGL）现在**链接期可用**
+#   （供 ComfyUI 这类要在 GL/EGL 上下文里做互操作的应用调用）。
+#
+# 仍然存在的条件性：
+#   * **没装** libgl-dev / libegl-dev 的机器 → 生成器解析这两个头失败 →
+#     这 18 个符号**没有**兜底桩（优雅降级，不是构建失败）；
+#   * 生成文件里 `#include <cuda_gl_interop.h> / <cuda_egl_interop.h>` 是
+#     **按需**的（只有真的解析成功才 include）→ 没装系统头的机器不会因此编译失败。
+#
+# 维护提示：若换 CUDA 版本后出现「同名但签名不同的重载」导致二义编译错误，
+# 修法见 `tools/forward/gen_forwarders.py` 的 `_EXPLICIT_TYPE_SYMBOLS`
+# （把新名字加进去即可 → 编译器仍会核对官方声明 → ABI 保真有保证）。
 if [ -n "$GL_EGL_LINES" ]; then
   echo "────────────────────────────────────────────────────────────"
   echo " 已知警告（不影响构建）：GL/EGL 互操作头文件探测失败"
   echo "────────────────────────────────────────────────────────────"
   printf '%s\n' "$GL_EGL_LINES" | sed 's/^/  [WARN] /'
-  echo "  → 这两个头文件需要 <GL/gl.h> / <EGL/egl.h>；WSL 里没装 OpenGL/EGL 开发头。"
+  echo "  → 这两个头文件需要 <GL/gl.h> / <EGL/egl.h>；当前机器没装 OpenGL/EGL 开发头。"
   echo "  → 后果：cudaGL* / cudaEGL* 系列**没有兜底桩**（框架若用到会链接失败）。"
   echo "  → 修法：装 libgl-dev / libegl-dev 后重跑本脚本（环境变更，需 PM 授权）。"
   echo
