@@ -68,7 +68,7 @@ SA-0026 的实测画像把这个决定**推翻**了。
 | --- | --- | --- |
 | S0 | 实测画像 | ✅ `docs/cudnn-profile.md` |
 | **S1** | **图重建器**：从官方描述符读出卷积参数（conv desc + 张量 + variant pack 指针表） | 三个框架的 execute 都能重建出与官方一致的卷积参数 |
-| **S2** | **直通卷积 kernel**（fp32，NCHW + NHWC，×3，stride 1/2，pad 0/1） | 与官方 cuDNN 的输出在**约定容差**内一致 |
+| **S2** | **直通卷积 kernel**（fp32，NCHW + NHWC，**stride 1/2/16 · pad 0/1/3 · dilation 1**，取自实测画像；路线 = **im2col + 复用现有 Kahan GEMM**） | 与官方 cuDNN 的输出在**约定容差**内一致 |
 | **S3** | 接上 JAX 的**融合**（conv + 3 个 pointwise） | 融合图也算对 |
 | **S4** | 收尾：workspace / stream / 多流 / 错误码透传 | 框架端到端跑通 |
 
