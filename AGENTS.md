@@ -624,7 +624,7 @@ library,symbol,calls,priority,dtypes,shapes,status,owner,impl_path,test_path,tol
 | --- | --- | --- |
 | `library` | 所属库 | `libcudart` / `cublas` / `cudnn` / `cufft` / `curand` / `cusparse` / `cusolver` / `nccl` |
 | `symbol` | 符号名 | 如 `cudaMalloc` / `cublasLtMatmul` |
-| `calls` | 真实模型运行中的调用次数 | 整数（来自调用图采集） |
+| `calls` | 真实模型运行中的调用次数 | 整数（来自调用图采集）。**多模型时 = 各模型一次运行之和**，逐模型分解写进 `notes` |
 | `priority` | 优先级 | `P0` 阻塞 / `P1` 关键路径 / `P2` 长尾 |
 | `dtypes` / `shapes` | 观测到的 dtype 与 shape | 逗号分隔 |
 | `status` | 状态 | `uncovered` / `forwarded` / `implemented` / `blocked` |
