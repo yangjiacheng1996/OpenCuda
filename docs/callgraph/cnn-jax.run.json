@@ -1,0 +1,44 @@
+{
+  "schema": "opencuda.callgraph.run/1",
+  "model": "cnn",
+  "framework": "jax",
+  "jax_version": "0.12.1",
+  "jaxlib_version": "0.12.1",
+  "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "device": "cuda:0",
+  "batch": 1,
+  "iters": 1,
+  "warmup": 1,
+  "seed": 20261201,
+  "x64_enabled": false,
+  "measured_seconds": 0.0019732849905267358,
+  "weights": {
+    "kind": "cnn",
+    "input_shape": [
+      1,
+      64,
+      64,
+      3
+    ],
+    "note": "手搭模型：权重由固定 PRNGKey 生成，不需要下载",
+    "channels": [
+      32,
+      64,
+      128
+    ],
+    "seed": 20261201,
+    "url": null
+  },
+  "input_shape": [
+    1,
+    64,
+    64,
+    3
+  ],
+  "output_shape": [
+    1,
+    10
+  ],
+  "interposer_json": "cnn-jax.interposer.json",
+  "interposer_pre_json": "cnn-jax.interposer.pre.json"
+}

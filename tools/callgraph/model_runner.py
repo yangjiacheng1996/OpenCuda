@@ -242,7 +242,7 @@ def _read_coverage(csv_path: str):
     return table, _sha256_file(csv_path)
 
 
-def merge_callgraphs(paths, out_path: str, coverage_csv=None) -> int:
+def merge_callgraphs(paths, out_path: str, coverage_csv=None, model_key="model") -> int:
     """把多份单模型调用图 JSON 合并成一份**多模型调用图**。
 
     输出（schema ``opencuda.callgraph.multimodel/1``）：
@@ -257,6 +257,13 @@ def merge_callgraphs(paths, out_path: str, coverage_csv=None) -> int:
     ⚠️ **口径提醒**：单模型调用图的 ``calls`` = 「一次完整模型运行」；
     合并后的 ``calls_total`` = 各模型之和，**语义与单模型不同** ——
     覆盖率矩阵的 ``calls`` 列仍应取**单模型**调用图。
+
+    ``model_key``：``calls_by_model`` 里的**键**怎么取。
+
+    * ``"model"``（默认，旧行为）—— 只用模型名。**不同框架的同名模型会互相覆盖**
+      （E7 实测：TF 的 ``transformer`` 与 JAX 的 ``transformer`` 同名）；
+    * ``"model-framework"`` —— 用 ``<模型>-<框架>``，跨框架同名模型**不会冲突**。
+      采集三大框架时必须用这个。
     """
     docs = []
     for p in paths:
@@ -270,31 +277,37 @@ def merge_callgraphs(paths, out_path: str, coverage_csv=None) -> int:
     models = []
     for path, doc in docs:
         name = doc.get("model") or os.path.splitext(os.path.basename(path))[0]
+        framework = doc.get("framework")
+        if model_key == "model-framework" and framework:
+            key = "%s-%s" % (name, framework)
+        else:
+            key = name
         models.append({
             "model": name,
-            "framework": doc.get("framework"),
+            "framework": framework,
+            "key": key,
             "callgraph": os.path.basename(path),
             "totals": doc.get("totals", {}),
             "run": doc.get("run", {}),
         })
         for s in doc.get("symbols", []):
-            key = (s.get("library", ""), s.get("symbol", ""))
-            slot = merged.setdefault(key, {
-                "library": key[0],
+            k = (s.get("library", ""), s.get("symbol", ""))
+            slot = merged.setdefault(k, {
+                "library": k[0],
                 "soname": s.get("soname", ""),
-                "symbol": key[1],
+                "symbol": k[1],
                 "calls_by_model": {},
                 "calls_after_load_by_model": {},
                 "dtypes": set(),
                 "shapes": set(),
                 "op_attribution_by_model": {},
             })
-            slot["calls_by_model"][name] = int(s.get("calls", 0))
-            slot["calls_after_load_by_model"][name] = int(s.get("calls_after_load", 0))
+            slot["calls_by_model"][key] = int(s.get("calls", 0))
+            slot["calls_after_load_by_model"][key] = int(s.get("calls_after_load", 0))
             slot["dtypes"].update(s.get("dtypes", []) or [])
             slot["shapes"].update(s.get("shapes", []) or [])
             if s.get("op_attribution"):
-                slot["op_attribution_by_model"][name] = s["op_attribution"]
+                slot["op_attribution_by_model"][key] = s["op_attribution"]
 
     symbols = []
     for slot in merged.values():
@@ -354,8 +367,8 @@ def merge_callgraphs(paths, out_path: str, coverage_csv=None) -> int:
         for m, c in row["calls_by_model"].items():
             if c <= 0:
                 continue
-            key = (row["library"], row["symbol"])
-            if key not in table:
+            sym_key = (row["library"], row["symbol"])
+            if sym_key not in table:
                 per_model_new.setdefault(m, []).append({
                     "library": row["library"],
                     "symbol": row["symbol"],
@@ -426,6 +439,11 @@ def main() -> int:
     ap.add_argument("--coverage-csv", default=None,
                     help="覆盖率矩阵路径（配合 --merge-callgraphs，**只读**，默认 "
                          "docs/callgraph/coverage.csv）")
+    ap.add_argument("--model-key", choices=["model", "model-framework"],
+                    default="model",
+                    help="合并后 calls_by_model 的键怎么取（默认 model = 旧行为；"
+                         "采三大框架时用 model-framework —— 否则 TF 的 transformer "
+                         "与 JAX 的 transformer 会互相覆盖）")
     args = ap.parse_args()
 
     # ── 多模型调用图合并（不需要 GPU / torch）─────────────────────────────
@@ -434,7 +452,8 @@ def main() -> int:
         if not out:
             stem = os.path.splitext(os.path.basename(args.merge_callgraphs[-1]))[0]
             out = os.path.join(args.out_dir, stem + ".merged.json")
-        return merge_callgraphs(args.merge_callgraphs, out, args.coverage_csv)
+        return merge_callgraphs(args.merge_callgraphs, out, args.coverage_csv,
+                                args.model_key)
 
     os.makedirs(args.out_dir, exist_ok=True)
     stem = "%s-%s" % (args.model, args.framework)

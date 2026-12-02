@@ -10,9 +10,11 @@
 | `<model>-<framework>.json` | 调用图原始数据，命名 `<模型>-<框架>.json`，如 `resnet-pytorch.json`。 |
 | `<model>-<framework>.interposer.json` | 拦截器**推理后**快照 = 一次完整模型运行（加载 + 一次推理）。 |
 | `<model>-<framework>.interposer.pre.json` | 拦截器**推理前**快照（模型加载阶段）；与上一项相减 = 稳态单次推理。 |
-| `<model>-<framework>.profiler.json` | PyTorch profiler 的 op 级 dtype / shape 汇总。 |
+| `<model>-<framework>.profiler.json` | PyTorch profiler 的 op 级 dtype / shape 汇总（**只有 PyTorch 有**）。 |
 | `<model>-<framework>.run.json` | 本次运行的元信息（框架版本、权重 URL + sha256、耗时、GPU）。 |
 | `<model>-<framework>.nsys_*.csv` | Nsight Systems 的 CUDA API / kernel / 访存汇总（交叉验证）。 |
+| `all-models.merged.json` | **多模型调用图合并产物**（三大框架）+ `coverage_diff` 差异清单。 |
+| `framework-gap-report.md` | 缺口报告：各框架热点符号、未实现清单、三个决策问题。 |
 
 > 采集工具与选型理由见 [`tools/callgraph/README.md`](../../tools/callgraph/README.md)。
 
@@ -75,6 +77,28 @@ nsys 与 CUPTI 的 runtime/driver API 轨迹覆盖不到这些入口。
 | 权重 | `https://download.pytorch.org/models/resnet50-0676ba61.pth`（sha256 `0676ba61…fb8a`，**不入库**） |
 | 矩阵行数 | 59（实测被调用 33 + CUDA Runtime 核心 API 中本次未走到的部分） |
 | 关键路径未覆盖率 | 8（P0 且 `status≠implemented`） |
+
+## 三大框架基线（E7 实测，2026-12-02）
+
+| 框架 | 版本 | CUDA | 模型 | 被调用符号 | 一次模型运行的总调用 |
+| --- | --- | --- | --- | --- | --- |
+| PyTorch | 2.14.1+cu130 | cu13 | `resnet50` / `vit_b16` | 33 / — | 5739 / 3613（`cudaGetDevice`） |
+| TensorFlow | 2.22.0（Keras 3.15.1） | **cu12** | `resnet50` / `transformer` | 50 / 18 | 124019 / 493 |
+| JAX | 0.12.1 | cu13 | `cnn` / `transformer` | 30 / 25 | 66859 / 3098 |
+
+**结论摘要**（详见 `framework-gap-report.md`）：
+
+* **TensorFlow 走经典 cuBLAS API** —— `cublasSgemm_v2`（transformer 24 次/推理）
+  与 `cublasSgemmStridedBatched`（8 次/推理）都真实被调用 →
+  自研实现 SA-0020 / SA-0021 **有真实调用者** ✓
+* **JAX 的卷积走 cuDNN** —— `cudnnBackendExecute` 251 次（cuDNN v9 backend API）→
+  cuDNN 值得自研 ✓
+* **cuFFT / cuSOLVER / cuSPARSE / cuRAND / NCCL 都不是真实缺口** ——
+  只在初始化时出现版本/属性查询（`cufftGetVersion` / `cusparseGetProperty`），
+  真实算子调用 **0 次** ✓
+
+> ⚠️ 口径：TF / JAX 的 `calls` 含 **1 次预热**（tracing / XLA 编译）；
+> 跨框架比较请用 **`calls_after_load`**（稳态单次推理，两次采集逐符号一致 ✓）。
 
 ## 维护规则
 

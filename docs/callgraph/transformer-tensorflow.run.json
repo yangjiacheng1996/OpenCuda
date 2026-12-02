@@ -1,0 +1,43 @@
+{
+  "schema": "opencuda.callgraph.run/1",
+  "model": "transformer",
+  "framework": "tensorflow",
+  "tensorflow_version": "2.22.0",
+  "gpu": "/physical_device:GPU:0",
+  "batch": 1,
+  "iters": 1,
+  "warmup": 1,
+  "seed": 20261201,
+  "tf32_enabled": false,
+  "graph_mode": true,
+  "jit_compile": false,
+  "measured_seconds": 0.0038838140026200563,
+  "weights": {
+    "kind": "handbuilt_transformer",
+    "weights": "none",
+    "weights_url": null,
+    "input_shape": [
+      1,
+      128,
+      256
+    ],
+    "d_model": 256,
+    "n_heads": 8,
+    "d_ff": 1024,
+    "n_layers": 2,
+    "note": "注意力（批量 GEMM）+ LayerNorm + GELU",
+    "seed": 20261201
+  },
+  "input_shape": [
+    1,
+    128,
+    256
+  ],
+  "output_shape": [
+    1,
+    128,
+    256
+  ],
+  "interposer_json": "transformer-tensorflow.interposer.json",
+  "interposer_pre_json": "transformer-tensorflow.interposer.pre.json"
+}

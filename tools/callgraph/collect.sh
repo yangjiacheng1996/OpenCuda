@@ -50,6 +50,33 @@ step() { printf '\n%s==> %s%s\n' "$C_INFO" "$*" "$C_OFF"; }
 
 die() { err "$*"; exit 1; }
 
+# ── 框架 → 运行器 ──────────────────────────────────────────────────────────
+# 每个框架一个**独立**运行器（计数口径一致：pre/post 两次快照相减）。
+# PyTorch 的运行器与行为**一个字都不改**（见 tools/callgraph/model_runner.py）。
+#
+# INTERCEPT_DLSYM：**额外**拦截 dlsym。
+#   TensorFlow / JAX(XLA) 有一部分 CUDA 入口是运行时
+#   `dlopen` + `dlsym(handle, "xxx")` 取的 —— 这条路**绕过** LD_PRELOAD 的
+#   trampoline（实测 JAX 不开时 2167 个符号只命中 1 个）。
+#   → TF / JAX **必须开**；PyTorch 走的是 NEEDED 链接路径，不需要，
+#     为了**不动它的基线**，PyTorch 保持关闭。
+#
+#   ⚠️ 实现要点（踩过的坑，见 gen_interposer.py 的注释）：
+#     * trampoline 必须按**调用方给的 handle** 取真实实现（不 dlopen），
+#       否则会在目标库自己的构造函数里重入加载器 → 段错误；
+#     * 同一个符号名可能被**不同的库**各 dlsym 一次（cuDNN / cuDNN_graph），
+#       签名可能不同 → handle 变了必须**重新解析**，否则当场段错误。
+case "${FRAMEWORK}" in
+    pytorch)    RUNNER="model_runner.py";     RUNNER_PROFILE=1; INTERCEPT_DLSYM=0 ;;
+    tensorflow) RUNNER="model_runner_tf.py";  RUNNER_PROFILE=0; INTERCEPT_DLSYM=1 ;;
+    jax)        RUNNER="model_runner_jax.py"; RUNNER_PROFILE=0; INTERCEPT_DLSYM=1 ;;
+    *) die "未知的框架: ${FRAMEWORK}（可用: pytorch / tensorflow / jax）" ;;
+esac
+# 允许用环境变量覆盖（OPENCUDA_INTERCEPT_DLSYM=0/1）
+if [ -n "${OPENCUDA_INTERCEPT_DLSYM:-}" ]; then
+    INTERCEPT_DLSYM="${OPENCUDA_INTERCEPT_DLSYM}"
+fi
+
 # ── 前置检查 ────────────────────────────────────────────────────────────────
 PY="${VENV}/bin/python"
 [ -x "$PY" ] || die "找不到 venv 里的 python: $PY（用 OPENCUDA_VENV 指定）"
@@ -63,6 +90,7 @@ WORK="${BUILD_DIR}/${STEM}"
 mkdir -p "$WORK"
 
 info "模型       : ${MODEL}（框架 ${FRAMEWORK}）"
+info "运行器     : ${RUNNER}"
 info "输出目录   : ${OUT_DIR}"
 info "中间产物   : ${WORK}（ext4 本地盘，避免 /mnt/* 的 9p 小文件 I/O）"
 info "venv       : ${VENV}"
@@ -70,7 +98,30 @@ info "venv       : ${VENV}"
 # ── 步骤 1：生成 + 编译拦截器 ──────────────────────────────────────────────
 step "步骤 1/4 · 生成 LD_PRELOAD 拦截器（从官方公开头文件派生）"
 cp "${ROOT}/tools/callgraph/gen_interposer.py" "${WORK}/" || die "复制生成器失败"
-"$PY" "${WORK}/gen_interposer.py" --out-dir "${WORK}" || die "拦截器生成失败"
+
+# 拦截器必须对着**被测 venv 里那一份 CUDA 库**生成：
+# 它的 trampoline 用**绝对路径 dlopen** 真实实现，路径错了就会拿到
+# 另一份 CUDA 运行时的实例（PyTorch 用 cu13、TensorFlow 用 cu12 —— 布局都不同）。
+SP="$("$PY" -c 'import site,sysconfig; ps=site.getsitepackages() or []; pl=sysconfig.get_paths().get("purelib"); print((ps+[pl])[0])')" \
+    || die "取 site-packages 失败"
+GEN_ARGS=(--out-dir "${WORK}" --site-packages "${SP}")
+[ "${INTERCEPT_DLSYM}" = "1" ] && GEN_ARGS+=(--intercept-dlsym)
+
+# venv 自带的 CUDA 大版本与系统 CUDA 不一致时（如 TensorFlow 的 cu12 vs 系统的 cu13），
+# **绝不能**把系统 CUDA 的头文件混进来 —— 两套头文件会互相打架。
+VENV_CUDART_SO="$(ls "${SP}"/nvidia/*/lib/libcudart.so.* 2>/dev/null | head -1)"
+VENV_CUDA_MAJOR="$(basename "${VENV_CUDART_SO}" 2>/dev/null | sed -n 's/.*\.so\.\([0-9]\+\).*/\1/p')"
+SYS_CUDA_MAJOR="$(printf '%s' "${OPENCUDA_CUDA_INCLUDE:-/usr/local/cuda-13.0/targets/x86_64-linux/include}" \
+                  | sed -n 's|.*/cuda-\([0-9]\+\).*|\1|p')"
+if [ -n "${VENV_CUDA_MAJOR}" ] && [ -n "${SYS_CUDA_MAJOR}" ] \
+   && [ "${VENV_CUDA_MAJOR}" != "${SYS_CUDA_MAJOR}" ]; then
+    GEN_ARGS+=(--no-system-cuda)
+    info "拦截器头文件 : 仅用 venv 自带的 CUDA ${VENV_CUDA_MAJOR}（系统是 ${SYS_CUDA_MAJOR}，不混用）"
+else
+    info "拦截器头文件 : venv（CUDA ${VENV_CUDA_MAJOR:-?}）优先，系统 CUDA ${SYS_CUDA_MAJOR:-?} 兜底"
+fi
+
+"$PY" "${WORK}/gen_interposer.py" "${GEN_ARGS[@]}" || die "拦截器生成失败"
 
 INC_FLAGS=()
 while IFS= read -r d; do INC_FLAGS+=("-I$d"); done < <(
@@ -78,9 +129,21 @@ while IFS= read -r d; do INC_FLAGS+=("-I$d"); done < <(
         "${WORK}/build_meta.json")
 [ "${#INC_FLAGS[@]}" -gt 0 ] || die "build_meta.json 没有 include 目录"
 
+# 有些官方头文件要求**先定义**某个宏才能包含
+# （例：CUDA 12 的 cublas_api.h 要求先 #define CUBLASAPI）。
+# 生成器会自己「试一次、失败就按报错补宏」并把结果记在这里。
+# ⚠️ 必须定义成**空值**（`-DCUBLASAPI=` 而不是 `-DCUBLASAPI`）：
+#    `-DFOO` 会把 FOO 定义成 `1`，而 cublas_api.h 把它当**装饰器**用
+#    （`CUBLASAPI cublasStatus_t cublasCreate_v2(...)`）→ 语法错。
+DEF_FLAGS=()
+while IFS= read -r d; do [ -n "$d" ] && DEF_FLAGS+=("-D${d}="); done < <(
+    "$PY" -c "import json,sys;print('\n'.join(json.load(open(sys.argv[1])).get('required_defines') or []))" \
+        "${WORK}/build_meta.json")
+[ "${#DEF_FLAGS[@]}" -gt 0 ] && info "头文件要求的宏: ${DEF_FLAGS[*]}"
+
 g++ -std=c++17 -O2 -fPIC -shared -w \
     -o "${WORK}/libopencuda_callgraph.so" "${WORK}/interposer.cc" \
-    "${INC_FLAGS[@]}" -ldl -lpthread 2> "${WORK}/compile.log" || {
+    "${INC_FLAGS[@]}" "${DEF_FLAGS[@]+"${DEF_FLAGS[@]}"}" -ldl -lpthread 2> "${WORK}/compile.log" || {
         err "拦截器编译失败，详见 ${WORK}/compile.log"; tail -20 "${WORK}/compile.log" >&2; exit 1; }
 
 # 拦截器绝不能自己链接 CUDA 库（否则会引入第二份 libcudart）
@@ -91,16 +154,22 @@ ok "拦截器就绪: ${WORK}/libopencuda_callgraph.so"
 
 # ── 步骤 2：跑模型（拦截器生效）────────────────────────────────────────────
 step "步骤 2/4 · 跑真实模型推理并采集符号级调用次数"
+# model_runner.py 是**共享依赖**（TF / JAX 运行器从它 import 拦截器句柄获取逻辑）
 cp "${ROOT}/tools/callgraph/model_runner.py" "${WORK}/" || die "复制运行器失败"
+cp "${ROOT}/tools/callgraph/${RUNNER}" "${WORK}/" || die "复制运行器失败"
 export LD_PRELOAD="${WORK}/libopencuda_callgraph.so"
 # 进程退出时拦截器还会再写一次（含退出清理阶段的调用）—— 写到独立文件，
 # 避免与「一次模型运行」的口径混淆。
 export OPENCUDA_CALLGRAPH_OUT="${WORK}/${STEM}.interposer.exit.json"
 
-"$PY" "${WORK}/model_runner.py" \
+# --profile 是 **PyTorch 专属**（op 级 dtype / shape）—— 对 TF / JAX 不适用
+PROFILE_FLAG=()
+[ "${RUNNER_PROFILE}" = "1" ] && PROFILE_FLAG=(--profile)
+
+"$PY" "${WORK}/${RUNNER}" \
     --model "$MODEL" --framework "$FRAMEWORK" \
     --batch "$BATCH" --warmup "$WARMUP" --iters "$ITERS" \
-    --out-dir "$WORK" --profile
+    --out-dir "$WORK" "${PROFILE_FLAG[@]+"${PROFILE_FLAG[@]}"}"
 rc=$?
 [ "$rc" -eq 0 ] || die "模型运行失败（退出码 ${rc}）"
 [ -f "${WORK}/${STEM}.interposer.json" ] || die "拦截器快照缺失"
@@ -121,7 +190,7 @@ else
     ( unset LD_PRELOAD
       "$NSYS_BIN" profile --trace=cuda,nvtx --force-overwrite=true \
           -o "${WORK}/${STEM}.nsysrep" \
-          "$PY" "${WORK}/model_runner.py" \
+          "$PY" "${WORK}/${RUNNER}" \
               --model "$MODEL" --framework "$FRAMEWORK" \
               --batch "$BATCH" --warmup "$WARMUP" --iters "$ITERS" \
               --allow-no-interposer --out-dir "${WORK}/nsysrun" > "${WORK}/nsys.log" 2>&1 )
