@@ -39,13 +39,16 @@ LIBDIR="$HERE/lib"
 CASES="$HERE/cases/cudart_cases.json"
 # cuBLAS / cuBLASLt（M2）：独立的用例目录与结果目录，不影响 libcudart 的流程
 CUBLAS_CASES="$HERE/cases/cublas_cases.json"
+# cuDNN（M3）：第四个产物 libcudnn.so.9 —— 独立的用例目录与结果目录
+CUDNN_CASES="$HERE/cases/cudnn_cases.json"
 
-# 被测目标：cudart（默认，M1 的流程）| cublas（M2）| all（先 cuBLAS 再 libcudart）
+# 被测目标：cudart（默认，M1 的流程）| cublas（M2）| cudnn（M3）| all
 TARGET="${OPENCUDA_TARGET:-cudart}"
 
 # ── 默认值（可被环境变量覆盖）─────────────────────────────────────────────
 OUT_DIR="${OPENCUDA_OUT_DIR:-$HERE/out}"
 CUBLAS_OUT_DIR="$OUT_DIR/cublas"
+CUDNN_OUT_DIR="$OUT_DIR/cudnn"
 TOLERANCE="${OPENCUDA_TOLERANCE:-$HERE/tolerance.json}"
 VENV="${OPENCUDA_VENV:-/home/lucy/opencuda-venv-diff}"
 IMPL_LIB_DIR="${OPENCUDA_IMPL_LIB_DIR:-$HOME/opencuda-build/lib}"
@@ -117,7 +120,7 @@ OpenCuda 差分测试（CUDA 13.0 · 分支 13_0 · E4）
   --drill-only          只跑「替换/还原工具演练」，不做差分
   --keep-work           保留工作目录（调试用）
   --list-cases          列出用例目录
-  --target TARGET       被测目标：cudart（默认，M1）| cublas（M2）| all
+  --target TARGET       被测目标：cudart（默认，M1）| cublas（M2）| cudnn（M3）| all
   --help, -h            本帮助
 
 退出码：
@@ -166,6 +169,7 @@ PYEOF
 list_cases() {
     local cat="$CASES"
     [ "$TARGET" = "cublas" ] && cat="$CUBLAS_CASES"
+    [ "$TARGET" = "cudnn" ] && cat="$CUDNN_CASES"
     "$PY" - "$cat" <<'PYEOF'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -178,9 +182,14 @@ for c in doc["cases"]:
 if doc.get("configs"):
     print(f"\n代表性配置（{len(doc['configs'])} 个）：")
     for cfg in doc["configs"]:
-        print(f"  {cfg['id']:<28} m={cfg['m']:<6} n={cfg['n']:<6} k={cfg['k']:<6} "
-              f"{cfg.get('dtype','fp32'):<5} {cfg.get('layout','row')} "
-              f"ta={cfg.get('trans_a','n')} tb={cfg.get('trans_b','n')}")
+        # cuBLAS 的配置有 m/n/k/layout/trans_a 等字段；cuDNN 的没有 →
+        # 有就按 cuBLAS 的格式打印，没有就打印标题（两个目录共用本函数）
+        if "m" in cfg and "n" in cfg and "k" in cfg:
+            print(f"  {cfg['id']:<28} m={cfg['m']:<6} n={cfg['n']:<6} k={cfg['k']:<6} "
+                  f"{cfg.get('dtype','fp32'):<5} {cfg.get('layout','row')} "
+                  f"ta={cfg.get('trans_a','n')} tb={cfg.get('trans_b','n')}")
+        else:
+            print(f"  {cfg['id']:<28} {cfg.get('title','')}")
 PYEOF
 }
 
@@ -257,6 +266,106 @@ run_cublas_flow() {
     local cmp_rc=$?
     dim "结果表：$CUBLAS_OUT_DIR/results.tsv"
     dim "汇总：  $CUBLAS_OUT_DIR/summary.json / summary.md"
+    return $cmp_rc
+}
+
+# ── cuDNN 差分（M3）────────────────────────────────────────────────────────
+# 与 cuBLAS 流程的**关键差异**：
+#   · 官方 cuDNN 落在**另一个 pip 目录**里（nvidia/cudnn/lib，不是 nvidia/cu13/lib）；
+#   · 官方 libcudnn.so.9 只有 129 KB，是个**调度壳** → 真正的算子在 **9 个子库**里，
+#     运行时 dlopen（走 $ORIGIN）→ 隔离副本必须把子库**符号链接**进去，
+#     否则壳直接 **abort()**（ADR-001 §5.2 / README §18）；
+#   · 隔离判据必须**区分「壳」与「子库」**：子库**就是**官方原件，
+#     它们**应该**在进程里 → 只有壳算「泄漏」。
+run_cudnn_flow() {
+    local site_packages
+    site_packages="$(cd "$VENV/lib/python3.12/site-packages" 2>/dev/null && pwd || echo "")"
+    if [ -z "$site_packages" ]; then
+        err "找不到 venv 的 site-packages：$VENV"; return $EXIT_ENV
+    fi
+    local cudnn_dir="$site_packages/nvidia/cudnn/lib"
+    local official_cudnn="$cudnn_dir/libcudnn.so.9"
+    local culib="$site_packages/nvidia/cu13/lib"
+    local official_cudart="$culib/libcudart.so.13"
+    if [ ! -f "$official_cudnn" ]; then
+        err "在 $cudnn_dir 找不到官方 libcudnn.so.9"; return $EXIT_ENV
+    fi
+    ok "官方 cuDNN：  $official_cudnn"
+    if [ ! -f "$official_cudart" ]; then
+        err "在 $culib 找不到官方 libcudart.so.13"
+        dim "→ cuDNN 的 engine 需要 CUDA Runtime（缺了 heuristics 会返回 0 个可用引擎）"
+        return $EXIT_ENV
+    fi
+    ok "官方 CUDA Runtime：$official_cudart"
+
+    # 官方原件指纹（**壳 + 9 个子库**）—— 跑完必须一字不差
+    local fp_before fp_after
+    fp_before="$(sha256sum "$cudnn_dir"/libcudnn*.so.9 2>/dev/null | sort)"
+    dim "官方原件指纹已记录（壳 + $(echo "$fp_before" | wc -l) 个子库）"
+
+    # 被测侧：优先用本实现产物；没有则进入 M0 自检模式
+    local subj_dir="$WORK_DIR/cudnn-subject"
+    mkdir -p "$subj_dir"
+    local subj_cudnn="$subj_dir/libcudnn.so.9"
+    local subject_kind="official_copy"
+    local subject_is_product=""
+    if [ -f "$IMPL_LIB_DIR/libcudnn.so.9" ]; then
+        cp -f "$IMPL_LIB_DIR/libcudnn.so.9" "$subj_cudnn"
+        subject_kind="opencuda"
+        subject_is_product="--subject-is-product"
+    else
+        warn "本实现产物里没有 libcudnn.so.9（$IMPL_LIB_DIR）"
+        dim "→ 进入 **M0 自检模式**：用官方库的副本当被测，跑通整条流水线"
+        dim "  （隔离 / 两段 / 归属反查 / 比对 全部真实执行，不是空跑）"
+        cp -f "$official_cudnn" "$subj_cudnn"
+    fi
+    ok "被测侧：$subj_cudnn（kind=$subject_kind）"
+
+    step "隔离 + 同一进程内跑「官方基线」与「被测」两段"
+    "$PY" "$LIBDIR/probe_cudnn.py" two-segment \
+        --baseline-lib "$official_cudnn" \
+        --subject-lib "$subj_cudnn" \
+        --sublib-dir "$cudnn_dir" \
+        --cudart-lib "$official_cudart" \
+        $subject_is_product \
+        --cases "$CUDNN_CASES" \
+        --out-dir "$WORK_DIR/cudnn-segments" \
+        --work-dir "$WORK_DIR/cudnn-iso" \
+        --subject-kind "$subject_kind" \
+        --isolation-mode strict
+    local drv_rc=$?
+    if [ $drv_rc -ne 0 ]; then
+        err "cuDNN 两段差分运行失败（退出码 $drv_rc）"
+        if [ $drv_rc -eq 5 ]; then
+            err "隔离失效：两段可能加载到同一个对象，或官方原件（壳）混进了进程"
+            err "—— 差分结果无效（P0，不会给出假绿）"
+            err "也可能是「被测侧其实就是官方代码」（产物目录里放了官方库）"
+        fi
+        return $EXIT_ISOLATION
+    fi
+
+    step "比对（容差来自 $TOLERANCE）"
+    "$PY" "$LIBDIR/compare.py" \
+        --tolerance "$TOLERANCE" \
+        --catalogue "$CUDNN_CASES" \
+        --pair "inproc=$WORK_DIR/cudnn-segments/baseline.json,$WORK_DIR/cudnn-segments/subject.json" \
+        --out-dir "$CUDNN_OUT_DIR" \
+        --baseline-source "$official_cudnn" \
+        --subject-source "$subj_cudnn (kind=$subject_kind)" \
+        --environment "$(uname -srm) · $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)"
+    local cmp_rc=$?
+    dim "结果表：$CUDNN_OUT_DIR/results.tsv"
+    dim "汇总：  $CUDNN_OUT_DIR/summary.json / summary.md"
+
+    # 官方原件指纹复核（官方库**全程只读** —— AGENTS.md §7.2）
+    fp_after="$(sha256sum "$cudnn_dir"/libcudnn*.so.9 2>/dev/null | sort)"
+    if [ "$fp_before" != "$fp_after" ]; then
+        err "P0：官方 cuDNN 原件的指纹变了 —— 差分环境被污染"
+        diff <(echo "$fp_before") <(echo "$fp_after") || true
+        return $EXIT_P0_RESTORE
+    fi
+    ok "官方 cuDNN 原件（壳 + 子库）指纹未变"
+
     return $cmp_rc
 }
 
@@ -406,6 +515,20 @@ main() {
             [ "$TARGET" = "all" ] || exit $cublas_rc
         else
             ok "cuBLAS 差分全部通过"
+            [ "$TARGET" = "all" ] || exit $EXIT_OK
+        fi
+    fi
+
+    # ── cuDNN（M3）：独立分支，**不替换任何官方 .so** ─────────────────────
+    if [ "$TARGET" = "cudnn" ] || [ "$TARGET" = "all" ]; then
+        step "目标：cuDNN 差分（M3）"
+        run_cudnn_flow
+        local cudnn_rc=$?
+        if [ $cudnn_rc -ne 0 ]; then
+            err "cuDNN 差分未通过（退出码 $cudnn_rc）"
+            [ "$TARGET" = "all" ] || exit $cudnn_rc
+        else
+            ok "cuDNN 差分全部通过"
             [ "$TARGET" = "all" ] || exit $EXIT_OK
         fi
     fi

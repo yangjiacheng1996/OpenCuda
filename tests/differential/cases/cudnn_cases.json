@@ -1,0 +1,515 @@
+{
+  "schema": "opencuda/differential-cases/v1",
+  "version": 1,
+  "library": "libcudnn.so.9",
+  "description": [
+    "cuDNN 差分用例目录（E8 · SA-0025 · M3）。",
+    "",
+    "覆盖三组能力：",
+    "  ① 隔离 —— 符号归属反查 + 官方原件泄漏检查（防假绿）；",
+    "  ② 描述符家族 —— Create/Set/Get/Finalize/Destroy（M3 要实现的那一族）；",
+    "  ③ 数值 —— 一个最小卷积，与**主机 CPU 参考实现**逐元素比对。",
+    "",
+    "⚠️ 本目录里的每个期望值都来自**官方实测**（cuDNN 9.24.0.43 /",
+    "   CUDA 13.0 / RTX 4070 Laptop sm_89），**不按直觉写**。",
+    "   已知的反直觉行为都写在对应用例的 purpose 里：",
+    "     · cudnnDestroy(NULL) 返回 SUCCESS(0)，不是报错；",
+    "     · cudnnBackendCreateDescriptor(非法类型) 返回 ALLOC_FAILED(4003)，",
+    "       不是 BAD_PARAM(2000)；",
+    "     · GetAttribute 在描述符未 Finalize 时返回 NOT_INITIALIZED(1001)。",
+    "",
+    "容差**不在本文件** —— 唯一来源是 tolerance.json 的 libraries.libcudnn.so.9",
+    "（AGENTS.md §9.2「不允许测试与矩阵漂移」）。"
+  ],
+  "kinds": {
+    "error_code": {
+      "mode": "exact",
+      "note": "cuDNN 的 cudnnStatus_t 必须完全一致（cuDNN 9 的错误码是 1001/2000/3000/4000/5000 分段，不是 0..13）"
+    },
+    "numeric": {
+      "mode": "abs<=atol+rtol*|reference|",
+      "note": "数值比较走容差（tolerance.json → libraries.libcudnn.so.9）；不追求 bitwise"
+    },
+    "bytes": {
+      "mode": "sha256-exact",
+      "note": "仅用于「纯数据搬运」用例"
+    },
+    "string": {
+      "mode": "exact",
+      "note": "字符串逐字符一致"
+    },
+    "informational": {
+      "mode": "record-only",
+      "note": "只记录不判定（如输出缓冲的 sha256 —— 计算结果不走 bitwise，AGENTS.md §7.3）"
+    }
+  },
+  "artifacts": {
+    "exact": "错误码 / 计数：完全一致",
+    "rerun_identical": "同一段内跑两次必须逐位一致（同一实现的确定性）",
+    "fp32": "fp32 卷积的输出归约"
+  },
+  "configs": [
+    {
+      "id": "conv_tiny_nchw_fp32",
+      "n": 1,
+      "c": 2,
+      "h": 3,
+      "w": 4,
+      "k": 3,
+      "r": 2,
+      "s": 2,
+      "pad": 0,
+      "stride": 1,
+      "dtype": "fp32",
+      "title": "最小卷积 NCHW fp32：1×2×3×4 ← 3×2×2×2",
+      "purpose": "小到可以在主机上算出 CPU 参考值；覆盖 NCHW / cross-correlation / alpha=1 beta=0 的基本路径"
+    },
+    {
+      "id": "conv_small_nchw_fp32",
+      "n": 2,
+      "c": 4,
+      "h": 8,
+      "w": 8,
+      "k": 8,
+      "r": 3,
+      "s": 3,
+      "pad": 1,
+      "stride": 1,
+      "dtype": "fp32",
+      "title": "小卷积 NCHW fp32（带 padding）：2×4×8×8 ← 8×4×3×3",
+      "purpose": "带 pre/post padding 的路径；输出尺寸与输入不同 → 能抓到 padding 语义搞错的实现"
+    }
+  ],
+  "cases": [
+    {
+      "id": "iso.symbol_ownership",
+      "symbol": "cudnnBackendCreateDescriptor",
+      "title": "符号归属：被调用符号到底来自哪个文件（防假绿）",
+      "purpose": [
+        "差分框架最危险的失效模式：「被测段其实又跑了一遍官方」→ 永远全绿。",
+        "本用例把 dladdr 反查到的归属做成检查项（1 = 归属本侧加载的文件）。",
+        "cuDNN 特有：进程里同时存在「本侧的弱桩」与「官方的强符号」，",
+        "归属反查必须用**句柄作用域**的 dlsym（不能用 RTLD_DEFAULT），",
+        "否则会命中先加载的那一份 → 归属会说谎。",
+        "official_shell_leak_count 只查**壳**（libcudnn.so.9）：",
+        "子库（libcudnn_graph.so.9 等 9 个）**就是**官方原件的一部分，",
+        "它们**应该**在进程里 → 单独用 sublib_present_count 记录，不判 FAIL。"
+      ],
+      "tags": ["isolation", "anti_false_green"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "iso.symbol_ownership",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "own_cudnn_create", "kind": "numeric" },
+        { "name": "own_backend_create", "kind": "numeric" },
+        { "name": "own_backend_set_attr", "kind": "numeric" },
+        { "name": "own_backend_get_attr", "kind": "numeric" },
+        { "name": "own_backend_execute", "kind": "numeric" },
+        { "name": "own_conv_forward", "kind": "numeric" },
+        { "name": "official_shell_leak_count", "kind": "numeric" },
+        { "name": "sublib_present_count", "kind": "numeric" },
+        { "name": "isolation_problem_count", "kind": "numeric" },
+        { "name": "binding_cudnnCreate", "kind": "informational" },
+        { "name": "binding_cudnnBackendCreateDescriptor", "kind": "informational" },
+        { "name": "binding_cudnnConvolutionForward", "kind": "informational" }
+      ]
+    },
+    {
+      "id": "iso.version",
+      "symbol": "cudnnGetVersion",
+      "title": "cuDNN 版本查询",
+      "purpose": [
+        "确认被测库确实是 CUDA 13.0 基线上的 cuDNN 9.24（版本漂移 = 拿错库）。",
+        "cudnnGetProperty 的三个属性类型来自 CUDA 的 library_types.h：",
+        "MAJOR_VERSION=0 / MINOR_VERSION=1 / PATCH_LEVEL=2（实测）。",
+        "非法属性类型 → BAD_PARAM(2000)（实测）。",
+        "cudnnGraphVersionCheck / cudnnOpsVersionCheck **无参**（实测签名）。",
+        "错误**名字**也要一致（不只是错误码）：cudnnGetErrorString(0) →",
+        "\"CUDNN_STATUS_SUCCESS\"、cudnnGetErrorString(2000) → \"CUDNN_STATUS_BAD_PARAM\"。"
+      ],
+      "tags": ["numeric", "error_code"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "iso.version",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "version", "kind": "numeric" },
+        { "name": "cudart_version", "kind": "numeric" },
+        { "name": "prop_major_rc", "kind": "error_code" },
+        { "name": "prop_major", "kind": "numeric" },
+        { "name": "prop_minor_rc", "kind": "error_code" },
+        { "name": "prop_minor", "kind": "numeric" },
+        { "name": "prop_patch_rc", "kind": "error_code" },
+        { "name": "prop_patch", "kind": "numeric" },
+        { "name": "prop_invalid_rc", "kind": "error_code" },
+        { "name": "graph_version_check_rc", "kind": "error_code" },
+        { "name": "ops_version_check_rc", "kind": "error_code" },
+        { "name": "err_name_success", "kind": "string" },
+        { "name": "err_name_bad_param", "kind": "string" }
+      ]
+    },
+    {
+      "id": "life.handle",
+      "symbol": "cudnnCreate",
+      "title": "cuDNN handle 创建 / 流绑定 / 销毁",
+      "purpose": "handle 生命周期必须与官方一致（框架会反复 create/destroy）",
+      "tags": ["error_code", "numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "life.handle",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "handle_nonnull", "kind": "numeric" },
+        { "name": "get_stream_rc", "kind": "error_code" },
+        { "name": "set_stream_rc", "kind": "error_code" },
+        { "name": "destroy_rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "life.handle_null",
+      "symbol": "cudnnDestroy",
+      "title": "空句柄路径（**反直觉**）",
+      "purpose": [
+        "官方实测：cudnnCreate(NULL) → BAD_PARAM(2000)；",
+        "官方实测：**cudnnDestroy(NULL) → SUCCESS(0)**（不是报错！）",
+        "—— 这条最容易按直觉写错：直觉会说「销毁空句柄当然要报错」。"
+      ],
+      "tags": ["error_code", "edge"],
+      "expect": "error",
+      "expect_error_code": 2000,
+      "impl": "life.handle_null",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "destroy_null_rc", "kind": "error_code" },
+        { "name": "create_rc", "kind": "error_code" },
+        { "name": "destroy_rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "desc.create_types",
+      "symbol": "cudnnBackendCreateDescriptor",
+      "title": "各类型描述符的创建 / 销毁",
+      "purpose": [
+        "M3 要实现描述符家族 → 先把官方的「哪些类型能建」与「返回码」钉死。",
+        "官方实测：11 个合法类型全部返回 SUCCESS(0)；",
+        "官方实测：**非法类型（9999 / -1）返回 ALLOC_FAILED(4003)**，",
+        "不是 BAD_PARAM(2000)，也不是 BAD_PARAM_DESCRIPTOR_TYPE(2012)，",
+        "且描述符指针保持 NULL。"
+      ],
+      "tags": ["error_code", "descriptor"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "desc.create_types",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "create_pointwise_rc", "kind": "error_code" },
+        { "name": "create_conv_rc", "kind": "error_code" },
+        { "name": "create_engine_rc", "kind": "error_code" },
+        { "name": "create_enginectg_rc", "kind": "error_code" },
+        { "name": "create_heur_rc", "kind": "error_code" },
+        { "name": "create_plan_rc", "kind": "error_code" },
+        { "name": "create_intermediate_rc", "kind": "error_code" },
+        { "name": "create_op_conv_fwd_rc", "kind": "error_code" },
+        { "name": "create_opgraph_rc", "kind": "error_code" },
+        { "name": "create_variant_pack_rc", "kind": "error_code" },
+        { "name": "create_tensor_rc", "kind": "error_code" },
+        { "name": "create_invalid_type_rc", "kind": "error_code" },
+        { "name": "create_invalid_type_desc_null", "kind": "numeric" },
+        { "name": "create_invalid_neg_type_rc", "kind": "error_code" },
+        { "name": "create_invalid_neg_type_desc_null", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "desc.tensor_attrs",
+      "symbol": "cudnnBackendSetAttribute",
+      "title": "tensor 描述符的属性往返（Set → Get → Finalize → Destroy）",
+      "purpose": [
+        "描述符家族的**主干**：M3 实现的 SetAttribute/GetAttribute 必须与官方",
+        "在「设置 → 读回 → finalize → 销毁」这条链上逐项一致。",
+        "⚠️ **属性的类型必须对**：官方实测「用 INT64 传 DATA_TYPE 属性」→",
+        "   BAD_PARAM_ATTRIBUTE_TYPE(2010)。"
+      ],
+      "tags": ["error_code", "numeric", "descriptor"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "desc.tensor_attrs",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "set_align_rc", "kind": "error_code" },
+        { "name": "set_dtype_rc", "kind": "error_code" },
+        { "name": "set_dims_rc", "kind": "error_code" },
+        { "name": "set_strides_rc", "kind": "error_code" },
+        { "name": "set_uid_rc", "kind": "error_code" },
+        { "name": "set_virtual_rc", "kind": "error_code" },
+        { "name": "set_byvalue_rc", "kind": "error_code" },
+        { "name": "finalize_rc", "kind": "error_code" },
+        { "name": "get_dtype_rc", "kind": "error_code" },
+        { "name": "get_dtype", "kind": "numeric" },
+        { "name": "get_dims_rc", "kind": "error_code" },
+        { "name": "get_dims_match", "kind": "numeric" },
+        { "name": "get_strides_rc", "kind": "error_code" },
+        { "name": "get_strides_match", "kind": "numeric" },
+        { "name": "get_uid_rc", "kind": "error_code" },
+        { "name": "get_uid", "kind": "numeric" },
+        { "name": "get_align_rc", "kind": "error_code" },
+        { "name": "get_align", "kind": "numeric" },
+        { "name": "destroy_rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "desc.conv_attrs",
+      "symbol": "cudnnBackendSetAttribute",
+      "title": "convolution 描述符的属性往返",
+      "purpose": [
+        "M3「我们自己算卷积」的第二个载体：convolution 描述符。",
+        "⚠️ 属性类型各不相同：COMP_TYPE 是 DATA_TYPE，CONV_MODE 是 CONVOLUTION_MODE，",
+        "   DILATIONS / FILTER_STRIDES / PRE / POST_PADDINGS / SPATIAL_DIMS 是 INT64。"
+      ],
+      "tags": ["error_code", "numeric", "descriptor"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "desc.conv_attrs",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "set_comp_rc", "kind": "error_code" },
+        { "name": "set_mode_rc", "kind": "error_code" },
+        { "name": "set_spd_rc", "kind": "error_code" },
+        { "name": "set_dil_rc", "kind": "error_code" },
+        { "name": "set_stride_rc", "kind": "error_code" },
+        { "name": "set_pre_rc", "kind": "error_code" },
+        { "name": "set_post_rc", "kind": "error_code" },
+        { "name": "finalize_rc", "kind": "error_code" },
+        { "name": "get_comp_rc", "kind": "error_code" },
+        { "name": "get_comp", "kind": "numeric" },
+        { "name": "get_spd_rc", "kind": "error_code" },
+        { "name": "get_spd", "kind": "numeric" },
+        { "name": "destroy_rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.set_attr",
+      "symbol": "cudnnBackendSetAttribute",
+      "title": "SetAttribute 的错误路径（官方实测返回码）",
+      "purpose": [
+        "错误码必须与官方**完全一致**（AGENTS.md §9.2）。官方实测：",
+        "  · 空描述符            → BAD_PARAM_NULL_POINTER(2002)",
+        "  · 非法属性 id         → BAD_PARAM(2000)",
+        "  · 非法属性类型        → BAD_PARAM_ATTRIBUTE_TYPE(2010)",
+        "  · 空属性值            → BAD_PARAM(2000)",
+        "  · elementCount = 0    → BAD_PARAM(2000)",
+        "  · elementCount 与属性不符 → BAD_PARAM(2000)"
+      ],
+      "tags": ["error_code", "failure"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "err.set_attr",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "null_desc_rc", "kind": "error_code" },
+        { "name": "bad_attr_id_rc", "kind": "error_code" },
+        { "name": "bad_attr_type_rc", "kind": "error_code" },
+        { "name": "null_value_rc", "kind": "error_code" },
+        { "name": "zero_count_rc", "kind": "error_code" },
+        { "name": "count_mismatch_rc", "kind": "error_code" },
+        { "name": "destroy_rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.get_attr",
+      "symbol": "cudnnBackendGetAttribute",
+      "title": "GetAttribute 在描述符未 Finalize 时的行为",
+      "purpose": "官方实测：未 Finalize 就 GetAttribute → NOT_INITIALIZED(1001)（不是 BAD_PARAM）",
+      "tags": ["error_code", "failure"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "err.get_attr",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "get_not_finalized_rc", "kind": "error_code" },
+        { "name": "destroy_rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.finalize",
+      "symbol": "cudnnBackendFinalize",
+      "title": "Finalize 的错误路径（空描述符的官方实测返回码）",
+      "purpose": [
+        "官方实测「空描述符 Finalize」的返回码（**逐类型**）：",
+        "  POINTWISE(0)→SUCCESS(0)、VARIANT_PACK(16)→SUCCESS(0)、",
+        "  CONVOLUTION(1)/TENSOR(17)/OP_CONV_FWD(10)/OPERATIONGRAPH(15)/ENGINEHEUR(4)",
+        "     → BAD_PARAM(2000)、ENGINE(2)→BAD_PARAM_NULL_POINTER(2002)、",
+        "  Finalize(NULL) → BAD_PARAM_NULL_POINTER(2002)",
+        "⚠️ **ENGINECFG(3) 与 EXECUTION_PLAN(5) 的空描述符 Finalize 会让官方",
+        "   **直接段错误（SIGSEGV）** —— 差分用例**不能**包含它们",
+        "   （否则整个进程挂掉，后面的用例全跑不了）。"
+      ],
+      "tags": ["error_code", "failure", "descriptor"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "err.finalize",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "create_pointwise_rc", "kind": "error_code" },
+        { "name": "finalize_pointwise_rc", "kind": "error_code" },
+        { "name": "destroy_pointwise_rc", "kind": "error_code" },
+        { "name": "create_variant_pack_rc", "kind": "error_code" },
+        { "name": "finalize_variant_pack_rc", "kind": "error_code" },
+        { "name": "destroy_variant_pack_rc", "kind": "error_code" },
+        { "name": "create_conv_rc", "kind": "error_code" },
+        { "name": "finalize_conv_rc", "kind": "error_code" },
+        { "name": "destroy_conv_rc", "kind": "error_code" },
+        { "name": "create_tensor_rc", "kind": "error_code" },
+        { "name": "finalize_tensor_rc", "kind": "error_code" },
+        { "name": "destroy_tensor_rc", "kind": "error_code" },
+        { "name": "create_op_conv_fwd_rc", "kind": "error_code" },
+        { "name": "finalize_op_conv_fwd_rc", "kind": "error_code" },
+        { "name": "destroy_op_conv_fwd_rc", "kind": "error_code" },
+        { "name": "create_opgraph_rc", "kind": "error_code" },
+        { "name": "finalize_opgraph_rc", "kind": "error_code" },
+        { "name": "destroy_opgraph_rc", "kind": "error_code" },
+        { "name": "create_heur_rc", "kind": "error_code" },
+        { "name": "finalize_heur_rc", "kind": "error_code" },
+        { "name": "destroy_heur_rc", "kind": "error_code" },
+        { "name": "create_engine_rc", "kind": "error_code" },
+        { "name": "finalize_engine_rc", "kind": "error_code" },
+        { "name": "destroy_engine_rc", "kind": "error_code" },
+        { "name": "finalize_null_rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "err.destroy_null",
+      "symbol": "cudnnBackendDestroyDescriptor",
+      "title": "销毁空描述符",
+      "purpose": "官方实测：cudnnBackendDestroyDescriptor(NULL) → BAD_PARAM_NULL_POINTER(2002)",
+      "tags": ["error_code", "failure"],
+      "expect": "error",
+      "expect_error_code": 2002,
+      "impl": "err.destroy_null",
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "num.conv_forward",
+      "symbol": "cudnnConvolutionForward",
+      "config": "conv_tiny_nchw_fp32",
+      "title": "最小卷积的数值差分（GPU vs 主机 CPU 参考）",
+      "purpose": [
+        "M3「我们自己算卷积」的**验证设施**：同一个输入、同一台 GPU、",
+        "同一段调用序列，GPU 结果与**主机 CPU 参考实现**逐元素比对。",
+        "官方实测：cuDNN 9.24 在本机的该形状上结果与 CPU 参考**逐位相同**",
+        "（max abs diff = 0.0）；cpu_ref_max_abs_diff 这项记录的是差值本身。",
+        "输出缓冲的 sha256 **只记录不判定**（计算结果不走 bitwise —— AGENTS.md §7.3）。"
+      ],
+      "tags": ["numeric", "convolution"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "num.conv_forward",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "algo_rc", "kind": "error_code" },
+        { "name": "ws_rc", "kind": "error_code" },
+        { "name": "algo_count", "kind": "numeric" },
+        { "name": "algo", "kind": "numeric" },
+        { "name": "ws_bytes", "kind": "numeric" },
+        { "name": "cpu_ref_max_abs_diff", "kind": "numeric" },
+        { "name": "cpu_ref_exact", "kind": "numeric" },
+        { "name": "out_sum", "kind": "numeric" },
+        { "name": "out_mean", "kind": "numeric" },
+        { "name": "out_max_abs", "kind": "numeric" },
+        { "name": "out_l2", "kind": "numeric" },
+        { "name": "output", "kind": "informational" }
+      ]
+    },
+    {
+      "id": "num.conv_forward_small",
+      "symbol": "cudnnConvolutionForward",
+      "config": "conv_small_nchw_fp32",
+      "title": "带 padding 的小卷积数值差分",
+      "purpose": [
+        "带 pre/post padding 的路径：输出尺寸与输入不同 → ",
+        "能抓到「padding 语义搞错」的实现（例如把 padding 算成卷积而不是补零）。"
+      ],
+      "tags": ["numeric", "convolution"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "num.conv_forward",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "algo_rc", "kind": "error_code" },
+        { "name": "ws_rc", "kind": "error_code" },
+        { "name": "algo_count", "kind": "numeric" },
+        { "name": "algo", "kind": "numeric" },
+        { "name": "ws_bytes", "kind": "numeric" },
+        { "name": "cpu_ref_max_abs_diff", "kind": "numeric" },
+        { "name": "cpu_ref_exact", "kind": "numeric" },
+        { "name": "out_sum", "kind": "numeric" },
+        { "name": "out_mean", "kind": "numeric" },
+        { "name": "out_max_abs", "kind": "numeric" },
+        { "name": "out_l2", "kind": "numeric" },
+        { "name": "output", "kind": "informational" }
+      ]
+    },
+    {
+      "id": "num.backend_graph",
+      "symbol": "cudnnBackendExecute",
+      "config": "conv_tiny_nchw_fp32",
+      "title": "backend graph 路线：搭图 + heuristics 引擎查询",
+      "purpose": [
+        "M3 的**主路线**是 backend graph API → 这条用例把「图能不能搭起来」",
+        "与「heuristics 返回几个可用 engine」逐项钉死。",
+        "⚠️ **本机实测的限制**：官方 cuDNN 9.24 在 RTX 4070 Laptop（sm_89）上",
+        "   heuristics 返回 **0 个**可用 engine config（cuDNN 日志：",
+        "   “No viable engine configs among (N) heuristics result(s)”），",
+        "   因此 cudnnBackendExecute 在本机**跑不到**。",
+        "   本用例因此只记录到 heuristics 查询为止 —— 这本身就是需要对齐的行为",
+        "   （我们自己实现时不能与官方不一致）。",
+        "⚠️ 另外两个实测结论（写在这里免得后人重踩）：",
+        "   · CUDNN_ATTR_OPERATIONGRAPH_HANDLE 是**必填**属性；",
+        "   · 进程里必须有 libcudart.so.13，否则 engine 全部 isSupported()==false。"
+      ],
+      "tags": ["error_code", "numeric", "descriptor", "backend_graph"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "num.backend_graph",
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "tensor_x_rc", "kind": "error_code" },
+        { "name": "tensor_w_rc", "kind": "error_code" },
+        { "name": "tensor_y_rc", "kind": "error_code" },
+        { "name": "tensor_x_attrs_ok", "kind": "numeric" },
+        { "name": "tensor_w_attrs_ok", "kind": "numeric" },
+        { "name": "tensor_y_attrs_ok", "kind": "numeric" },
+        { "name": "conv_rc", "kind": "error_code" },
+        { "name": "conv_comp_rc", "kind": "error_code" },
+        { "name": "conv_mode_rc", "kind": "error_code" },
+        { "name": "conv_spd_rc", "kind": "error_code" },
+        { "name": "conv_dil_rc", "kind": "error_code" },
+        { "name": "conv_stride_rc", "kind": "error_code" },
+        { "name": "conv_pre_rc", "kind": "error_code" },
+        { "name": "conv_post_rc", "kind": "error_code" },
+        { "name": "conv_finalize_rc", "kind": "error_code" },
+        { "name": "op_rc", "kind": "error_code" },
+        { "name": "op_alpha_rc", "kind": "error_code" },
+        { "name": "op_beta_rc", "kind": "error_code" },
+        { "name": "op_convdesc_rc", "kind": "error_code" },
+        { "name": "op_w_rc", "kind": "error_code" },
+        { "name": "op_x_rc", "kind": "error_code" },
+        { "name": "op_y_rc", "kind": "error_code" },
+        { "name": "op_finalize_rc", "kind": "error_code" },
+        { "name": "handle_rc", "kind": "error_code" },
+        { "name": "opgraph_rc", "kind": "error_code" },
+        { "name": "opgraph_ops_rc", "kind": "error_code" },
+        { "name": "opgraph_handle_rc", "kind": "error_code" },
+        { "name": "opgraph_finalize_rc", "kind": "error_code" },
+        { "name": "heur_rc", "kind": "error_code" },
+        { "name": "heur_mode_rc", "kind": "error_code" },
+        { "name": "heur_og_rc", "kind": "error_code" },
+        { "name": "heur_finalize_rc", "kind": "error_code" },
+        { "name": "heur_results_rc", "kind": "error_code" },
+        { "name": "engine_count", "kind": "numeric" }
+      ]
+    }
+  ]
+}

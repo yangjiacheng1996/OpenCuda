@@ -68,10 +68,12 @@ tests/differential/
 ├── .gitignore                 忽略 out/ 与 __pycache__/
 ├── cases/
 │   ├── cudart_cases.json      用例目录（SSOT）：用例 id / 符号 / 期望错误码 / 检查项清单
-│   └── cublas_cases.json      同上（cuBLAS / cuBLASLt，M2）
+│   ├── cublas_cases.json      同上（cuBLAS / cuBLASLt，M2）
+│   └── cudnn_cases.json       同上（cuDNN，M3）
 ├── lib/
 │   ├── probe_cudart.py        探针：按绝对路径加载一份 CUDA Runtime，跑固定调用序列
 │   ├── probe_cublas.py        探针：同一进程内跑「基线」与「被测」两段（§14 · §16）
+│   ├── probe_cudnn.py         探针：同一进程内跑「基线」与「被测」两段（§18）
 │   ├── compare.py             比较器：按 tolerance.json 逐项判定
 │   ├── selftest_compare.py    比较器自检：证明判定有判别力（不是橡皮图章）
 │   ├── diff_driver.py         驱动器：同一进程内跑「基线」与「被测」两段
@@ -79,6 +81,9 @@ tests/differential/
 │   ├── locate_libs.py         把 manifest 的可替换面解析成实际文件路径
 │   └── elf_soname.py          DT_SONAME / DT_NEEDED 读取与改写
 │                              （同进程双对象隔离 + 改名副本自洽集合，见 §5.1）
+├── baselines/                官方基线资产（可入库的 JSON，不含绝对路径）
+│   ├── cublas_lt_heuristics.json
+│   └── cudnn_shell.json
 └── out/                       结果输出（运行时生成，不入库）
 ```
 
@@ -418,7 +423,7 @@ name=0  totalGlobalMem=288  major=360  minor=364  multiProcessorCount=384
 
 | # | 限制 | 影响 / 规避 |
 | --- | --- | --- |
-| 1 | 只覆盖 `libcudart` | `AGENTS.md` §1.13 的 M0 验收条件是「至少一个 libcudart 符号」；cuBLAS/cuDNN 差分随 M2/M3 扩展（`cases/` 与 `tolerance.json` 已按 soname 预留） |
+| 1 | 只覆盖 `libcudart` | `AGENTS.md` §1.13 的 M0 验收条件是「至少一个 libcudart 符号」；**cuBLAS（§14–§17）与 cuDNN（§18）已分别覆盖** |
 | 2 | 探针用 `ctypes` 调 API，不含自编译 `.cu` kernel | M2 起需要加 kernel 级差分；届时用 `nvcc -cudart shared` 编译探针（**默认静态链接 cudart，必须显式加 `-cudart shared`**） |
 | 3 | 数值容差是**按符号**给的粗粒度值 | M2 的 GEMM 需按 dtype/shape 细分（`AGENTS.md` §11.3：误差随规模放大） |
 | 4 | 字节比对用 sha256（精确） | 仅限纯搬运用例；**计算结果**一律走数值容差（`AGENTS.md` §7.3 禁止把 bitwise 一致当验收标准） |
@@ -426,6 +431,7 @@ name=0  totalGlobalMem=288  major=360  minor=364  multiProcessorCount=384
 | 6 | `manifest.lock` 的 `libnvtx.so.13` 在 pip 落位不存在 | `locate_libs.py` 显式报告；**归属 E1**，本框架不修改该文件 |
 | 7 | 仓库在 Windows 盘，git 不记录可执行位 | `run.sh` 在 WSL 侧实际可执行（`/mnt/d` 挂载权限为 0777）；若 PM 需要 git 记录该位，请 `git update-index --chmod=+x tests/differential/run.sh` |
 | 8 | 改名副本的**替换集合**由 `tools/forward/prepare_real_libs.py` 的 `_NEW_SONAMES` 表决定，与 `docs/versions/manifest.lock` 的 `replaceable_lib_sonames` **不是同一份**（前者含 `libcusolver.so.12`、后者含 `libcusparseLt.so.0`） | 归属 PM / E1；机制本身是通用的，往表里加一行即可自动纳入（§5.1） |
+| 18 | **cuDNN 的隔离单元是「壳」而不是整个库**：官方 `libcudnn.so.9` 只是 129 KB 的调度壳，算子在 **9 个子库**里（运行时 dlopen）→ 差分判据只查壳，子库**必须**在进程里 | 见 §18.2；判据把「壳」与「子库」分开，否则会误判 |
 
 ---
 
@@ -439,6 +445,7 @@ name=0  totalGlobalMem=288  major=360  minor=364  multiProcessorCount=384
 | **E5** | 只读 `opencuda-venv`；本框架绝不写入那里 |
 | **E1** | `manifest.lock` 的 `replaceable_lib_sonames` 有 1 条与磁盘不符（见 §2），归属 E1 修正 |
 | **E5** | **只读消费**本文件的 `models` 段（模型级容差档位）；E5 的 `--check` 已验证会自动优先采用（见 §6.2） |
+| **M3 实现方** | cuDNN 差分的**判据**在 `cases/cudnn_cases.json`（用例 id / 符号 / 期望错误码 / 检查项清单）→ 实现 `src/libcudart/cudnn/**` 时**照着它对齐行为**；数值容差取 `tolerance.json` 的 `libraries.libcudnn.so.9`（rtol=1e-5, atol=1e-5） |
 
 ---
 
@@ -1248,6 +1255,208 @@ OPENCUDA_IMPL_LIB_DIR=~/opencuda-build-multi/lib \
 | 15 | **「产物放错」只认「与基线侧官方原件逐字节相同」** | 若产物目录里放的是**另一个构建**的官方库（例如 apt 版 vs pip 版），sha256 不同 → 判不出来。规避：把基线侧的官方来源固定住（`docs/versions/manifest.lock` 已是 SSOT） |
 | 16 | **`subject_kind` 未声明时（`auto`）不判 FAIL** | 直接调用探针时若忘了传 `--subject-kind`，「放错」只会被**记录 + 提示**，不会中止。规避：`run.sh` 总是传；手工调探针时显式传 `--subject-kind` |
 | 17 | **M0 自检模式仍然会全绿** | 这是**声明式**的流水线自检（跑通整条链路，不是验实现）。提示行与 `subject_is_official_copy=1` 会明说「不代表实现正确」 |
+
+---
+
+## 18. cuDNN 差分（M3 · `T-cudnn-diff` · SA-0025）
+
+> 产出方：**SA-0025**（E8 · 差分框架侧）。
+> 产出物：`lib/probe_cudnn.py`、`cases/cudnn_cases.json`、
+> `run.sh --target cudnn`。
+
+### 18.1 为什么 cuDNN 比 cuBLAS 难得多
+
+cuDNN 不是「一个普通的库」，它是**壳 + 9 个子库 + 弱符号 + 运行时 dlopen** 的组合。
+下面每一条都是**实测**（CUDA 13.0 / pip `nvidia-cudnn-cu13` 9.24.0.43 / RTX 4070 Laptop sm_89）。
+
+| # | 事实 | 实测证据 | 对差分框架的影响 |
+| --- | --- | --- | --- |
+| 1 | 官方 `libcudnn.so.9` 只有 **129 240 B**，是个**调度壳** | `stat -c %s` | 真正的算子不在这个文件里 |
+| 2 | 壳导出 **232** 个 `T`（强）`cudnn*` 符号（另 1 个 `A`）；算子在 **9 个子库**里（`libcudnn_graph/ops/cnn/adv/ext/heuristic/engines_*.so.9`），**运行时 dlopen**（走 `$ORIGIN`） | `nm -D` + `LD_DEBUG=libs` | 改名副本必须把子库**符号链接**进隔离目录，否则壳**直接 `abort()`** |
+| 3 | 子库的 `DT_RUNPATH` = `$ORIGIN:$ORIGIN/../../cublas/lib:$ORIGIN/../../cuda_nvrtc/lib:$ORIGIN/../../cu13/lib` | `readelf -d` | 隔离目录里的 `$ORIGIN` 变了 → 子库的依赖解析路径也变了 |
+| 4 | **本项目的产物** `libcudnn.so.9` 导出 **228 个 W（弱）** 桩；**官方**壳导出的是 **232 个 T（强）** 符号 | `nm -D --defined-only` | 进程里同时有「我们的弱桩」与「官方的强符号」→ 归属反查必须用**句柄作用域**的 `dlsym` |
+| 5 | 壳的 `DT_NEEDED` **只有系统库**（无任何 CUDA 库） | `readelf -d` | 与另外三个产物同形（ADR-002 的依赖面不变量） |
+| 6 | **进程里必须有 `libcudart.so.13`** | 见 §18.5 | 缺了它，cuDNN 的 engine 全部 `isSupported()==false` |
+
+> ⚠️ **对任务书的一处更正**：任务书写「官方 cuDNN 是唯一自己就导出弱符号的库（232 个 API 全部是 W）」。
+> **实测相反**：官方壳导出的是 **232 个 T（强）** 符号；导出**弱**符号的是**我们自己的产物**
+> （228 个 W 桩）。结论对差分的影响不变（两边都要用句柄作用域查找），
+> 但**事实要按实测写**（`AGENTS.md` §6.1 第 5 条）。
+
+### 18.2 隔离模型（与 cuBLAS 的关键差异）
+
+```text
+<work>/isolated/base/                        <work>/isolated/subj/
+├── oc_cudnn_base   ← 官方壳的副本           ├── oc_cudnn_subj  ← 被测侧
+│                     (DT_SONAME 改成         │                  (本实现产物时
+│                      oc_cudnn_base)         │                   **不能**改 SONAME：
+└── libcudnn_*.so.9 → 官方原件（符号链接）    └── libcudnn_*.so.9 → 官方原件（符号链接）
+```
+
+* **改名副本必须带子库链接**：壳按 `$ORIGIN` 找子库 → 隔离目录里没有就 `abort()`。
+* **子库不改名、不替换** —— 它们**就是**官方原件，算子就在里面。
+* → **判据必须区分「壳」与「子库」**：
+
+| 判据 | 问的问题 | 落地 |
+| --- | --- | --- |
+| 归属自洽 | 被调用的符号落在本侧加载的文件里吗？ | `dladdr(dlsym(本侧句柄, 符号))` |
+| 执行对象不是官方原件 | 本侧真正执行的实现是官方原件吗？ | inode 比对 + 文件名比对 |
+| 进程里没有官方**壳** | 进程里混进官方壳了吗？ | `dl_iterate_phdr` 枚举 → **basename == `libcudnn.so.9`** 或 inode 相同 |
+| 进程里有子库（**预期**） | 子库加载了几个？ | 只记录（`sublib_present_count`），**不判 FAIL** |
+| 两侧对象互异 | 两侧落到同一个实现了吗？ | 跨侧比较用 **inode（dev/ino）** |
+| 两侧源文件不同 | 被测侧与基线侧指向同一个文件吗？ | inode 比对 |
+
+> ⚠️ **如果不把子库排除在「官方原件」检查之外，判据会永远误报** ——
+> 子库**本来就该**在进程里（壳的算子在那里）。这是 cuDNN 与 cuBLAS 最容易踩的隔离坑。
+
+### 18.3 覆盖了什么（14 个用例 / 185 个检查项）
+
+| 组 | 用例 | 覆盖 |
+| --- | --- | --- |
+| 隔离 | `iso.symbol_ownership` | 6 个关键符号的归属反查 + 官方壳泄漏数 + 子库数 + 隔离问题数 + **3 个符号的绑定（强/弱）** |
+| 隔离 | `iso.version` | `cudnnGetVersion` / `GetCudartVersion` / `GetProperty`×3 / 非法属性 / `GraphVersionCheck` / `OpsVersionCheck` / **错误名字×2** |
+| 生命周期 | `life.handle` | create / get-stream / set-stream / destroy |
+| 生命周期 | `life.handle_null` | `cudnnCreate(NULL)` / `cudnnDestroy(NULL)` |
+| 描述符 | `desc.create_types` | 11 个合法类型 + 2 个非法类型的创建/销毁返回码 |
+| 描述符 | `desc.tensor_attrs` | tensor 的 Set → Get → Finalize → Destroy 全链 |
+| 描述符 | `desc.conv_attrs` | convolution 描述符的属性往返 |
+| 错误 | `err.set_attr` | 空描述符 / 非法属性 id / 非法类型 / 空值 / count=0 / count 不符 |
+| 错误 | `err.get_attr` | 未 Finalize 就 GetAttribute |
+| 错误 | `err.finalize` | **8 种**描述符的空描述符 Finalize + `Finalize(NULL)` |
+| 错误 | `err.destroy_null` | `DestroyDescriptor(NULL)` |
+| 数值 | `num.conv_forward` | 最小卷积（1×2×3×4 ← 3×2×2×2）vs **CPU 参考** |
+| 数值 | `num.conv_forward_small` | 带 padding 的小卷积（2×4×8×8 ← 8×4×3×3）vs **CPU 参考** |
+| 数值 | `num.backend_graph` | backend graph 路线：搭图 + heuristics 引擎查询 |
+
+**弱/强绑定被框架自己验出来了**（`iso.symbol_ownership` 的三个 `binding_*` 检查项，
+`informational` —— 绑定不同**不是**行为差异，实现阶段会变）：
+
+```text
+baseline（官方壳）  binding_cudnnCreate = T   binding_cudnnBackendCreateDescriptor = T
+subject（我们的产物）binding_cudnnCreate = W   binding_cudnnBackendCreateDescriptor = W
+```
+
+### 18.3.1 官方基线资产
+
+`baselines/cudnn_shell.json`（格式照 `cublas_lt_heuristics.json`：
+**只有可移植事实，没有绝对路径**）：
+
+```bash
+python3 tests/differential/lib/probe_cudnn.py baseline \
+    --lib    <官方 libcudnn.so.9 绝对路径> \
+    --sublib-dir <官方子库目录> \
+    --out    tests/differential/baselines/cudnn_shell.json
+```
+
+内容：壳的 **build-id / 字节数 / SONAME / NEEDED / RUNPATH / 导出符号数（强 / 弱）**，
+9 个子库各自的 **build-id / 字节数 / 导出符号数**，以及运行时的
+**cudnn 版本 / cudart 版本 / major·minor·patch**。
+
+### 18.4 官方**反直觉**的实测行为（用例目录已按实测写死）
+
+| 输入 | 官方实测 | 直觉会以为 |
+| --- | --- | --- |
+| `cudnnDestroy(NULL)` | **SUCCESS(0)** | 报错 |
+| `cudnnCreate(NULL)` | `BAD_PARAM(2000)` | 报错（对上了） |
+| `cudnnBackendCreateDescriptor(9999)` | **`ALLOC_FAILED(4003)`** | `BAD_PARAM(2000)` |
+| `cudnnBackendCreateDescriptor(-1)` | **`ALLOC_FAILED(4003)`** | `BAD_PARAM(2000)` |
+| `SetAttribute(空描述符)` | `BAD_PARAM_NULL_POINTER(2002)` | `BAD_PARAM(2000)` |
+| `SetAttribute(非法属性 id)` | `BAD_PARAM(2000)` | — |
+| `SetAttribute(非法属性类型)` | `BAD_PARAM_ATTRIBUTE_TYPE(2010)` | `BAD_PARAM(2000)` |
+| `SetAttribute(elementCount=0)` | `BAD_PARAM(2000)` | 成功（0 个元素也是合法的？） |
+| `SetAttribute(elementCount 与属性不符)` | `BAD_PARAM(2000)` | — |
+| `GetAttribute(未 Finalize)` | **`NOT_INITIALIZED(1001)`** | `BAD_PARAM(2000)` |
+| `DestroyDescriptor(NULL)` | `BAD_PARAM_NULL_POINTER(2002)` | 成功（析构空指针无害？） |
+| `Finalize(空描述符)` | **逐类型不同**（见下表） | 一律 BAD_PARAM |
+
+**「空描述符 Finalize」的逐类型实测**（cuDNN 9.24）：
+
+| 描述符类型 | Finalize(空) | 描述符类型 | Finalize(空) |
+| --- | --- | --- | --- |
+| POINTWISE (0) | `SUCCESS(0)` | OPERATIONGRAPH (15) | `BAD_PARAM(2000)` |
+| VARIANT_PACK (16) | `SUCCESS(0)` | ENGINEHEUR (4) | `BAD_PARAM(2000)` |
+| CONVOLUTION (1) | `BAD_PARAM(2000)` | ENGINE (2) | `BAD_PARAM_NULL_POINTER(2002)` |
+| TENSOR (17) | `BAD_PARAM(2000)` | **ENGINECFG (3)** | **段错误（SIGSEGV）** ⚠️ |
+| OP_CONV_FWD (10) | `BAD_PARAM(2000)` | **EXECUTION_PLAN (5)** | **段错误（SIGSEGV）** ⚠️ |
+
+> ⚠️ **最后两行是「官方会崩」的调用** → **不能**进差分用例：
+> 官方直接 **SIGSEGV**，整个进程挂掉，后面的用例全跑不了
+> （与 §14.6 记的「官方 cuBLASLt 在 NULL 描述符上段错误」同一类问题）。
+> 用例目录里只覆盖**不会崩**的那几种。
+
+### 18.5 本机实测的限制：heuristics 返回 **0 个**可用 engine
+
+`num.backend_graph` 这条用例在「搭图 → heuristics 查询」这一步就停了，原因**不是**用法错：
+
+```text
+# cuDNN 日志（CUDNN_LOGLEVEL_DBG=3）
+W! function cudnnBackendGetAttribute_CUDNN_ATTR_ENGINEHEUR_RESULTS_engine_config_support_checks():
+w!   Warning: No viable engine configs among (22) heuristics result(s).
+w!   Warning: CUDNN_STATUS_NOT_SUPPORTED; Reason: core_engine.isSupported()
+w!   Warning: CUDNN_STATUS_NOT_SUPPORTED; Reason: finalize_internal()
+```
+
+排查过程中**确认**的三件事（都写进用例目录的 `purpose`，免得后人重踩）：
+
+| # | 事实 | 证据 |
+| --- | --- | --- |
+| 1 | `CUDNN_ATTR_OPERATIONGRAPH_HANDLE` 是**必填**属性 | 官方头文件文档；不设时 opgraph 仍能 finalize，但 heuristics 拿不到设备信息 |
+| 2 | **进程里必须有 `libcudart.so.13`** | 缺它时日志里是 `No viable engine configs`；加上（`RTLD_GLOBAL`）后错误变成 `gkopqv > dp->maxGridSize[0]` |
+| 3 | 四个 heur mode（INSTANT / B / FALLBACK / A）、三种 byteAlignment、多种形状 —— **全部**返回 0 个可用 engine | 本机实测 21 种组合 |
+
+→ 因此 `cudnnBackendExecute` 这条路**在本机跑不到**。数值用例改走**经典 API**
+（`cudnnGetConvolutionForwardAlgorithm_v7` + `cudnnGetConvolutionForwardWorkspaceSize`
++ `cudnnConvolutionForward`），实测**结果与 CPU 参考逐位相同**（max abs diff = 0.0）。
+
+> 这**不是**差分框架的缺陷：差分比较的是「基线侧 vs 被测侧」，
+> 官方在这个环境返回 0 个引擎，我们的实现也必须返回 0 个 —— 这本身就是一条判据。
+> 等到「我们自己算卷积」落地、或者换一台能出 engine 的机器，这条用例会自然变深。
+
+### 18.6 验收（6 条 · 实测输出，CUDA 13.0 / `13_0` / 2026-12-02）
+
+| # | 项 | 结果 |
+| --- | --- | --- |
+| 1 | `--target cudnn` 能跑完并给出 PASS/FAIL | **PASS** · 用例 14/14 · 检查项 185/185 · 退出码 0 |
+| 2 | **隔离判据有效**：把官方原件放进产物目录 | **拒绝产出** · 退出码 **5**（「被测侧其实就是官方代码」） |
+| 2b | 反证 A：被测侧沿用基线侧 soname（glibc 去重） | **退出码 5** |
+| 2c | 反证 B：把官方原件直接装进进程 | **退出码 5**（「进程里出现了官方原件 …/libcudnn.so.9」） |
+| 3 | **注入误差 → 差分报红** | `out_sum: 0.0 → 1.0` → **FAIL** · 退出码 1（不是假绿） |
+| 4 | 官方原件（壳 + 9 个子库）指纹 | **全程未变**（10 个文件 sha256 逐一比对） |
+| 5 | 现有拓扑仍然 PASS | cuBLAS **47/47 · 411/411** · libcudart **34/34 · 134/134** · 均退出码 0 |
+| 6 | `tolerance.json` | **未改动**（容差是它的 SSOT；`libcudnn.so.9` 档位直接引用） |
+| 7 | `--target all`（cuBLAS → cuDNN → libcudart） | 退出码 0，三段依次 PASS |
+
+反证的复跑方式（全部是 `probe_cudnn.py` 的既有参数，不依赖仓库里的任何脚本）：
+
+```bash
+V=~/opencuda-venv-diff
+L="$V/lib/python3.12/site-packages/nvidia/cudnn/lib"
+W=/tmp/oc-fault; mkdir -p "$W"
+
+# 反证 A：soname 复用
+"$V/bin/python" tests/differential/lib/probe_cudnn.py two-segment \
+  --baseline-lib "$L/libcudnn.so.9" --subject-lib "$L/libcudnn.so.9" \
+  --sublib-dir "$L" --cudart-lib "$V/lib/python3.12/site-packages/nvidia/cu13/lib/libcudart.so.13" \
+  --cases tests/differential/cases/cudnn_cases.json \
+  --out-dir "$W/a" --work-dir "$W/iso-a" --subject-kind official_copy \
+  --isolation-mode strict --fault-inject shared-soname            # 期望退出码 5
+
+# 反证 B：官方原件进进程
+… --fault-inject leaked-original-shell                            # 期望退出码 5
+
+# 注入误差（证明差分能报红）
+… --fault-inject corrupt-subject-result                            # 期望 compare 退出码 1
+```
+
+### 18.7 本节新增的已知限制
+
+| # | 限制 | 影响 / 规避 |
+| --- | --- | --- |
+| 19 | **本机 heuristics 返回 0 个可用 engine** → `cudnnBackendExecute` 跑不到 | 数值用例改走经典 API（实测逐位一致）；`num.backend_graph` 只记录到 heuristics 查询为止（§18.5） |
+| 20 | **官方在「空 ENGINECFG / 空 EXECUTION_PLAN」的 Finalize 上段错误** | 这两种**不进**用例；用例目录只覆盖不会崩的那 8 种类型（§18.4） |
+| 21 | **子库在进程里是「预期」状态**，但差分框架**无法**验证子库内部的行为 | 子库是官方原件，我们的产物不实现子库；M3 真正要实现的是**壳**里的那 232 个 API |
+| 22 | 差分探针**必须**显式加载官方 `libcudart.so.13` | `probe_cudnn.py --cudart-lib`；`run.sh` 自动定位 pip 落位的那份 |
+| 23 | 子库的 `DT_RUNPATH` 指向 `$ORIGIN/../../cu13/lib`（NVRTC / cuBLASLt） | 隔离目录里这些相对路径不存在 → 运行时编译引擎不可用；当前**只**用到预编译引擎，不影响结论 |
 
 > 免责声明：CUDA、NVIDIA 驱动及相关商标、文档受其各自许可协议约束；
 > 本项目与 NVIDIA 无任何隶属或授权关系。

@@ -1,0 +1,108 @@
+{
+  "schema": "opencuda/differential-baseline/v1",
+  "library": "libcudnn.so.9",
+  "generated_at": "2026-12-02T15:33:06+08:00",
+  "note": [
+    "官方 cuDNN 的基线资产：只有**可移植事实**（文件名 / build-id / 版本 / 符号数），",
+    "**不含绝对路径**（换机器/换 venv 后仍然可比）。",
+    "「壳」与「子库」分开记 —— 子库**就是**官方原件，隔离判据只查壳（README §18.2）。"
+  ],
+  "shell": {
+    "file": "libcudnn.so.9",
+    "build_id": "1b0af813b8ef0ecbdb0d47751ff856302c7790aa",
+    "bytes": 129240,
+    "soname": "libcudnn.so.9",
+    "needed": [
+      "libdl.so.2",
+      "libpthread.so.0",
+      "librt.so.1",
+      "libstdc++.so.6",
+      "libm.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6"
+    ],
+    "runpath": "$ORIGIN",
+    "exported_symbols": 233,
+    "strong_symbols": 233,
+    "weak_symbols": 0
+  },
+  "sublibraries": [
+    {
+      "file": "libcudnn_adv.so.9",
+      "build_id": "5d69ed73bbf93e84d57a359a8a34db07c5b186a6",
+      "bytes": 109169040,
+      "soname": "libcudnn_adv.so.9",
+      "exported_symbols": 494
+    },
+    {
+      "file": "libcudnn_cnn.so.9",
+      "build_id": "183140434ddf14734b403e8d7717f78bff6c9066",
+      "bytes": 4203896,
+      "soname": "libcudnn_cnn.so.9",
+      "exported_symbols": 50
+    },
+    {
+      "file": "libcudnn_engines_precompiled.so.9",
+      "build_id": "8393ff4b00cde7635bb7c4e22e2b813e63f738a1",
+      "bytes": 260072464,
+      "soname": "libcudnn_engines_precompiled.so.9",
+      "exported_symbols": 1
+    },
+    {
+      "file": "libcudnn_engines_runtime_compiled.so.9",
+      "build_id": "17fb6ada7809e5f383b772ee96e3aeb6e863e1d4",
+      "bytes": 33586832,
+      "soname": "libcudnn_engines_runtime_compiled.so.9",
+      "exported_symbols": 8
+    },
+    {
+      "file": "libcudnn_engines_tensor_ir.so.9",
+      "build_id": "e0ef12663d37db2528eb584b2810330b301323cb",
+      "bytes": 201345448,
+      "soname": "libcudnn_engines_tensor_ir.so.9",
+      "exported_symbols": 2
+    },
+    {
+      "file": "libcudnn_ext.so.9",
+      "build_id": "2e31703f397f3cb365d4e50140a02b97b0a8f980",
+      "bytes": 127944928,
+      "soname": "libcudnn_ext.so.9",
+      "exported_symbols": 6
+    },
+    {
+      "file": "libcudnn_graph.so.9",
+      "build_id": "a7b3a04c75bd333a52580c67ab61c8c82a571b28",
+      "bytes": 128148560,
+      "soname": "libcudnn_graph.so.9",
+      "exported_symbols": 2378
+    },
+    {
+      "file": "libcudnn_heuristic.so.9",
+      "build_id": "03510ba5c962fbc2959ffc42a8da388a187dd1ad",
+      "bytes": 60822216,
+      "soname": "libcudnn_heuristic.so.9",
+      "exported_symbols": 2
+    },
+    {
+      "file": "libcudnn_ops.so.9",
+      "build_id": "145262dfc42fea06b899123fb61d7a6f85e9a760",
+      "bytes": 39855824,
+      "soname": "libcudnn_ops.so.9",
+      "exported_symbols": 135
+    }
+  ],
+  "runtime": {
+    "cudnn_version": 92400,
+    "cudart_version": 13030,
+    "major": 9,
+    "minor": 24,
+    "patch": 0,
+    "prop_major_rc": 0,
+    "prop_minor_rc": 0,
+    "prop_patch_rc": 0
+  },
+  "api": {
+    "backend_api_present": true,
+    "classic_conv_api_present": true
+  }
+}
