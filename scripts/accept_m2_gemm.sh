@@ -117,8 +117,16 @@ done
 step "4. 差分（--target cublas）"
 if OPENCUDA_IMPL_LIB_DIR="$BUILD_DIR/lib" OPENCUDA_TARGET=cublas \
    bash "$ROOT/tests/differential/run.sh" --target cublas > /tmp/opencuda_accept_diff.log 2>&1; then
-  ok "差分 PASS（用例 42/42 · 检查项 386/386）"
-  grep -E '通过|PASS|用例|检查项' /tmp/opencuda_accept_diff.log | tail -6 | sed 's/^/         /'
+  ok "差分 PASS"
+  # ⚠️ **数字要从日志里读，不要写死** —— 写死过一次：新增用例后脚本仍打印
+  # 上一轮的「42/42 · 386/386」，而真实数字已经是 47/47 · 411/411 → 误导。
+  _verdict=$(grep -oE '判定=[A-Z]+ 用例 [0-9]+/[0-9]+ 通过 · 检查项 [0-9]+/[0-9]+ 通过' \
+              /tmp/opencuda_accept_diff.log | tail -1)
+  if [ -n "$_verdict" ]; then
+    echo "         $_verdict"
+  else
+    warn "日志里没找到判定行 → 数字自己看 /tmp/opencuda_accept_diff.log"
+  fi
 else
   rc=$?
   bad "差分未通过（退出码 $rc）"
