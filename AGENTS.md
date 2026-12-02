@@ -624,7 +624,7 @@ library,symbol,calls,priority,dtypes,shapes,status,owner,impl_path,test_path,tol
 | --- | --- | --- |
 | `library` | 所属库 | `libcudart` / `cublas` / `cudnn` / `cufft` / `curand` / `cusparse` / `cusolver` / `nccl` |
 | `symbol` | 符号名 | 如 `cudaMalloc` / `cublasLtMatmul` |
-| `calls` | 真实模型运行中的调用次数 | 整数（来自调用图采集）。**多模型时 = 各模型一次运行之和**，逐模型分解写进 `notes` |
+| `calls` | 真实模型运行中的调用次数 | 整数（来自调用图采集）。**多模型时 = 各模型一次运行之和**，逐模型分解写进 `notes`。⚠️ **口径 = 稳态单次推理**（`calls_after_load`）—— TF 的 `calls` 含 1 次 tracing、XLA 的含编译与 autotune，与 PyTorch 的「无预热」口径**不可比**（实测 TF/ResNet-50：完整运行 124019 次、稳态只有 1330 次）→ 跨框架比较只能用稳态口径 |
 | `priority` | 优先级 | `P0` 阻塞 / `P1` 关键路径 / `P2` 长尾 |
 | `dtypes` / `shapes` | 观测到的 dtype 与 shape | 逗号分隔 |
 | `status` | 状态 | `uncovered` / `forwarded` / `implemented` / `blocked` |
@@ -951,7 +951,10 @@ OpenCuda/
 - **实现体风格**：每个公开函数采用同一模板 —— 参数校验 → 状态检查 → 分派（本地实现 / 转发）→ 错误映射 → 计数上报；
 - **注释**：说明**为什么**这么设计，而不是复述代码；引用官方行为的地方注明来源（公开文档章节 / 差分测试用例编号）；
 - **禁止**在 `src/` 中出现硬编码的绝对路径、机器特定假设、未标注的 magic number；
-- **禁止**静默忽略错误：所有 `cudaError_t` 都要显式处理。
+- **禁止**静默忽略错误：所有 `cudaError_t` 都要显式处理；
+- **禁止**用 PowerShell 的文本管道（`Get-Content` / `Set-Content` / `Out-File` 等）改**仓库里的文件**：
+  它们按 ANSI 处理 UTF-8 → **中文行尾被吃掉、内容损坏**（实测：一次改写损坏 111 行、语法错误）。
+  → 改仓库文件用 `edit` 工具，或在 **WSL 内**的脚本里改（`python3` / `sed` / `cat`）。
 
 ### 8.3 构建与测试环境约定
 
