@@ -107,6 +107,24 @@ non_replaceable_libraries='/usr/lib/wsl/lib/libcuda.so.1,/usr/lib/wsl/drivers/nv
 replaceable_lib_sonames='libcudart.so.13 libcublas.so.13 libcublasLt.so.13 libcufft.so.12 libcurand.so.10 libcusparse.so.12 libcufile.so.0 libnvrtc.so.13 libcudnn.so.9 libnccl.so.2 libcusparseLt.so.0'  # source: readelf -d libtorch_cuda.so | grep NEEDED（与 replaceable_libraries 一一对应，共 11 个；空格分隔便于 shell for 循环）
 replaceable_libdirs_all_sonames='libcudart.so.13 libcublas.so.13 libcublasLt.so.13 libcufft.so.12 libcufftw.so.12 libcufile.so.0 libcufile_rdma.so.1 libcupti.so.13 libcurand.so.10 libcusolver.so.12 libcusolverMg.so.12 libcusparse.so.12 libnvJitLink.so.13 libnvblas.so.13 libnvrtc.so.13 libnvrtc.alt.so.13 libnvrtc-builtins.so.13.0 libnvrtc-builtins.alt.so.13.0 libnvtx3interop.so.1 libcudnn.so.9 libnccl.so.2 libcusparseLt.so.0'  # source: ls <venv>/.../nvidia/{cu13,cudnn,nccl,cusparselt}/lib/ → 替换面**目录里全部**可替换的 .so（含间接依赖与 libtorch_cuda.so 不直接 NEEDED 的那些，例如 libcupti.so.13）。注意大小写：实际文件名是 libnvJitLink.so.13（**大写 J 与 L**），且**不存在** libnvtx.so.13（只有 libnvtx3interop.so.1）
 replaceable_direct_needed_count=11   # source: readelf -d libtorch_cuda.so | grep NEEDED | grep -cE 'lib(cu|nv|nccl|cud)[a-z]*\.so' → 11；即「被框架直接加载」的替换目标数量
+#
+# ── cuDNN（第四个产物 libcudnn.so.9）────────────────────────────────────────
+#
+# ⚠️ **cuDNN 与其它三个产物有两处不同**（都是实测踩出来的）：
+#   ① **soname 是 .9 不是 .13** —— cuDNN 的主版本与 CUDA toolkit 无关；
+#   ② **它落在【另一个 pip 目录】里** —— nvidia/cudnn/lib（不是 nvidia/cu13/lib）；
+#      它的**头文件也不在 CUDA toolkit 里** —— nvidia/cudnn/include。
+cudnn_soname=libcudnn.so.9             # source: readelf -d <site-packages>/nvidia/cudnn/lib/libcudnn.so.9 | grep SONAME → libcudnn.so.9；readelf -d libtorch_cuda.so | grep NEEDED → 含 libcudnn.so.9
+cudnn_product_soname=libcudnn.so.9     # source: CMakeLists.txt 的 OPENCUDA_CUDNN_SONAME（我们的产物占用同名 soname，才能顶替官方）
+cudnn_real_copy_soname=libcuDN.so.9    # source: tools/forward/prepare_real_libs.py 的 _NEW_SONAMES（改名副本的新 soname）；长度 14 ≤ 原名 14 —— DT_STRTAB 不重定位，等长刚好（见 ADR-001 §3.3）
+cudnn_verdef_node=libcudnn.so.9        # source: readelf -V <官方 libcudnn.so.9> → VERDEF 两个条目（BASE + libcudnn.so.9）；框架的 VERNEED 里有 libcudnn.so.9（v10）→ 版本化引用按它绑定，节点名必须逐字一致
+cudnn_exported_symbols=232             # source: nm -D --defined-only <官方 libcudnn.so.9> → 232 个，**全部**是 cudnn* 前缀（无一例外）
+cudnn_dispatcher_bytes=129240          # source: stat -c %s <官方 libcudnn.so.9> → 129240 字节（≈129 KB）—— 它是个**调度壳**，算子在子库里
+cudnn_needed_libs='libdl.so.2 libpthread.so.0 librt.so.1 libstdc++.so.6 libm.so.6 libgcc_s.so.1 libc.so.6'  # source: readelf -d <官方 libcudnn.so.9> | grep NEEDED → **只有系统库**，没有任何 CUDA 库 → 我们的产物同形（ADR-002 的依赖面不变量）
+cudnn_sublibraries='libcudnn_ops.so.9 libcudnn_graph.so.9 libcudnn_cnn.so.9 libcudnn_adv.so.9 libcudnn_ext.so.9 libcudnn_heuristic.so.9 libcudnn_engines_precompiled.so.9 libcudnn_engines_runtime_compiled.so.9 libcudnn_engines_tensor_ir.so.9'  # source: ls <site-packages>/nvidia/cudnn/lib/ → 9 个子库。⚠️ 它们**不在** DT_NEEDED 里（调度壳**运行时 dlopen**，实测按 libcudnn_graph.so.9.24.0 → .9.24 → .9 的顺序试）→ prepare_real_libs.py 的同级依赖处理**看不到它们** → 改名副本必须额外把它们**符号链接**进改名区，否则副本的 $ORIGIN 找不到 → **cuDNN 直接 abort()**
+cudnn_include_dir='$SITE/nvidia/cudnn/include'  # source: pip 包 nvidia-cudnn-cu13 的落位（实测 /usr/local/cuda-13.0/.../include/ 下**没有任何** cudnn*.h）→ 必须单独探测
+cudnn_framework_needed=83              # source: readelf --dyn-syms -W libtorch_cuda.so | awk '$7=="UND"{print $8}' | grep '@libcudnn.so.9' → 83 个（全部带版本号）
+cudnn_untouched_by_framework='cudnnGetBackdoor cudnnSetBackdoor cudnnSetBackdoorEx cudnnGetRNNDropoutLocationsInternal'  # source: 官方导出 232 个里**没有公开声明**的 4 个（内部 backdoor 入口）→ 不生成兜底桩；框架一个都不引用
 # 下面这组是 pip granular 包与 apt 包的**逐个版本对齐**（同一套 CUDA 13.0.3 构建）
 cuda_toolkit_pip_meta_pkg=cuda-toolkit         # source: torch METADATA → "Requires-Dist: cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.0.3"（纯 meta 包，py2.py3-none-any.whl，0.0 MB）
 cuda_toolkit_pip_meta_version=13.0.3           # source: 同上；PEP440 下 13.0.3 与 13.0.3.0 等价（实测 packaging 判定 13.0.3.0 in ==13.0.3 → True）
