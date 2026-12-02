@@ -501,11 +501,22 @@ if(OPENCUDA_MODE STREQUAL "ours")
   global:
     cublas[!L]*;
     cublasL[!t]*;
-    opencuda_*;
+    opencuda_cublas_*;
   local:
     *;
 };
 ")
+
+  # ⚠️ **为什么这里的 `opencuda_*` 收窄成 `opencuda_cublas_*`**：
+  #   `src/kernels/gemm_launcher.cc` 在**文件作用域**定义了
+  #   `opencuda_gemm_fp32_launch_count`（观测钩子）。而内核现在**两个产物都带**
+  #   （libcublasLt 装 cuBLASLt 家族、libcublas 装经典 API 家族）
+  #   → 若两个产物的版本脚本都放行 `opencuda_*`，**两个产物会导出同一个符号**
+  #   → 导出符号集重叠 → 框架解析时可能命中错的那个 → 体检判 FAIL。
+  #   → 每个产物只放行**自己那侧**的钩子：
+  #       libcublasLt → opencuda_gemm_fp32_launch_count
+  #       libcublas   → opencuda_cublas_gemm_fp32_launch_count
+  #   （钩子的**定义**仍由共享的 gemm_launcher.cc 提供，只是**放行范围**按产物区分。）
 
   set(_oc_version_script_cublaslt "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cublaslt.map")
   file(WRITE "${_oc_version_script_cublaslt}"
