@@ -166,6 +166,66 @@
       "dtype": "fp32",
       "title": "经典 API cublasSgemm 用：m=n=k=256 (fp32)",
       "purpose": "覆盖 PyTorch 也会走的 cublasCreate_v2 链路（经典列主序接口）"
+    },
+    {
+      "id": "sgemm_strided_batched_64x48x32_b2",
+      "m": 64,
+      "n": 48,
+      "k": 32,
+      "dtype": "fp32",
+      "batch_count": 2,
+      "title": "经典批量 GEMM：m=64, n=48, k=32, batch=2 (fp32, 列主序)",
+      "purpose": [
+        "cublasSgemmStridedBatched：transformer 注意力（QKᵀ / PV）与 TF 走的批量 GEMM。",
+        "⚠️ stride 的单位是**元素个数**，不是字节。",
+        "每批用**不同的数据** → 「stride 写错」在差分里立刻暴露（否则两侧照样一致）。"
+      ]
+    },
+    {
+      "id": "sgemm_strided_batched_32x24x16_b5",
+      "m": 32,
+      "n": 24,
+      "k": 16,
+      "dtype": "fp32",
+      "batch_count": 5,
+      "title": "经典批量 GEMM：m=32, n=24, k=16, batch=5 (fp32, 列主序)",
+      "purpose": "批次更多（5 批）→ 验证偏移累加与「每批一次内核启动」的循环没有累积误差"
+    },
+    {
+      "id": "sgemm_strided_batched_trans_48x40x24_b3",
+      "m": 48,
+      "n": 40,
+      "k": 24,
+      "dtype": "fp32",
+      "batch_count": 3,
+      "trans_a": "t",
+      "trans_b": "t",
+      "title": "经典批量 GEMM（双转置）：m=48, n=40, k=24, batch=3 (fp32, 列主序)",
+      "purpose": "transa=transb=T 的批量路径：A 存成 k×m、B 存成 n×k（列主序）"
+    },
+    {
+      "id": "sgemv_64x48_n",
+      "m": 64,
+      "n": 48,
+      "dtype": "fp32",
+      "trans": "n",
+      "title": "经典 GEMV：m=64, n=48 (fp32, 列主序, trans=N)",
+      "purpose": [
+        "cublasSgemv_v2：LLM 自回归解码每一步一次的瘦矩阵×向量。",
+        "trans=N：A 是 m×n（lda ≥ m），归约长度 n、输出长度 m。"
+      ]
+    },
+    {
+      "id": "sgemv_64x48_t",
+      "m": 64,
+      "n": 48,
+      "dtype": "fp32",
+      "trans": "t",
+      "title": "经典 GEMV：m=64, n=48 (fp32, 列主序, trans=T)",
+      "purpose": [
+        "trans=T：A 仍是 m×n（lda ≥ m），但**归约长度是 m、输出长度是 n**",
+        "（官方实测：trans=T 时 m / n 的角色互换 —— 见交付说明）。"
+      ]
     }
   ],
   "cases": [
@@ -2583,6 +2643,234 @@
           "name": "rerun_identical",
           "kind": "numeric",
           "artifact": "rerun_identical"
+        }
+      ]
+    },
+    {
+      "id": "cublas.sgemm_strided_batched_b2",
+      "symbol": "cublasSgemmStridedBatched",
+      "library": "libcublas.so.13",
+      "title": "经典 API cublasSgemmStridedBatched（批量 GEMM · 列主序 · batch=2）",
+      "purpose": [
+        "批量 GEMM 的数值差分（经典列主序）。",
+        "每批用不同的数据 → stride 写错会立刻暴露。",
+        "⚠️ stride 的单位是**元素个数**（官方公开文档），不是字节。"
+      ],
+      "tags": [
+        "numeric",
+        "gemm",
+        "batched"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.sgemm_strided_batched",
+      "config": "sgemm_strided_batched_64x48x32_b2",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        }
+      ]
+    },
+    {
+      "id": "cublas.sgemm_strided_batched_b5",
+      "symbol": "cublasSgemmStridedBatched",
+      "library": "libcublas.so.13",
+      "title": "经典 API cublasSgemmStridedBatched（批量 GEMM · batch=5）",
+      "purpose": "批次更多 → 验证偏移累加与逐批循环没有累积误差",
+      "tags": [
+        "numeric",
+        "gemm",
+        "batched"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.sgemm_strided_batched",
+      "config": "sgemm_strided_batched_32x24x16_b5",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        }
+      ]
+    },
+    {
+      "id": "cublas.sgemm_strided_batched_trans",
+      "symbol": "cublasSgemmStridedBatched",
+      "library": "libcublas.so.13",
+      "title": "经典 API cublasSgemmStridedBatched（双转置 · 列主序）",
+      "purpose": "transa=transb=T 的批量路径：A 存成 k×m、B 存成 n×k（列主序）",
+      "tags": [
+        "numeric",
+        "gemm",
+        "batched"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.sgemm_strided_batched",
+      "config": "sgemm_strided_batched_trans_48x40x24_b3",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        }
+      ]
+    },
+    {
+      "id": "cublas.sgemv_n",
+      "symbol": "cublasSgemv_v2",
+      "library": "libcublas.so.13",
+      "title": "经典 API cublasSgemv_v2（GEMV · 列主序 · trans=N）",
+      "purpose": [
+        "GEMV 的数值差分（LLM 解码每一步一次）。",
+        "trans=N：A 是 m×n（lda ≥ m），归约长度 n、输出长度 m。"
+      ],
+      "tags": [
+        "numeric",
+        "gemv"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.sgemv",
+      "config": "sgemv_64x48_n",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        }
+      ]
+    },
+    {
+      "id": "cublas.sgemv_t",
+      "symbol": "cublasSgemv_v2",
+      "library": "libcublas.so.13",
+      "title": "经典 API cublasSgemv_v2（GEMV · 列主序 · trans=T）",
+      "purpose": [
+        "trans=T：A 仍是 m×n（lda ≥ m），但**归约长度是 m、输出长度是 n**",
+        "（官方实测：trans=T 时 m / n 的角色互换）—— 这一条最容易写错。"
+      ],
+      "tags": [
+        "numeric",
+        "gemv"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.sgemv",
+      "config": "sgemv_64x48_t",
+      "model": "cublas_lt_gemm",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
         }
       ]
     }

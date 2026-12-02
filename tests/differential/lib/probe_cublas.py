@@ -526,6 +526,27 @@ class CublasApi(_Binder):
                         ctypes.c_void_p, ctypes.c_int,
                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int])
 
+    def cublasSgemmStridedBatched(self):  # noqa: N802
+        # 经典批量 GEMM（列主序）。
+        # ⚠️ stride 的单位是**元素个数**，不是字节（官方公开文档）。
+        return self.fn("cublasSgemmStridedBatched",
+                       [ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                        ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_longlong,
+                        ctypes.c_void_p, ctypes.c_int, ctypes.c_longlong,
+                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_longlong,
+                        ctypes.c_int])
+
+    def cublasSgemv_v2(self):  # noqa: N802
+        # 经典 GEMV（列主序）。
+        # ⚠️ 必须用 **_v2**：无后缀的 cublasSgemv 是旧原型（同 cublasSgemm 的坑）。
+        return self.fn("cublasSgemv_v2",
+                       [ctypes.c_void_p, ctypes.c_int,
+                        ctypes.c_int, ctypes.c_int,
+                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+                        ctypes.c_void_p, ctypes.c_int,
+                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int])
+
 
 # ── CUDA 驱动 API（官方 Driver，OpenCuda 保留不替换）────────────────────
 class Driver:
@@ -1491,6 +1512,169 @@ def _case_cublas_sgemm(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, 
         drv.free(dC)
 
 
+def _classic_col_major_pack(rows: int, cols: int, ld: int, seed: int) -> List[float]:
+    """**列主序**打包（经典 cuBLAS API 的约定）。
+
+    线性下标 = 列 * ld + 行。
+
+    ``seed`` 让每一批用**不同的数据** —— 否则「stride 写错」这个 bug
+    在差分里根本看不出来（所有批次都算同一个矩阵，两侧照样一致）。
+    """
+    buf = [0.0] * (cols * ld)
+    for r in range(rows):
+        for c in range(cols):
+            buf[c * ld + r] = _element(seed + r * cols + c)
+    return buf
+
+
+def _case_cublas_sgemm_strided_batched(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """经典 API：cublasSgemmStridedBatched（批量 GEMM · 列主序）。
+
+    ⚠️ stride 的单位是**元素个数**（官方公开文档："the stride between two
+    consecutive matrices"）—— 不是字节。
+    """
+    seg = runner.seg
+    cfg = runner.cfg_by_id[spec["config"]]
+    m = int(cfg.get("m", 64))
+    n = int(cfg.get("n", 48))
+    k = int(cfg.get("k", 32))
+    batch_count = int(cfg.get("batch_count", 2))
+    trans_a = cfg.get("trans_a", "n") == "t"
+    trans_b = cfg.get("trans_b", "n") == "t"
+
+    h = ctypes.c_void_p(0)
+    rc = seg.cublas.cublasCreate_v2()(ctypes.byref(h))
+    out: List[Tuple[str, str, Any]] = [err("rc", rc)]
+    if rc != 0:
+        out.append(err("matmul_rc", -1))
+        out.append(inf("output", None))
+        out.append(num("out_sum", 0.0))
+        out.append(num("out_max_abs", 0.0))
+        return out
+
+    # 存储形状（列主序）：A 是 m×k 或 k×m，B 是 k×n 或 n×k，C 是 m×n。
+    a_rows, a_cols = (k, m) if trans_a else (m, k)
+    b_rows, b_cols = (n, k) if trans_b else (k, n)
+    lda = a_rows + int(cfg.get("lda_extra", 0))
+    ldb = b_rows + int(cfg.get("ldb_extra", 0))
+    ldc = m + int(cfg.get("ldc_extra", 0))
+    stride_a = lda * a_cols
+    stride_b = ldb * b_cols
+    stride_c = ldc * n
+
+    a_elems = (batch_count - 1) * stride_a + a_cols * lda
+    b_elems = (batch_count - 1) * stride_b + b_cols * ldb
+    c_elems = (batch_count - 1) * stride_c + n * ldc
+
+    a_buf = [0.0] * a_elems
+    b_buf = [0.0] * b_elems
+    c_buf = [0.0] * c_elems
+    for i in range(batch_count):
+        for j, v in enumerate(_classic_col_major_pack(a_rows, a_cols, lda, 1000 * (i + 1))):
+            a_buf[i * stride_a + j] = v
+        for j, v in enumerate(_classic_col_major_pack(b_rows, b_cols, ldb, 2000 * (i + 1))):
+            b_buf[i * stride_b + j] = v
+        for j, v in enumerate(_classic_col_major_pack(m, n, ldc, 3000 * (i + 1))):
+            c_buf[i * stride_c + j] = v
+
+    drv = seg.driver
+    dA = dB = dC = 0
+    try:
+        dA = drv.alloc(len(a_buf) * 4)
+        dB = drv.alloc(len(b_buf) * 4)
+        dC = drv.alloc(len(c_buf) * 4)
+        drv.h2d(dA, struct.pack(f"<{len(a_buf)}f", *a_buf))
+        drv.h2d(dB, struct.pack(f"<{len(b_buf)}f", *b_buf))
+        drv.h2d(dC, struct.pack(f"<{len(c_buf)}f", *c_buf))
+        alpha = ctypes.c_float(1.0)
+        beta = ctypes.c_float(0.0)
+        rc2 = seg.cublas.cublasSgemmStridedBatched()(
+            h,
+            CUBLAS_OP_T if trans_a else CUBLAS_OP_N,
+            CUBLAS_OP_T if trans_b else CUBLAS_OP_N,
+            m, n, k,
+            ctypes.byref(alpha), ctypes.c_void_p(dA), lda, stride_a,
+            ctypes.c_void_p(dB), ldb, stride_b,
+            ctypes.byref(beta), ctypes.c_void_p(dC), ldc, stride_c,
+            batch_count)
+        drv.sync()
+        outb = bytearray(len(c_buf) * 4)
+        drv.d2h(outb, dC)
+        vals = list(struct.unpack(f"<{len(c_buf)}f", bytes(outb)))
+        out.append(err("matmul_rc", rc2))
+        out.append(inf("output", _sha(bytes(outb))))
+        out.append(num("out_sum", math.fsum(vals)))
+        out.append(num("out_max_abs", max((abs(v) for v in vals), default=0.0)))
+        seg.cublas.cublasDestroy_v2()(h)
+        return out
+    finally:
+        drv.free(dA)
+        drv.free(dB)
+        drv.free(dC)
+
+
+def _case_cublas_sgemv(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """经典 API：cublasSgemv_v2（GEMV · 列主序）。
+
+    ⚠️ **反直觉行为（官方实测，CUDA 13.0）**：A 在两种 trans 下**都是**
+       m×n 的列主序矩阵（lda ≥ m）；trans == T 时**归约长度是 m、输出长度是 n**
+       （x 长度 m、y 长度 n）—— 与 trans == N 相比 **m / n 的角色互换**。
+    """
+    seg = runner.seg
+    cfg = runner.cfg_by_id[spec["config"]]
+    m = int(cfg.get("m", 64))
+    n = int(cfg.get("n", 48))
+    trans = cfg.get("trans", "n") == "t"
+    lda = m + int(cfg.get("lda_extra", 0))
+    x_len = m if trans else n
+    y_len = n if trans else m
+
+    h = ctypes.c_void_p(0)
+    rc = seg.cublas.cublasCreate_v2()(ctypes.byref(h))
+    out: List[Tuple[str, str, Any]] = [err("rc", rc)]
+    if rc != 0:
+        out.append(err("matmul_rc", -1))
+        out.append(inf("output", None))
+        out.append(num("out_sum", 0.0))
+        out.append(num("out_max_abs", 0.0))
+        return out
+
+    a_buf = _classic_col_major_pack(m, n, lda, 11)
+    x_buf = [_element(77 + i) for i in range(x_len)]
+    y_buf = [_element(99 + i) for i in range(y_len)]
+
+    drv = seg.driver
+    dA = dX = dY = 0
+    try:
+        dA = drv.alloc(len(a_buf) * 4)
+        dX = drv.alloc(len(x_buf) * 4)
+        dY = drv.alloc(len(y_buf) * 4)
+        drv.h2d(dA, struct.pack(f"<{len(a_buf)}f", *a_buf))
+        drv.h2d(dX, struct.pack(f"<{len(x_buf)}f", *x_buf))
+        drv.h2d(dY, struct.pack(f"<{len(y_buf)}f", *y_buf))
+        alpha = ctypes.c_float(1.0)
+        beta = ctypes.c_float(0.0)
+        rc2 = seg.cublas.cublasSgemv_v2()(
+            h, CUBLAS_OP_T if trans else CUBLAS_OP_N, m, n,
+            ctypes.byref(alpha), ctypes.c_void_p(dA), lda,
+            ctypes.c_void_p(dX), 1,
+            ctypes.byref(beta), ctypes.c_void_p(dY), 1)
+        drv.sync()
+        outb = bytearray(len(y_buf) * 4)
+        drv.d2h(outb, dY)
+        vals = list(struct.unpack(f"<{len(y_buf)}f", bytes(outb)))
+        out.append(err("matmul_rc", rc2))
+        out.append(inf("output", _sha(bytes(outb))))
+        out.append(num("out_sum", math.fsum(vals)))
+        out.append(num("out_max_abs", max((abs(v) for v in vals), default=0.0)))
+        seg.cublas.cublasDestroy_v2()(h)
+        return out
+    finally:
+        drv.free(dA)
+        drv.free(dX)
+        drv.free(dY)
+
+
 def _case_err_layout_zero_rows(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
     lay = ctypes.c_void_p(0)
     rc = runner.seg.lt.cublasLtMatrixLayoutCreate()(ctypes.byref(lay), CUDA_R_32F, 0, 16, 16)
@@ -1605,6 +1789,8 @@ CASE_IMPLS = {
     "gemm.cpu_ref": _case_gemm_cpu_ref,
     "cublas.handle": _case_cublas_handle,
     "cublas.sgemm": _case_cublas_sgemm,
+    "cublas.sgemm_strided_batched": _case_cublas_sgemm_strided_batched,
+    "cublas.sgemv": _case_cublas_sgemv,
     "edge.layout_zero_rows": _case_err_layout_zero_rows,
     "edge.layout_bad_ld": _case_err_layout_bad_ld,
     "edge.desc_bad_compute_type": _case_err_desc_bad_compute_type,

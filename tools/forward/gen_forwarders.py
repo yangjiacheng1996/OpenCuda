@@ -374,6 +374,40 @@ def strip_static_inline_definitions(text: str) -> Tuple[str, Set[str]]:
         pos = end + 1
     return "".join(out), removed
 
+# 这些符号**必须用显式的函数指针类型**，不能用 `decltype(&::符号)`。
+#
+# 原因（实测，2026-12-02）：为了让 cudaGL* / cudaEGL* 有兜底桩，
+# 生成的 .cc 里要 `#include <cuda_gl_interop.h>` 与 `<cuda_egl_interop.h>`
+# （它们的签名用到 GLuint / EGLStreamKHR / cudaEglFrame 等类型）。
+# 而 `cuda_egl_interop.h` 会连带 include `cuda_runtime.h` ——
+# 那个头里有一批 `static __inline__` 的**旧原型**（为了源码兼容而保留），
+# 与 `cuda_runtime_api.h` 里的**新原型同名但签名不同**
+# → `decltype(&::符号)` **二义** → 编译失败（实测 14 个符号）。
+#
+# 处理办法与 cuBLAS 那批同名重载**完全一致**（见 build_forwarder 的说明）：
+# 改用**显式类型**。类型仍然**从解析出的官方声明拼出**（不是手抄），
+# 所以签名写错照样编译报错 → ABI 保真有保证。
+#
+# ⚠️ 这份名单是「当前 CUDA 13.0 的实测结果」：
+#   换 CUDA 版本后若又出现新的同名重载 → 构建会**响亮地失败**
+#   （二义报错，不是静默出错）→ 把新名字加进这里即可。
+_EXPLICIT_TYPE_SYMBOLS = frozenset({
+    "cudaGraphInstantiate",
+    "cudaHostGetDevicePointer",
+    "cudaLaunchCooperativeKernel",
+    "cudaMallocAsync",
+    "cudaMallocFromPoolAsync",
+    "cudaMallocPitch",
+    "cudaMemDiscardAndPrefetchBatchAsync",
+    "cudaMemPrefetchBatchAsync",
+    "cudaMemcpyBatchAsync",
+    "cudaOccupancyAvailableDynamicSMemPerBlock",
+    "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
+    "cudaOccupancyMaxActiveClusters",
+    "cudaOccupancyMaxPotentialClusterSize",
+    "cudaStreamAttachMemAsync",
+})
+
 # 这些符号的签名要**手写**：它们的声明不在可解析的头文件里，
 # 或者用了数组形参/非常规签名。手写时必须逐字对齐官方声明。
 #
@@ -504,7 +538,7 @@ def build_forwarder(symbol: str, ret_type: str, params: Sequence,
     # 拆出参数名列表（用于调用）。
     arg_names = ", ".join(p.name for p in params) if params else ""
 
-    if use_decltype:
+    if use_decltype and symbol not in _EXPLICIT_TYPE_SYMBOLS:
         fn_type = "decltype(&::%s)" % symbol
     else:
         if params:
@@ -579,6 +613,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # 解析头文件，拿声明。
     declarations: Dict[str, Tuple[str, list]] = {}
+    # 本轮**真的解析成功**的头文件（生成文件要按需 include 它们，见下面的 include 段）。
+    parsed_headers: Set[str] = set()
     for header, rel in profile.headers:
         header_path = os.path.join(args.cuda_include, rel)
         if not os.path.exists(header_path):
@@ -589,6 +625,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except RuntimeError as exc:
             sys.stderr.write("[gen_forwarders] 预处理 %s 失败: %s\n" % (header, exc))
             continue
+        parsed_headers.add(rel)
 
         if profile.strip_static_inline:
             text, removed_inline = strip_static_inline_definitions(text)
@@ -699,6 +736,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "#include \"opencuda/cuda_runtime_internal.h\"",
             "",
         ]
+        # GL / EGL 互操作头：**按需**include。
+        #
+        # 为什么需要：cudaGL* / cudaEGL* 的桩的签名里用到了 GLuint / GLenum /
+        # EGLImageKHR / EGLStreamKHR / cudaEglStreamConnection 等类型 ——
+        # 它们由 cuda_gl_interop.h / cuda_egl_interop.h 声明，而这两个头文件
+        # **本身又 include <GL/gl.h> / <EGL/egl.h> / <EGL/eglext.h>**（系统头）。
+        #
+        # 为什么**按需**而不是无条件 include：
+        #   那三个系统头是**可选安装**的（WSL 默认没装 → 本项目 Historically 的
+        #   cudaGL*/cudaEGL* 符号没有兜底桩，见 scripts/build.sh 末尾的已知警告）。
+        #   若无条件 include，没装系统头的机器会**直接编译失败**（而不是
+        #   「没有 GL/EGL 桩」这种优雅降级）。
+        #   → 只有当本轮**真的解析成功**了这两个 CUDA 头（= 系统头在、桩生成了）
+        #     才 include 它们。
+        #
+        # 实测（CUDA 13.0 + 纯 g++）：这两个头在 g++ 下**能编过**
+        # （cuda_egl_interop.h 连带 cuda_runtime.h，也没有内部头的问题）。
+        for _h, _rel in profile.headers:
+            if _rel in ("cuda_gl_interop.h", "cuda_egl_interop.h") and _rel in parsed_headers:
+                header.append("#include <%s>" % _rel)
     else:
         for include in profile.extra_includes:
             header.append("#include <%s>" % include)
