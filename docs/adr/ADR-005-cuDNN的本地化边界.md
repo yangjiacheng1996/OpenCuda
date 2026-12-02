@@ -1,6 +1,7 @@
 # ADR-005 · cuDNN 的本地化边界（描述符层转发 + 只在 Execute 截胡）
 
-> 状态：**待人类确认**（PM 已认可；依据见 `docs/cudnn-profile.md` §5.2 的实测）
+> 状态：**已确认**（人类 2026-12-02 确认采纳；PM 认可；依据见 `docs/cudnn-profile.md` §5.2 的实测）
+> 确认记录：`.harness/weekly_reports/2026-W49.md` §45
 > 适用范围：`src/libcudart/cudnn/**`
 > 关联：ADR-001（转发层机制）· ADR-003（本地 GEMM 的语义边界）
 > 前置：SA-0023（第四个产物）· SA-0025（差分的 cuDNN 拓扑）· SA-0026（图使用画像）
