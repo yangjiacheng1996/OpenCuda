@@ -15,7 +15,7 @@
     "tf32_enabled": false,
     "graph_mode": true,
     "jit_compile": false,
-    "measured_seconds": 0.0038838140026200563,
+    "measured_seconds": 0.002895494020776823,
     "weights": {
       "kind": "handbuilt_transformer",
       "weights": "none",

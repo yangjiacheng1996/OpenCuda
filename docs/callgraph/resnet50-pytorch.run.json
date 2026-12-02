@@ -15,15 +15,23 @@
   "iters": 1,
   "warmup": 0,
   "seed": 20261201,
-  "measured_seconds": 0.2480533970083343,
+  "measured_seconds": 0.26583336797193624,
   "weights": {
+    "weights_enum": "ResNet50_Weights.IMAGENET1K_V1",
     "url": "https://download.pytorch.org/models/resnet50-0676ba61.pth",
     "file": "resnet50-0676ba61.pth",
     "sha256": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
     "size": 102530333,
+    "input_size": 224,
     "sha256_observed": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
     "local_path": "/home/lucy/.cache/torch/hub/checkpoints/resnet50-0676ba61.pth"
   },
+  "input_shape": [
+    1,
+    3,
+    224,
+    224
+  ],
   "output_shape": [
     1,
     1000

@@ -15,7 +15,7 @@
     "warmup": 1,
     "seed": 20261201,
     "x64_enabled": false,
-    "measured_seconds": 0.0015901779988780618,
+    "measured_seconds": 0.0016217590018641204,
     "weights": {
       "kind": "transformer",
       "input_shape": [

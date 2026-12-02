@@ -15,7 +15,7 @@
     "tf32_enabled": false,
     "graph_mode": true,
     "jit_compile": false,
-    "measured_seconds": 0.013233595003839582,
+    "measured_seconds": 0.012249760999111459,
     "weights": {
       "kind": "keras_application",
       "app": "ResNet50",
@@ -55,7 +55,7 @@
   },
   "totals": {
     "symbols": 2110,
-    "calls": 124019,
+    "calls": 123929,
     "calls_after_load": 1330,
     "symbols_called": 50
   },
@@ -5221,7 +5221,7 @@
       "library": "cudnn",
       "soname": "libcudnn.so.9",
       "symbol": "cudnnBackendCreateDescriptor",
-      "calls": 49421,
+      "calls": 49376,
       "calls_after_load": 53,
       "resolved": true,
       "resolved_path": "/home/lucy/opencuda-venv-tf/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"
@@ -5230,7 +5230,7 @@
       "library": "cudnn",
       "soname": "libcudnn.so.9",
       "symbol": "cudnnBackendDestroyDescriptor",
-      "calls": 49355,
+      "calls": 49312,
       "calls_after_load": 53,
       "resolved": true,
       "resolved_path": "/home/lucy/opencuda-venv-tf/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"
@@ -5257,10 +5257,22 @@
       "library": "cudnn",
       "soname": "libcudnn.so.9",
       "symbol": "cudnnBackendGetAttribute",
-      "calls": 17837,
+      "calls": 17835,
       "calls_after_load": 0,
       "resolved": true,
-      "resolved_path": "/home/lucy/opencuda-venv-tf/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"
+      "resolved_path": "/home/lucy/opencuda-venv-tf/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9",
+      "hist": {
+        "202": 83,
+        "300": 3842,
+        "1303": 2782,
+        "1301": 1016,
+        "302": 1016,
+        "600": 3370,
+        "601": 3370,
+        "1305": 648,
+        "402": 324,
+        "401": 1384
+      }
     },
     {
       "library": "cudnn",
@@ -5287,7 +5299,35 @@
       "calls": 1859,
       "calls_after_load": 159,
       "resolved": true,
-      "resolved_path": "/home/lucy/opencuda-venv-tf/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"
+      "resolved_path": "/home/lucy/opencuda-venv-tf/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9",
+      "hist": {
+        "901": 64,
+        "902": 63,
+        "903": 63,
+        "906": 63,
+        "900": 63,
+        "100": 21,
+        "101": 21,
+        "106": 21,
+        "105": 21,
+        "104": 21,
+        "102": 21,
+        "103": 21,
+        "704": 21,
+        "703": 21,
+        "705": 21,
+        "702": 21,
+        "700": 21,
+        "701": 21,
+        "801": 21,
+        "800": 21,
+        "201": 41,
+        "200": 41,
+        "401": 324,
+        "1001": 274,
+        "1000": 274,
+        "1003": 274
+      }
     },
     {
       "library": "cudnn",

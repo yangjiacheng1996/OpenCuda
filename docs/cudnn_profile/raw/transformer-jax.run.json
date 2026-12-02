@@ -1,0 +1,42 @@
+{
+  "schema": "opencuda.callgraph.run/1",
+  "model": "transformer",
+  "framework": "jax",
+  "jax_version": "0.12.1",
+  "jaxlib_version": "0.12.1",
+  "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "device": "cuda:0",
+  "batch": 1,
+  "iters": 1,
+  "warmup": 1,
+  "seed": 20261201,
+  "x64_enabled": false,
+  "measured_seconds": 0.0015916030097287148,
+  "weights": {
+    "kind": "transformer",
+    "input_shape": [
+      1,
+      128,
+      256
+    ],
+    "d_model": 256,
+    "n_heads": 8,
+    "d_ff": 1024,
+    "n_layers": 2,
+    "note": "手搭模型：权重由固定 PRNGKey 生成，不需要下载",
+    "seed": 20261201,
+    "url": null
+  },
+  "input_shape": [
+    1,
+    128,
+    256
+  ],
+  "output_shape": [
+    1,
+    128,
+    256
+  ],
+  "interposer_json": "transformer-jax.interposer.json",
+  "interposer_pre_json": "transformer-jax.interposer.pre.json"
+}

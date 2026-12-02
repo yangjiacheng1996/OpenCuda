@@ -1,0 +1,31 @@
+{
+  "schema": "opencuda.cudnn_edge_cases/1",
+  "cudnn_version": 92400,
+  "cases": [
+    {"name": "create: 非法描述符类型 9999", "status": 4003, "status_name": "CUDNN_STATUS_INTERNAL_ERROR_HOST_ALLOCATION_FAILED", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "create: 负数类型 -1", "status": 4003, "status_name": "CUDNN_STATUS_INTERNAL_ERROR_HOST_ALLOCATION_FAILED", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "create: 输出指针为 NULL", "status": 4000, "status_name": "CUDNN_STATUS_CRASH", "extra": 0, "note": "", "crashed": true, "signal": 11},
+    {"name": "set(TENSOR): 非法属性 id 999999", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(TENSOR): 属性 id 合法但类型错（DATA_TYPE 用 FLOAT 传）", "status": 2010, "status_name": "CUDNN_STATUS_BAD_PARAM_ATTRIBUTE_TYPE", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(TENSOR): 元素个数 0", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(TENSOR): 用 BACKEND_DESCRIPTOR 类型设 DATA_TYPE", "status": 2010, "status_name": "CUDNN_STATUS_BAD_PARAM_ATTRIBUTE_TYPE", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(TENSOR): DIMENSIONS 正常设置", "status": 0, "status_name": "CUDNN_STATUS_SUCCESS", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(TENSOR): UNIQUE_ID 正常设置", "status": 0, "status_name": "CUDNN_STATUS_SUCCESS", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(TENSOR): DATA_TYPE 正常设置", "status": 0, "status_name": "CUDNN_STATUS_SUCCESS", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(TENSOR): BYTE_ALIGNMENT 正常设置", "status": 0, "status_name": "CUDNN_STATUS_SUCCESS", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(TENSOR): STRIDES 正常设置", "status": 0, "status_name": "CUDNN_STATUS_SUCCESS", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "get(TENSOR): 未 Finalize 就 Get", "status": 1001, "status_name": "CUDNN_STATUS_NOT_INITIALIZED", "extra": 0, "note": "elementCount=0", "crashed": false, "signal": 0},
+    {"name": "get(TENSOR): 请求的元素个数为 0", "status": 1001, "status_name": "CUDNN_STATUS_NOT_INITIALIZED", "extra": 0, "note": "elementCount=0", "crashed": false, "signal": 0},
+    {"name": "finalize(TENSOR): 必填属性缺失（dims/strides/uid/dtype 都没设）", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "finalize(TENSOR): 正常 finalize 后再 finalize 一次", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "1st=0 2nd=2000", "crashed": false, "signal": 0},
+    {"name": "finalize(TENSOR): 正常 finalize 之后再 Set / 再 Get", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "finalize=0 set_after=2000 get_after=0 elementCount=4", "crashed": false, "signal": 0},
+    {"name": "finalize(TENSOR): 正常 finalize 之后 Get（缓冲区只有 1 个元素）", "status": 0, "status_name": "CUDNN_STATUS_SUCCESS", "extra": 0, "note": "finalize=0 get=0 elementCount=1", "crashed": false, "signal": 0},
+    {"name": "finalize(TENSOR): 正常 finalize 之后 Get（请求 0 个元素）", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "finalize=0 get=2000 elementCount=0", "crashed": false, "signal": 0},
+    {"name": "destroy(NULL)", "status": 2002, "status_name": "CUDNN_STATUS_BAD_PARAM_NULL_POINTER", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "finalize(NULL)", "status": 2002, "status_name": "CUDNN_STATUS_BAD_PARAM_NULL_POINTER", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "set(NULL, attr)", "status": 2002, "status_name": "CUDNN_STATUS_BAD_PARAM_NULL_POINTER", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "get(NULL, attr)", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "execute: 空 plan + 空 variant pack", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "", "crashed": false, "signal": 0},
+    {"name": "finalize(OPERATIONGRAPH): 一个 op 都没设", "status": 2000, "status_name": "CUDNN_STATUS_BAD_PARAM", "extra": 0, "note": "", "crashed": false, "signal": 0}
+  ]
+}

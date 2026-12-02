@@ -15,7 +15,7 @@
   "iters": 1,
   "warmup": 0,
   "seed": 20261201,
-  "measured_seconds": 0.24572540799272247,
+  "measured_seconds": 0.19278453799779527,
   "weights": {
     "weights_enum": "ViT_B_16_Weights.IMAGENET1K_V1",
     "builder": "vit_b_16",

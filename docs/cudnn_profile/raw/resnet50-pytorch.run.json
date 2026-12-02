@@ -1,0 +1,41 @@
+{
+  "schema": "opencuda.callgraph.run/1",
+  "model": "resnet50",
+  "framework": "pytorch",
+  "torch_version": "2.14.1+cu130",
+  "torch_cuda_version": "13.0",
+  "cudnn_version": 92400,
+  "cudnn_enabled": true,
+  "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "gpu_capability": [
+    8,
+    9
+  ],
+  "batch": 1,
+  "iters": 1,
+  "warmup": 0,
+  "seed": 20261201,
+  "measured_seconds": 0.7425109120085835,
+  "weights": {
+    "weights_enum": "ResNet50_Weights.IMAGENET1K_V1",
+    "url": "https://download.pytorch.org/models/resnet50-0676ba61.pth",
+    "file": "resnet50-0676ba61.pth",
+    "sha256": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
+    "size": 102530333,
+    "input_size": 224,
+    "sha256_observed": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
+    "local_path": "/home/lucy/.cache/torch/hub/checkpoints/resnet50-0676ba61.pth"
+  },
+  "input_shape": [
+    1,
+    3,
+    224,
+    224
+  ],
+  "output_shape": [
+    1,
+    1000
+  ],
+  "interposer_json": "resnet50-pytorch.interposer.json",
+  "interposer_pre_json": "resnet50-pytorch.interposer.pre.json"
+}

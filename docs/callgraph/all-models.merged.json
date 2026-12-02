@@ -30,15 +30,23 @@
         "iters": 1,
         "warmup": 0,
         "seed": 20261201,
-        "measured_seconds": 0.2480533970083343,
+        "measured_seconds": 0.26583336797193624,
         "weights": {
+          "weights_enum": "ResNet50_Weights.IMAGENET1K_V1",
           "url": "https://download.pytorch.org/models/resnet50-0676ba61.pth",
           "file": "resnet50-0676ba61.pth",
           "sha256": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
           "size": 102530333,
+          "input_size": 224,
           "sha256_observed": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
           "local_path": "/home/lucy/.cache/torch/hub/checkpoints/resnet50-0676ba61.pth"
         },
+        "input_shape": [
+          1,
+          3,
+          224,
+          224
+        ],
         "output_shape": [
           1,
           1000
@@ -75,7 +83,7 @@
         "iters": 1,
         "warmup": 0,
         "seed": 20261201,
-        "measured_seconds": 0.24572540799272247,
+        "measured_seconds": 0.19278453799779527,
         "weights": {
           "weights_enum": "ViT_B_16_Weights.IMAGENET1K_V1",
           "builder": "vit_b_16",
@@ -108,7 +116,7 @@
       "callgraph": "resnet50-tensorflow.json",
       "totals": {
         "symbols": 2110,
-        "calls": 124019,
+        "calls": 123929,
         "calls_after_load": 1330,
         "symbols_called": 50
       },
@@ -125,7 +133,7 @@
         "tf32_enabled": false,
         "graph_mode": true,
         "jit_compile": false,
-        "measured_seconds": 0.013233595003839582,
+        "measured_seconds": 0.012249760999111459,
         "weights": {
           "kind": "keras_application",
           "app": "ResNet50",
@@ -178,7 +186,7 @@
         "tf32_enabled": false,
         "graph_mode": true,
         "jit_compile": false,
-        "measured_seconds": 0.0038838140026200563,
+        "measured_seconds": 0.002895494020776823,
         "weights": {
           "kind": "handbuilt_transformer",
           "weights": "none",
@@ -233,7 +241,7 @@
         "warmup": 1,
         "seed": 20261201,
         "x64_enabled": false,
-        "measured_seconds": 0.0019732849905267358,
+        "measured_seconds": 0.00173042097594589,
         "weights": {
           "kind": "cnn",
           "input_shape": [
@@ -289,7 +297,7 @@
         "warmup": 1,
         "seed": 20261201,
         "x64_enabled": false,
-        "measured_seconds": 0.0015901779988780618,
+        "measured_seconds": 0.0016217590018641204,
         "weights": {
           "kind": "transformer",
           "input_shape": [
@@ -324,7 +332,7 @@
     "models": 6,
     "symbols": 2205,
     "symbols_called": 70,
-    "calls_total": 211585,
+    "calls_total": 211495,
     "calls_after_load_total": 11831
   },
   "calls_semantics": "单模型调用图的 calls = 一次完整模型运行（模型加载 + 一次推理）；本文件的 calls_total = 各模型之和，**与单模型口径不同** —— 覆盖率矩阵的 calls 列仍应取单模型调用图。",
@@ -16392,12 +16400,12 @@
       "calls_by_model": {
         "resnet50-pytorch": 1364,
         "vit_b16-pytorch": 58,
-        "resnet50-tensorflow": 49421,
+        "resnet50-tensorflow": 49376,
         "transformer-tensorflow": 0,
         "cnn-jax": 23945,
         "transformer-jax": 0
       },
-      "calls_total": 74788,
+      "calls_total": 74743,
       "calls_after_load_by_model": {
         "resnet50-pytorch": 1364,
         "vit_b16-pytorch": 58,
@@ -16434,12 +16442,12 @@
       "calls_by_model": {
         "resnet50-pytorch": 1318,
         "vit_b16-pytorch": 56,
-        "resnet50-tensorflow": 49355,
+        "resnet50-tensorflow": 49312,
         "transformer-tensorflow": 0,
         "cnn-jax": 23939,
         "transformer-jax": 0
       },
-      "calls_total": 74668,
+      "calls_total": 74625,
       "calls_after_load_by_model": {
         "resnet50-pytorch": 1318,
         "vit_b16-pytorch": 56,
@@ -16573,12 +16581,12 @@
       "calls_by_model": {
         "resnet50-pytorch": 431,
         "vit_b16-pytorch": 21,
-        "resnet50-tensorflow": 17837,
+        "resnet50-tensorflow": 17835,
         "transformer-tensorflow": 0,
         "cnn-jax": 7215,
         "transformer-jax": 0
       },
-      "calls_total": 25504,
+      "calls_total": 25502,
       "calls_after_load_by_model": {
         "resnet50-pytorch": 431,
         "vit_b16-pytorch": 21,
@@ -59741,430 +59749,9 @@
   ],
   "coverage_diff": {
     "coverage_csv": "docs/callgraph/coverage.csv",
-    "coverage_csv_sha256": "302ebc0e6f171e87e32ce185bb7df57921913ca8592e82fa84caeb647c08cc97",
+    "coverage_csv_sha256": "6f6f39616532d424b52ad628cfe8074c4466036edb642bc196a91b0df5a8a330",
     "note": "覆盖率矩阵是 PM 的白名单（AGENTS.md §1.5 第 9 步）—— 本节只**读**它算差异，不修改它。",
-    "new_symbols": [
-      {
-        "library": "cublas",
-        "symbol": "cublasGetPointerMode_v2",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 2,
-          "transformer-tensorflow": 32,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 34,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasGetVersion_v2",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 21,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 1,
-          "transformer-jax": 1
-        },
-        "calls_total": 23,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtCreate",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 89,
-          "transformer-tensorflow": 1,
-          "cnn-jax": 24,
-          "transformer-jax": 1
-        },
-        "calls_total": 115,
-        "dtypes": [
-          "float32"
-        ],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtGetVersion",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 63,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 7,
-          "transformer-jax": 36
-        },
-        "calls_total": 106,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatmulAlgoCapGetAttribute",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 70
-        },
-        "calls_total": 70,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatmulAlgoCheck",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 35
-        },
-        "calls_total": 35,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatmulAlgoConfigGetAttribute",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 315
-        },
-        "calls_total": 315,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatmulAlgoConfigSetAttribute",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 280
-        },
-        "calls_total": 280,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatmulAlgoInit",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 35
-        },
-        "calls_total": 35,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatmulDescGetAttribute",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 70
-        },
-        "calls_total": 70,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatrixLayoutGetAttribute",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 270
-        },
-        "calls_total": 270,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatrixLayoutSetAttribute",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 498,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 594,
-          "transformer-jax": 144
-        },
-        "calls_total": 1236,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatrixTransform",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 3,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 12,
-          "transformer-jax": 0
-        },
-        "calls_total": 15,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatrixTransformDescDestroy",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 3,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 12,
-          "transformer-jax": 0
-        },
-        "calls_total": 15,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasLtMatrixTransformDescSetAttribute",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 3,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 12,
-          "transformer-jax": 0
-        },
-        "calls_total": 15,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasSetPointerMode_v2",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 4,
-          "transformer-tensorflow": 64,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 68,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cublas",
-        "symbol": "cublasSetStream_v2",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 2,
-          "transformer-tensorflow": 32,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 34,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cudnn",
-        "symbol": "cudnnCreatePoolingDescriptor",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 3,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 3,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cudnn",
-        "symbol": "cudnnDestroyPoolingDescriptor",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 3,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 3,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cudnn",
-        "symbol": "cudnnGetProperty",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 93,
-          "transformer-tensorflow": 27,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 120,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cudnn",
-        "symbol": "cudnnGraphVersionCheck",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 22,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 68,
-          "transformer-jax": 0
-        },
-        "calls_total": 90,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cudnn",
-        "symbol": "cudnnOpsVersionCheck",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 22,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 68,
-          "transformer-jax": 0
-        },
-        "calls_total": 90,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cudnn",
-        "symbol": "cudnnPoolingForward",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 3,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 3,
-        "dtypes": [
-          "float32"
-        ],
-        "shapes": []
-      },
-      {
-        "library": "cudnn",
-        "symbol": "cudnnSetPoolingNdDescriptor",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 3,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 3,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cufft",
-        "symbol": "cufftGetVersion",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 1,
-          "transformer-jax": 1
-        },
-        "calls_total": 2,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "cusparse",
-        "symbol": "cusparseGetProperty",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 0,
-          "transformer-tensorflow": 0,
-          "cnn-jax": 3,
-          "transformer-jax": 3
-        },
-        "calls_total": 6,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "libcudart",
-        "symbol": "cudaGetDeviceProperties_v2",
-        "calls_by_model": {
-          "resnet50-tensorflow": 2,
-          "transformer-tensorflow": 2
-        },
-        "calls_total": 4,
-        "dtypes": [],
-        "shapes": []
-      },
-      {
-        "library": "libcudart",
-        "symbol": "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
-        "calls_by_model": {
-          "resnet50-pytorch": 0,
-          "vit_b16-pytorch": 0,
-          "resnet50-tensorflow": 972,
-          "transformer-tensorflow": 108,
-          "cnn-jax": 0,
-          "transformer-jax": 0
-        },
-        "calls_total": 1080,
-        "dtypes": [],
-        "shapes": []
-      }
-    ],
+    "new_symbols": [],
     "increased_calls": [
       {
         "library": "cublas",
@@ -60178,6 +59765,62 @@
           "transformer-tensorflow": 1,
           "cnn-jax": 0,
           "transformer-jax": 1
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasGetPointerMode_v2",
+        "coverage_calls": 17,
+        "merged_calls_total": 34,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 2,
+          "transformer-tensorflow": 32,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasGetVersion_v2",
+        "coverage_calls": 0,
+        "merged_calls_total": 23,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 21,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 1,
+          "transformer-jax": 1
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtCreate",
+        "coverage_calls": 0,
+        "merged_calls_total": 115,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 89,
+          "transformer-tensorflow": 1,
+          "cnn-jax": 24,
+          "transformer-jax": 1
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtGetVersion",
+        "coverage_calls": 0,
+        "merged_calls_total": 106,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 63,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 7,
+          "transformer-jax": 36
         }
       },
       {
@@ -60196,6 +59839,62 @@
       },
       {
         "library": "cublas",
+        "symbol": "cublasLtMatmulAlgoCapGetAttribute",
+        "coverage_calls": 0,
+        "merged_calls_total": 70,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 70
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtMatmulAlgoCheck",
+        "coverage_calls": 0,
+        "merged_calls_total": 35,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 35
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtMatmulAlgoConfigGetAttribute",
+        "coverage_calls": 0,
+        "merged_calls_total": 315,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 315
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtMatmulAlgoConfigSetAttribute",
+        "coverage_calls": 0,
+        "merged_calls_total": 280,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 280
+        }
+      },
+      {
+        "library": "cublas",
         "symbol": "cublasLtMatmulAlgoGetHeuristic",
         "coverage_calls": 50,
         "merged_calls_total": 121,
@@ -60210,6 +59909,20 @@
       },
       {
         "library": "cublas",
+        "symbol": "cublasLtMatmulAlgoInit",
+        "coverage_calls": 0,
+        "merged_calls_total": 35,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 35
+        }
+      },
+      {
+        "library": "cublas",
         "symbol": "cublasLtMatmulDescDestroy",
         "coverage_calls": 50,
         "merged_calls_total": 233,
@@ -60220,6 +59933,20 @@
           "transformer-tensorflow": 0,
           "cnn-jax": 95,
           "transformer-jax": 6
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtMatmulDescGetAttribute",
+        "coverage_calls": 0,
+        "merged_calls_total": 70,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 70
         }
       },
       {
@@ -60280,8 +60007,106 @@
       },
       {
         "library": "cublas",
-        "symbol": "cublasSgemmStridedBatched",
+        "symbol": "cublasLtMatrixLayoutGetAttribute",
         "coverage_calls": 0,
+        "merged_calls_total": 270,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 270
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtMatrixLayoutSetAttribute",
+        "coverage_calls": 0,
+        "merged_calls_total": 1236,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 498,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 594,
+          "transformer-jax": 144
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtMatrixTransform",
+        "coverage_calls": 0,
+        "merged_calls_total": 15,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 3,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 12,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtMatrixTransformDescDestroy",
+        "coverage_calls": 0,
+        "merged_calls_total": 15,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 3,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 12,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasLtMatrixTransformDescSetAttribute",
+        "coverage_calls": 0,
+        "merged_calls_total": 15,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 3,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 12,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasSetPointerMode_v2",
+        "coverage_calls": 34,
+        "merged_calls_total": 68,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 4,
+          "transformer-tensorflow": 64,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasSetStream_v2",
+        "coverage_calls": 17,
+        "merged_calls_total": 34,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 2,
+          "transformer-tensorflow": 32,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cublas",
+        "symbol": "cublasSgemmStridedBatched",
+        "coverage_calls": 4,
         "merged_calls_total": 8,
         "calls_by_model": {
           "resnet50-pytorch": 0,
@@ -60295,7 +60120,7 @@
       {
         "library": "cublas",
         "symbol": "cublasSgemm_v2",
-        "coverage_calls": 0,
+        "coverage_calls": 13,
         "merged_calls_total": 26,
         "calls_by_model": {
           "resnet50-pytorch": 0,
@@ -60309,12 +60134,12 @@
       {
         "library": "cudnn",
         "symbol": "cudnnBackendCreateDescriptor",
-        "coverage_calls": 1422,
-        "merged_calls_total": 74788,
+        "coverage_calls": 1478,
+        "merged_calls_total": 74743,
         "calls_by_model": {
           "resnet50-pytorch": 1364,
           "vit_b16-pytorch": 58,
-          "resnet50-tensorflow": 49421,
+          "resnet50-tensorflow": 49376,
           "transformer-tensorflow": 0,
           "cnn-jax": 23945,
           "transformer-jax": 0
@@ -60323,12 +60148,12 @@
       {
         "library": "cudnn",
         "symbol": "cudnnBackendDestroyDescriptor",
-        "coverage_calls": 1374,
-        "merged_calls_total": 74668,
+        "coverage_calls": 1430,
+        "merged_calls_total": 74625,
         "calls_by_model": {
           "resnet50-pytorch": 1318,
           "vit_b16-pytorch": 56,
-          "resnet50-tensorflow": 49355,
+          "resnet50-tensorflow": 49312,
           "transformer-tensorflow": 0,
           "cnn-jax": 23939,
           "transformer-jax": 0
@@ -60337,7 +60162,7 @@
       {
         "library": "cudnn",
         "symbol": "cudnnBackendExecute",
-        "coverage_calls": 54,
+        "coverage_calls": 110,
         "merged_calls_total": 580,
         "calls_by_model": {
           "resnet50-pytorch": 53,
@@ -60351,7 +60176,7 @@
       {
         "library": "cudnn",
         "symbol": "cudnnBackendFinalize",
-        "coverage_calls": 246,
+        "coverage_calls": 302,
         "merged_calls_total": 2995,
         "calls_by_model": {
           "resnet50-pytorch": 237,
@@ -60366,11 +60191,11 @@
         "library": "cudnn",
         "symbol": "cudnnBackendGetAttribute",
         "coverage_calls": 452,
-        "merged_calls_total": 25504,
+        "merged_calls_total": 25502,
         "calls_by_model": {
           "resnet50-pytorch": 431,
           "vit_b16-pytorch": 21,
-          "resnet50-tensorflow": 17837,
+          "resnet50-tensorflow": 17835,
           "transformer-tensorflow": 0,
           "cnn-jax": 7215,
           "transformer-jax": 0
@@ -60379,7 +60204,7 @@
       {
         "library": "cudnn",
         "symbol": "cudnnBackendSetAttribute",
-        "coverage_calls": 954,
+        "coverage_calls": 1122,
         "merged_calls_total": 10254,
         "calls_by_model": {
           "resnet50-pytorch": 918,
@@ -60406,8 +60231,22 @@
       },
       {
         "library": "cudnn",
+        "symbol": "cudnnCreatePoolingDescriptor",
+        "coverage_calls": 1,
+        "merged_calls_total": 3,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 3,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cudnn",
         "symbol": "cudnnCreateTensorDescriptor",
-        "coverage_calls": 106,
+        "coverage_calls": 108,
         "merged_calls_total": 111,
         "calls_by_model": {
           "resnet50-pytorch": 106,
@@ -60420,14 +60259,42 @@
       },
       {
         "library": "cudnn",
+        "symbol": "cudnnDestroyPoolingDescriptor",
+        "coverage_calls": 1,
+        "merged_calls_total": 3,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 3,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cudnn",
         "symbol": "cudnnDestroyTensorDescriptor",
-        "coverage_calls": 106,
+        "coverage_calls": 108,
         "merged_calls_total": 111,
         "calls_by_model": {
           "resnet50-pytorch": 106,
           "vit_b16-pytorch": 0,
           "resnet50-tensorflow": 5,
           "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cudnn",
+        "symbol": "cudnnGetProperty",
+        "coverage_calls": 0,
+        "merged_calls_total": 120,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 93,
+          "transformer-tensorflow": 27,
           "cnn-jax": 0,
           "transformer-jax": 0
         }
@@ -60441,6 +60308,62 @@
           "resnet50-pytorch": 1,
           "vit_b16-pytorch": 2,
           "resnet50-tensorflow": 1,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cudnn",
+        "symbol": "cudnnGraphVersionCheck",
+        "coverage_calls": 0,
+        "merged_calls_total": 90,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 22,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 68,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cudnn",
+        "symbol": "cudnnOpsVersionCheck",
+        "coverage_calls": 0,
+        "merged_calls_total": 90,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 22,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 68,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cudnn",
+        "symbol": "cudnnPoolingForward",
+        "coverage_calls": 1,
+        "merged_calls_total": 3,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 3,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "cudnn",
+        "symbol": "cudnnSetPoolingNdDescriptor",
+        "coverage_calls": 1,
+        "merged_calls_total": 3,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 3,
           "transformer-tensorflow": 0,
           "cnn-jax": 0,
           "transformer-jax": 0
@@ -60463,7 +60386,7 @@
       {
         "library": "cudnn",
         "symbol": "cudnnSetTensorNdDescriptor",
-        "coverage_calls": 106,
+        "coverage_calls": 108,
         "merged_calls_total": 111,
         "calls_by_model": {
           "resnet50-pytorch": 106,
@@ -60475,9 +60398,37 @@
         }
       },
       {
+        "library": "cufft",
+        "symbol": "cufftGetVersion",
+        "coverage_calls": 0,
+        "merged_calls_total": 2,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 1,
+          "transformer-jax": 1
+        }
+      },
+      {
+        "library": "cusparse",
+        "symbol": "cusparseGetProperty",
+        "coverage_calls": 0,
+        "merged_calls_total": 6,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 3,
+          "transformer-jax": 3
+        }
+      },
+      {
         "library": "libcudart",
         "symbol": "cudaDeviceGetAttribute",
-        "coverage_calls": 0,
+        "coverage_calls": 240,
         "merged_calls_total": 482,
         "calls_by_model": {
           "resnet50-pytorch": 0,
@@ -60491,7 +60442,7 @@
       {
         "library": "libcudart",
         "symbol": "cudaDeviceGetStreamPriorityRange",
-        "coverage_calls": 2,
+        "coverage_calls": 0,
         "merged_calls_total": 4,
         "calls_by_model": {
           "resnet50-pytorch": 1,
@@ -60504,8 +60455,22 @@
       },
       {
         "library": "libcudart",
+        "symbol": "cudaDeviceSynchronize",
+        "coverage_calls": 2,
+        "merged_calls_total": 4,
+        "calls_by_model": {
+          "resnet50-pytorch": 2,
+          "vit_b16-pytorch": 2,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "libcudart",
         "symbol": "cudaFuncGetAttributes",
-        "coverage_calls": 0,
+        "coverage_calls": 60,
         "merged_calls_total": 120,
         "calls_by_model": {
           "resnet50-pytorch": 0,
@@ -60519,7 +60484,7 @@
       {
         "library": "libcudart",
         "symbol": "cudaGetDevice",
-        "coverage_calls": 9352,
+        "coverage_calls": 4172,
         "merged_calls_total": 9474,
         "calls_by_model": {
           "resnet50-pytorch": 5739,
@@ -60533,7 +60498,7 @@
       {
         "library": "libcudart",
         "symbol": "cudaGetDeviceCount",
-        "coverage_calls": 6,
+        "coverage_calls": 0,
         "merged_calls_total": 16,
         "calls_by_model": {
           "resnet50-pytorch": 3,
@@ -60542,6 +60507,42 @@
           "transformer-tensorflow": 3,
           "cnn-jax": 2,
           "transformer-jax": 2
+        }
+      },
+      {
+        "library": "libcudart",
+        "symbol": "cudaGetDeviceProperties",
+        "coverage_calls": 0,
+        "merged_calls_total": 4,
+        "calls_by_model": {
+          "resnet50-pytorch": 2,
+          "vit_b16-pytorch": 2,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "libcudart",
+        "symbol": "cudaGetDeviceProperties_v2",
+        "coverage_calls": 0,
+        "merged_calls_total": 4,
+        "calls_by_model": {
+          "resnet50-tensorflow": 2,
+          "transformer-tensorflow": 2
+        }
+      },
+      {
+        "library": "libcudart",
+        "symbol": "cudaGetDriverEntryPointByVersion",
+        "coverage_calls": 0,
+        "merged_calls_total": 70,
+        "calls_by_model": {
+          "resnet50-pytorch": 35,
+          "vit_b16-pytorch": 35,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
         }
       },
       {
@@ -60560,14 +60561,70 @@
       },
       {
         "library": "libcudart",
+        "symbol": "cudaGetLastError",
+        "coverage_calls": 174,
+        "merged_calls_total": 208,
+        "calls_by_model": {
+          "resnet50-pytorch": 85,
+          "vit_b16-pytorch": 123,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "libcudart",
         "symbol": "cudaLaunchKernel",
-        "coverage_calls": 0,
+        "coverage_calls": 170,
         "merged_calls_total": 694,
         "calls_by_model": {
           "resnet50-pytorch": 0,
           "vit_b16-pytorch": 0,
           "resnet50-tensorflow": 589,
           "transformer-tensorflow": 105,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "libcudart",
+        "symbol": "cudaMalloc",
+        "coverage_calls": 7,
+        "merged_calls_total": 41,
+        "calls_by_model": {
+          "resnet50-pytorch": 18,
+          "vit_b16-pytorch": 23,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "libcudart",
+        "symbol": "cudaMemcpyAsync",
+        "coverage_calls": 2,
+        "merged_calls_total": 474,
+        "calls_by_model": {
+          "resnet50-pytorch": 321,
+          "vit_b16-pytorch": 153,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "libcudart",
+        "symbol": "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
+        "coverage_calls": 540,
+        "merged_calls_total": 1080,
+        "calls_by_model": {
+          "resnet50-pytorch": 0,
+          "vit_b16-pytorch": 0,
+          "resnet50-tensorflow": 972,
+          "transformer-tensorflow": 108,
           "cnn-jax": 0,
           "transformer-jax": 0
         }
@@ -60613,268 +60670,37 @@
           "cnn-jax": 0,
           "transformer-jax": 0
         }
+      },
+      {
+        "library": "libcudart",
+        "symbol": "cudaStreamIsCapturing",
+        "coverage_calls": 21,
+        "merged_calls_total": 527,
+        "calls_by_model": {
+          "resnet50-pytorch": 339,
+          "vit_b16-pytorch": 188,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
+      },
+      {
+        "library": "libcudart",
+        "symbol": "cudaStreamSynchronize",
+        "coverage_calls": 2,
+        "merged_calls_total": 474,
+        "calls_by_model": {
+          "resnet50-pytorch": 321,
+          "vit_b16-pytorch": 153,
+          "resnet50-tensorflow": 0,
+          "transformer-tensorflow": 0,
+          "cnn-jax": 0,
+          "transformer-jax": 0
+        }
       }
     ],
-    "unchanged_symbols": 45,
-    "per_model_new_symbols": {
-      "resnet50-tensorflow": [
-        {
-          "library": "cublas",
-          "symbol": "cublasGetPointerMode_v2",
-          "calls": 2
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasGetVersion_v2",
-          "calls": 21
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtCreate",
-          "calls": 89
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtGetVersion",
-          "calls": 63
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixLayoutSetAttribute",
-          "calls": 498
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixTransform",
-          "calls": 3
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixTransformDescDestroy",
-          "calls": 3
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixTransformDescSetAttribute",
-          "calls": 3
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasSetPointerMode_v2",
-          "calls": 4
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasSetStream_v2",
-          "calls": 2
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnCreatePoolingDescriptor",
-          "calls": 3
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnDestroyPoolingDescriptor",
-          "calls": 3
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnGetProperty",
-          "calls": 93
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnGraphVersionCheck",
-          "calls": 22
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnOpsVersionCheck",
-          "calls": 22
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnPoolingForward",
-          "calls": 3
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnSetPoolingNdDescriptor",
-          "calls": 3
-        },
-        {
-          "library": "libcudart",
-          "symbol": "cudaGetDeviceProperties_v2",
-          "calls": 2
-        },
-        {
-          "library": "libcudart",
-          "symbol": "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
-          "calls": 972
-        }
-      ],
-      "transformer-tensorflow": [
-        {
-          "library": "cublas",
-          "symbol": "cublasGetPointerMode_v2",
-          "calls": 32
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtCreate",
-          "calls": 1
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasSetPointerMode_v2",
-          "calls": 64
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasSetStream_v2",
-          "calls": 32
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnGetProperty",
-          "calls": 27
-        },
-        {
-          "library": "libcudart",
-          "symbol": "cudaGetDeviceProperties_v2",
-          "calls": 2
-        },
-        {
-          "library": "libcudart",
-          "symbol": "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
-          "calls": 108
-        }
-      ],
-      "cnn-jax": [
-        {
-          "library": "cublas",
-          "symbol": "cublasGetVersion_v2",
-          "calls": 1
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtCreate",
-          "calls": 24
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtGetVersion",
-          "calls": 7
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixLayoutSetAttribute",
-          "calls": 594
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixTransform",
-          "calls": 12
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixTransformDescDestroy",
-          "calls": 12
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixTransformDescSetAttribute",
-          "calls": 12
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnGraphVersionCheck",
-          "calls": 68
-        },
-        {
-          "library": "cudnn",
-          "symbol": "cudnnOpsVersionCheck",
-          "calls": 68
-        },
-        {
-          "library": "cufft",
-          "symbol": "cufftGetVersion",
-          "calls": 1
-        },
-        {
-          "library": "cusparse",
-          "symbol": "cusparseGetProperty",
-          "calls": 3
-        }
-      ],
-      "transformer-jax": [
-        {
-          "library": "cublas",
-          "symbol": "cublasGetVersion_v2",
-          "calls": 1
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtCreate",
-          "calls": 1
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtGetVersion",
-          "calls": 36
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatmulAlgoCapGetAttribute",
-          "calls": 70
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatmulAlgoCheck",
-          "calls": 35
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatmulAlgoConfigGetAttribute",
-          "calls": 315
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatmulAlgoConfigSetAttribute",
-          "calls": 280
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatmulAlgoInit",
-          "calls": 35
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatmulDescGetAttribute",
-          "calls": 70
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixLayoutGetAttribute",
-          "calls": 270
-        },
-        {
-          "library": "cublas",
-          "symbol": "cublasLtMatrixLayoutSetAttribute",
-          "calls": 144
-        },
-        {
-          "library": "cufft",
-          "symbol": "cufftGetVersion",
-          "calls": 1
-        },
-        {
-          "library": "cusparse",
-          "symbol": "cusparseGetProperty",
-          "calls": 3
-        }
-      ]
-    }
+    "unchanged_symbols": 37,
+    "per_model_new_symbols": {}
   }
 }

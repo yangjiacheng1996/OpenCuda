@@ -19,7 +19,7 @@
     "iters": 1,
     "warmup": 0,
     "seed": 20261201,
-    "measured_seconds": 0.24572540799272247,
+    "measured_seconds": 0.19278453799779527,
     "weights": {
       "weights_enum": "ViT_B_16_Weights.IMAGENET1K_V1",
       "builder": "vit_b_16",
@@ -5483,6 +5483,17 @@
       "calls_after_load": 21,
       "resolved": true,
       "resolved_path": "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9",
+      "hist": {
+        "202": 1,
+        "300": 2,
+        "1303": 3,
+        "1301": 1,
+        "302": 1,
+        "600": 5,
+        "601": 5,
+        "1305": 2,
+        "402": 1
+      },
       "dtypes": [
         "float32"
       ],
@@ -5516,6 +5527,34 @@
       "calls_after_load": 36,
       "resolved": true,
       "resolved_path": "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9",
+      "hist": {
+        "901": 3,
+        "902": 3,
+        "903": 3,
+        "906": 3,
+        "900": 3,
+        "100": 1,
+        "101": 1,
+        "106": 1,
+        "105": 1,
+        "104": 1,
+        "102": 1,
+        "103": 1,
+        "704": 1,
+        "703": 1,
+        "705": 1,
+        "702": 1,
+        "700": 1,
+        "701": 1,
+        "801": 1,
+        "800": 1,
+        "201": 1,
+        "200": 1,
+        "401": 1,
+        "1001": 1,
+        "1000": 1,
+        "1003": 1
+      },
       "dtypes": [
         "float32"
       ],

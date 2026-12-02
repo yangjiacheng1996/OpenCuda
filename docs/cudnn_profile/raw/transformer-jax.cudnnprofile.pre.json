@@ -1,0 +1,50 @@
+{
+  "schema": "opencuda.cudnn_profile/1",
+  "generated_at": "2026-12-02T08:06:17Z",
+  "pid": 145657,
+  "cudnn_lib_dir": "/home/lucy/opencuda-venv-jax/lib/python3.12/site-packages/nvidia/cudnn/lib",
+  "resolution": {
+    "cudnnBackendCreateDescriptor": {"source": "", "path": ""},
+    "cudnnBackendDestroyDescriptor": {"source": "", "path": ""},
+    "cudnnBackendFinalize": {"source": "", "path": ""},
+    "cudnnBackendSetAttribute": {"source": "", "path": ""},
+    "cudnnBackendGetAttribute": {"source": "", "path": ""},
+    "cudnnBackendExecute": {"source": "", "path": ""}
+  },
+  "totals": {
+    "cudnnBackendCreateDescriptor": 0,
+    "cudnnBackendDestroyDescriptor": 0,
+    "cudnnBackendFinalize": 0,
+    "cudnnBackendSetAttribute": 0,
+    "cudnnBackendGetAttribute": 0,
+    "cudnnBackendExecute": 0
+  },
+  "status": {
+    "cudnnBackendCreateDescriptor": {"ok": 0, "fail": 0, "codes": {}},
+    "cudnnBackendDestroyDescriptor": {"ok": 0, "fail": 0, "codes": {}},
+    "cudnnBackendFinalize": {"ok": 0, "fail": 0, "codes": {}},
+    "cudnnBackendSetAttribute": {"ok": 0, "fail": 0, "codes": {}},
+    "cudnnBackendGetAttribute": {"ok": 0, "fail": 0, "codes": {}},
+    "cudnnBackendExecute": {"ok": 0, "fail": 0, "codes": {}}
+  },
+  "descriptor_types": {
+  },
+  "attribute_usage": {
+  },
+  "attribute_usage_get": {
+  },
+  "executes": [
+  ],
+  "descriptor_window": {"total_descriptors": 0, "max_graph_descriptors": 0, "windows": []},
+  "descriptors": [
+
+  ],
+  "symbols": [
+    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendCreateDescriptor", "calls": 0, "fails": 0, "resolved": false, "resolved_path": ""},
+    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendDestroyDescriptor", "calls": 0, "fails": 0, "resolved": false, "resolved_path": ""},
+    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendFinalize", "calls": 0, "fails": 0, "resolved": false, "resolved_path": ""},
+    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendSetAttribute", "calls": 0, "fails": 0, "resolved": false, "resolved_path": ""},
+    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendGetAttribute", "calls": 0, "fails": 0, "resolved": false, "resolved_path": ""},
+    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendExecute", "calls": 0, "fails": 0, "resolved": false, "resolved_path": ""}
+  ]
+}

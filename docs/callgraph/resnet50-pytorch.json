@@ -19,15 +19,23 @@
     "iters": 1,
     "warmup": 0,
     "seed": 20261201,
-    "measured_seconds": 0.2480533970083343,
+    "measured_seconds": 0.26583336797193624,
     "weights": {
+      "weights_enum": "ResNet50_Weights.IMAGENET1K_V1",
       "url": "https://download.pytorch.org/models/resnet50-0676ba61.pth",
       "file": "resnet50-0676ba61.pth",
       "sha256": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
       "size": 102530333,
+      "input_size": 224,
       "sha256_observed": "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a",
       "local_path": "/home/lucy/.cache/torch/hub/checkpoints/resnet50-0676ba61.pth"
     },
+    "input_shape": [
+      1,
+      3,
+      224,
+      224
+    ],
     "output_shape": [
       1,
       1000
@@ -5484,6 +5492,18 @@
       "calls_after_load": 431,
       "resolved": true,
       "resolved_path": "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9",
+      "hist": {
+        "202": 23,
+        "300": 46,
+        "1303": 69,
+        "1301": 23,
+        "302": 23,
+        "600": 77,
+        "601": 77,
+        "1305": 46,
+        "402": 23,
+        "405": 24
+      },
       "dtypes": [
         "float32"
       ],
@@ -5518,6 +5538,34 @@
       "calls_after_load": 918,
       "resolved": true,
       "resolved_path": "/home/lucy/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9",
+      "hist": {
+        "901": 69,
+        "902": 69,
+        "903": 69,
+        "906": 69,
+        "900": 69,
+        "100": 23,
+        "101": 23,
+        "106": 23,
+        "105": 23,
+        "104": 23,
+        "102": 23,
+        "103": 23,
+        "704": 23,
+        "703": 23,
+        "705": 23,
+        "702": 23,
+        "700": 23,
+        "701": 23,
+        "801": 23,
+        "800": 23,
+        "201": 23,
+        "200": 23,
+        "401": 23,
+        "1001": 53,
+        "1000": 53,
+        "1003": 53
+      },
       "dtypes": [
         "float32"
       ],
@@ -19904,127 +19952,127 @@
       {
         "api": "",
         "calls": 2317,
-        "total_ns": 558886
+        "total_ns": 536051
       },
       {
         "api": "",
         "calls": 339,
-        "total_ns": 194109
+        "total_ns": 212755
       },
       {
         "api": "",
         "calls": 321,
-        "total_ns": 19881467
+        "total_ns": 16874406
       },
       {
         "api": "",
         "calls": 321,
-        "total_ns": 19427725
+        "total_ns": 16804684
       },
       {
         "api": "",
         "calls": 160,
-        "total_ns": 44883794
+        "total_ns": 42140329
       },
       {
         "api": "",
         "calls": 160,
-        "total_ns": 41695
+        "total_ns": 30859
       },
       {
         "api": "",
         "calls": 38,
-        "total_ns": 22684
+        "total_ns": 17347
       },
       {
         "api": "",
         "calls": 33,
-        "total_ns": 8577174
+        "total_ns": 10114738
       },
       {
         "api": "",
         "calls": 33,
-        "total_ns": 667666
+        "total_ns": 410307
       },
       {
         "api": "",
         "calls": 27,
-        "total_ns": 927449
+        "total_ns": 834970
       },
       {
         "api": "",
         "calls": 24,
-        "total_ns": 6829266
+        "total_ns": 6955658
       },
       {
         "api": "",
         "calls": 23,
-        "total_ns": 10871663
+        "total_ns": 11734301
       },
       {
         "api": "",
         "calls": 23,
-        "total_ns": 68707
+        "total_ns": 68729
       },
       {
         "api": "",
         "calls": 19,
-        "total_ns": 13292
+        "total_ns": 12643
       },
       {
         "api": "",
         "calls": 16,
-        "total_ns": 873481
+        "total_ns": 871606
       },
       {
         "api": "",
         "calls": 15,
-        "total_ns": 110371314
+        "total_ns": 112746082
       },
       {
         "api": "",
         "calls": 7,
-        "total_ns": 18781
+        "total_ns": 15141
       },
       {
         "api": "",
         "calls": 6,
-        "total_ns": 923396
+        "total_ns": 826296
       },
       {
         "api": "",
         "calls": 6,
-        "total_ns": 4718
+        "total_ns": 5060
       },
       {
         "api": "",
         "calls": 3,
-        "total_ns": 992
+        "total_ns": 794
       },
       {
         "api": "",
         "calls": 2,
-        "total_ns": 482429
+        "total_ns": 404893
       },
       {
         "api": "",
         "calls": 2,
-        "total_ns": 32039
+        "total_ns": 28215
       },
       {
         "api": "",
         "calls": 1,
-        "total_ns": 2622644
+        "total_ns": 2814428
       },
       {
         "api": "",
         "calls": 1,
-        "total_ns": 478253
+        "total_ns": 407803
       },
       {
         "api": "",
         "calls": 1,
-        "total_ns": 1157
+        "total_ns": 1191
       }
     ],
     "gpu_kernels": [],

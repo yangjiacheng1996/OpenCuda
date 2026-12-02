@@ -177,6 +177,13 @@ MANUAL_SYMBOLS = {"cudaLaunchKernel", "cudaLaunchKernelExC",
 #   "bytes" : 累加到字节槽（size / count 类）
 #   "extra" : 累加到第二数值槽
 #   "hist"  : 记入离散值直方图（枚举 / 维度类）
+#
+# ⚠️ **参数名必须与官方头文件逐字一致** —— 名字对不上时规则**静默失效**
+#    （生成的 trampoline 里根本没有那句 OCG_HIST → 直方图永远是 null，
+#     而调用计数照常有 → 看起来「采集成功」，只是少了这一项）。
+#    实测踩过：cuDNN 的属性参数官方叫 `attributeName`，这里曾写成 `attr`
+#    → 两条属性直方图规则**从未生效**。
+#    → 改完记得**重新采集**（已入库的 JSON 里那一项是 null）。
 CAPTURE_RULES: Dict[str, List[Tuple[str, str]]] = {
     "cudaMalloc": [("size", "bytes")],
     "cudaMallocManaged": [("size", "bytes")],
@@ -189,8 +196,8 @@ CAPTURE_RULES: Dict[str, List[Tuple[str, str]]] = {
     "cudaMemcpyFromSymbol": [("count", "bytes")],
     "cudaMemset": [("count", "bytes")],
     "cudaMemsetAsync": [("count", "bytes")],
-    "cudnnBackendSetAttribute": [("attr", "hist")],
-    "cudnnBackendGetAttribute": [("attr", "hist")],
+    "cudnnBackendSetAttribute": [("attributeName", "hist")],
+    "cudnnBackendGetAttribute": [("attributeName", "hist")],
 }
 
 # ─────────────────────────────────────────────────────────────────────────────

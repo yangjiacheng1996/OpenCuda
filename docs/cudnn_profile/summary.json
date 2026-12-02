@@ -1,0 +1,2603 @@
+{
+  "schema": "opencuda.cudnn_profile.summary/1",
+  "models": [
+    "resnet50-pytorch",
+    "vit_b16-pytorch",
+    "resnet50-tensorflow",
+    "transformer-tensorflow",
+    "cnn-jax",
+    "transformer-jax"
+  ],
+  "totals": {
+    "resnet50-pytorch": {
+      "cudnnBackendCreateDescriptor": 1364,
+      "cudnnBackendDestroyDescriptor": 1318,
+      "cudnnBackendFinalize": 237,
+      "cudnnBackendSetAttribute": 918,
+      "cudnnBackendGetAttribute": 431,
+      "cudnnBackendExecute": 53
+    },
+    "vit_b16-pytorch": {
+      "cudnnBackendCreateDescriptor": 58,
+      "cudnnBackendDestroyDescriptor": 56,
+      "cudnnBackendFinalize": 9,
+      "cudnnBackendSetAttribute": 36,
+      "cudnnBackendGetAttribute": 21,
+      "cudnnBackendExecute": 1
+    },
+    "resnet50-tensorflow": {
+      "cudnnBackendCreateDescriptor": 49420,
+      "cudnnBackendDestroyDescriptor": 49354,
+      "cudnnBackendFinalize": 765,
+      "cudnnBackendSetAttribute": 1858,
+      "cudnnBackendGetAttribute": 17836,
+      "cudnnBackendExecute": 274
+    },
+    "transformer-tensorflow": {
+      "cudnnBackendCreateDescriptor": 0,
+      "cudnnBackendDestroyDescriptor": 0,
+      "cudnnBackendFinalize": 0,
+      "cudnnBackendSetAttribute": 0,
+      "cudnnBackendGetAttribute": 0,
+      "cudnnBackendExecute": 0
+    },
+    "cnn-jax": {
+      "cudnnBackendCreateDescriptor": 23944,
+      "cudnnBackendDestroyDescriptor": 23938,
+      "cudnnBackendFinalize": 1982,
+      "cudnnBackendSetAttribute": 7440,
+      "cudnnBackendGetAttribute": 7214,
+      "cudnnBackendExecute": 250
+    },
+    "transformer-jax": {
+      "cudnnBackendCreateDescriptor": 0,
+      "cudnnBackendDestroyDescriptor": 0,
+      "cudnnBackendFinalize": 0,
+      "cudnnBackendSetAttribute": 0,
+      "cudnnBackendGetAttribute": 0,
+      "cudnnBackendExecute": 0
+    }
+  },
+  "descriptor_types": {
+    "resnet50-pytorch": {
+      "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR": 23,
+      "CUDNN_BACKEND_ENGINE_DESCRIPTOR": 46,
+      "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR": 23,
+      "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR": 23,
+      "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR": 23,
+      "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR": 1058,
+      "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 23,
+      "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR": 23,
+      "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR": 53,
+      "CUDNN_BACKEND_TENSOR_DESCRIPTOR": 69
+    },
+    "vit_b16-pytorch": {
+      "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR": 1,
+      "CUDNN_BACKEND_ENGINE_DESCRIPTOR": 2,
+      "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR": 1,
+      "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR": 1,
+      "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR": 1,
+      "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR": 46,
+      "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 1,
+      "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR": 1,
+      "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR": 1,
+      "CUDNN_BACKEND_TENSOR_DESCRIPTOR": 3
+    },
+    "resnet50-tensorflow": {
+      "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR": 21,
+      "CUDNN_BACKEND_ENGINE_DESCRIPTOR": 3151,
+      "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR": 1773,
+      "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR": 41,
+      "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR": 324,
+      "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR": 43731,
+      "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 21,
+      "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR": 21,
+      "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR": 274,
+      "CUDNN_BACKEND_TENSOR_DESCRIPTOR": 63
+    },
+    "transformer-tensorflow": {},
+    "cnn-jax": {
+      "CUDNN_BACKEND_POINTWISE_DESCRIPTOR": 201,
+      "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR": 67,
+      "CUDNN_BACKEND_ENGINE_DESCRIPTOR": 555,
+      "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR": 437,
+      "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR": 6,
+      "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR": 186,
+      "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR": 18619,
+      "CUDNN_BACKEND_KNOB_INFO_DESCRIPTOR": 2752,
+      "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 67,
+      "CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR": 201,
+      "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR": 67,
+      "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR": 250,
+      "CUDNN_BACKEND_TENSOR_DESCRIPTOR": 536
+    },
+    "transformer-jax": {}
+  },
+  "attribute_usage_set": {
+    "resnet50-pytorch": {
+      "CUDNN_ATTR_CONVOLUTION_COMP_TYPE": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_CONV_MODE": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_CONVOLUTION_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_DILATIONS": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_POST_PADDINGS": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_SPATIAL_DIMS": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINEHEUR_MODE": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_HEUR_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_ALPHA": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_BETA": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATIONGRAPH_HANDLE CUDNN_DEPRECATED_ENUM": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_HANDLE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATIONGRAPH_OPS": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_BYTE_ALIGNMENT": {
+        "total": 69,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_DATA_TYPE": {
+        "total": 69,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_DIMENSIONS": {
+        "total": 69,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_STRIDES": {
+        "total": 69,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_UNIQUE_ID": {
+        "total": 69,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS": {
+        "total": 53,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          3
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS": {
+        "total": 53,
+        "value_types": [
+          "CUDNN_TYPE_VOID_PTR"
+        ],
+        "element_counts": [
+          3
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_WORKSPACE": {
+        "total": 53,
+        "value_types": [
+          "CUDNN_TYPE_VOID_PTR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      }
+    },
+    "vit_b16-pytorch": {
+      "CUDNN_ATTR_CONVOLUTION_COMP_TYPE": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_CONV_MODE": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_CONVOLUTION_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_DILATIONS": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_POST_PADDINGS": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_SPATIAL_DIMS": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINEHEUR_MODE": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_HEUR_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_ALPHA": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_BETA": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATIONGRAPH_HANDLE CUDNN_DEPRECATED_ENUM": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_HANDLE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATIONGRAPH_OPS": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_BYTE_ALIGNMENT": {
+        "total": 3,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_DATA_TYPE": {
+        "total": 3,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_DIMENSIONS": {
+        "total": 3,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_STRIDES": {
+        "total": 3,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_UNIQUE_ID": {
+        "total": 3,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          3
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_VOID_PTR"
+        ],
+        "element_counts": [
+          3
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_WORKSPACE": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_VOID_PTR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      }
+    },
+    "resnet50-tensorflow": {
+      "CUDNN_ATTR_CONVOLUTION_COMP_TYPE": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_CONV_MODE": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_CONVOLUTION_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_DILATIONS": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_POST_PADDINGS": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_SPATIAL_DIMS": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINEHEUR_MODE": {
+        "total": 41,
+        "value_types": [
+          "CUDNN_TYPE_HEUR_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH": {
+        "total": 41,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG": {
+        "total": 324,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_ALPHA": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_BETA": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATIONGRAPH_HANDLE CUDNN_DEPRECATED_ENUM": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_HANDLE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATIONGRAPH_OPS": {
+        "total": 21,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_BYTE_ALIGNMENT": {
+        "total": 63,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_DATA_TYPE": {
+        "total": 63,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_DIMENSIONS": {
+        "total": 63,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_STRIDES": {
+        "total": 63,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_UNIQUE_ID": {
+        "total": 63,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS": {
+        "total": 274,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          3
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS": {
+        "total": 274,
+        "value_types": [
+          "CUDNN_TYPE_VOID_PTR"
+        ],
+        "element_counts": [
+          3
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_WORKSPACE": {
+        "total": 274,
+        "value_types": [
+          "CUDNN_TYPE_VOID_PTR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      }
+    },
+    "transformer-tensorflow": {},
+    "cnn-jax": {
+      "CUDNN_ATTR_POINTWISE_MODE": {
+        "total": 201,
+        "value_types": [
+          "CUDNN_TYPE_POINTWISE_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_POINTWISE_MATH_PREC": {
+        "total": 201,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_POINTWISE_NAN_PROPAGATION CUDNN_DEPRECATED_ENUM": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_NAN_PROPOGATION CUDNN_DEPRECATED_ENUM"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_DOUBLE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_POINTWISE_RELU_UPPER_CLIP": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_DOUBLE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_DOUBLE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_COMP_TYPE": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_CONV_MODE": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_CONVOLUTION_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_DILATIONS": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_POST_PADDINGS": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          2
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_CONVOLUTION_SPATIAL_DIMS": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINEHEUR_MODE": {
+        "total": 6,
+        "value_types": [
+          "CUDNN_TYPE_HEUR_MODE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH": {
+        "total": 6,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_ENGINE": {
+        "total": 64,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_KNOB_CHOICES": {
+        "total": 59,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1,
+          2,
+          4,
+          5,
+          6,
+          8
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG": {
+        "total": 186,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_TYPE": {
+        "total": 273,
+        "value_types": [
+          "CUDNN_TYPE_KNOB_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_VALUE": {
+        "total": 273,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_ALPHA": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_BETA": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR": {
+        "total": 201,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_POINTWISE_XDESC": {
+        "total": 201,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_POINTWISE_BDESC": {
+        "total": 134,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_POINTWISE_YDESC": {
+        "total": 201,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_POINTWISE_ALPHA1": {
+        "total": 201,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATION_POINTWISE_ALPHA2": {
+        "total": 201,
+        "value_types": [
+          "CUDNN_TYPE_FLOAT"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATIONGRAPH_HANDLE CUDNN_DEPRECATED_ENUM": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_HANDLE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_OPERATIONGRAPH_OPS": {
+        "total": 67,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_BYTE_ALIGNMENT": {
+        "total": 536,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_DATA_TYPE": {
+        "total": 536,
+        "value_types": [
+          "CUDNN_TYPE_DATA_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_DIMENSIONS": {
+        "total": 536,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_STRIDES": {
+        "total": 536,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_UNIQUE_ID": {
+        "total": 536,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_TENSOR_IS_VIRTUAL": {
+        "total": 201,
+        "value_types": [
+          "CUDNN_TYPE_BOOLEAN"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_TENSOR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS": {
+        "total": 250,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          5
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS": {
+        "total": 250,
+        "value_types": [
+          "CUDNN_TYPE_VOID_PTR"
+        ],
+        "element_counts": [
+          5
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_VARIANT_PACK_WORKSPACE": {
+        "total": 250,
+        "value_types": [
+          "CUDNN_TYPE_VOID_PTR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_OPERATION_GRAPH": {
+        "total": 64,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_GLOBAL_INDEX": {
+        "total": 64,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      }
+    },
+    "transformer-jax": {}
+  },
+  "attribute_usage_get": {
+    "resnet50-pytorch": {
+      "CUDNN_ATTR_ENGINEHEUR_RESULTS": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_ENGINE": {
+        "total": 46,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_KNOB_CHOICES": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          46
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_JSON_REPRESENTATION": {
+        "total": 24,
+        "value_types": [
+          "CUDNN_TYPE_CHAR"
+        ],
+        "element_counts": [
+          0,
+          1685,
+          1686,
+          1689,
+          1691,
+          1692,
+          1693,
+          1694,
+          1695
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_TYPE": {
+        "total": 77,
+        "value_types": [
+          "CUDNN_TYPE_KNOB_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_VALUE": {
+        "total": 77,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_GLOBAL_INDEX": {
+        "total": 23,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_NUMERICAL_NOTE": {
+        "total": 69,
+        "value_types": [
+          "CUDNN_TYPE_NUMERICAL_NOTE"
+        ],
+        "element_counts": [
+          10
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_BEHAVIOR_NOTE": {
+        "total": 46,
+        "value_types": [
+          "CUDNN_TYPE_BEHAVIOR_NOTE"
+        ],
+        "element_counts": [
+          5
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      }
+    },
+    "vit_b16-pytorch": {
+      "CUDNN_ATTR_ENGINEHEUR_RESULTS": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_ENGINE": {
+        "total": 2,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_KNOB_CHOICES": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          46
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_TYPE": {
+        "total": 5,
+        "value_types": [
+          "CUDNN_TYPE_KNOB_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_VALUE": {
+        "total": 5,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_GLOBAL_INDEX": {
+        "total": 1,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_NUMERICAL_NOTE": {
+        "total": 3,
+        "value_types": [
+          "CUDNN_TYPE_NUMERICAL_NOTE"
+        ],
+        "element_counts": [
+          10
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_BEHAVIOR_NOTE": {
+        "total": 2,
+        "value_types": [
+          "CUDNN_TYPE_BEHAVIOR_NOTE"
+        ],
+        "element_counts": [
+          5
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      }
+    },
+    "resnet50-tensorflow": {
+      "CUDNN_ATTR_ENGINEHEUR_RESULTS": {
+        "total": 82,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          0,
+          14,
+          16,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          29,
+          30,
+          31,
+          33,
+          34
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_ENGINE": {
+        "total": 3844,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          0,
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_KNOB_CHOICES": {
+        "total": 1017,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          43
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG": {
+        "total": 1386,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          0,
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE": {
+        "total": 324,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_TYPE": {
+        "total": 3368,
+        "value_types": [
+          "CUDNN_TYPE_KNOB_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_VALUE": {
+        "total": 3368,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_GLOBAL_INDEX": {
+        "total": 1017,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_NUMERICAL_NOTE": {
+        "total": 2782,
+        "value_types": [
+          "CUDNN_TYPE_NUMERICAL_NOTE"
+        ],
+        "element_counts": [
+          10
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_BEHAVIOR_NOTE": {
+        "total": 648,
+        "value_types": [
+          "CUDNN_TYPE_BEHAVIOR_NOTE"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      }
+    },
+    "transformer-tensorflow": {},
+    "cnn-jax": {
+      "CUDNN_ATTR_ENGINEHEUR_RESULTS": {
+        "total": 12,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          0,
+          30,
+          31,
+          34
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_ENGINE": {
+        "total": 674,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          0,
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINECFG_KNOB_CHOICES": {
+        "total": 369,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          43
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINECFG_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG": {
+        "total": 366,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          0,
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE": {
+        "total": 186,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_TYPE": {
+        "total": 1608,
+        "value_types": [
+          "CUDNN_TYPE_KNOB_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_CHOICE_KNOB_VALUE": {
+        "total": 1608,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_INFO_TYPE": {
+        "total": 273,
+        "value_types": [
+          "CUDNN_TYPE_KNOB_TYPE"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_INFO_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_INFO_MAXIMUM_VALUE": {
+        "total": 273,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_INFO_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_INFO_MINIMUM_VALUE": {
+        "total": 273,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_INFO_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_KNOB_INFO_STRIDE": {
+        "total": 273,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_KNOB_INFO_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_GLOBAL_INDEX": {
+        "total": 369,
+        "value_types": [
+          "CUDNN_TYPE_INT64"
+        ],
+        "element_counts": [
+          1
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_KNOB_INFO": {
+        "total": 64,
+        "value_types": [
+          "CUDNN_TYPE_BACKEND_DESCRIPTOR"
+        ],
+        "element_counts": [
+          43
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_NUMERICAL_NOTE": {
+        "total": 494,
+        "value_types": [
+          "CUDNN_TYPE_NUMERICAL_NOTE"
+        ],
+        "element_counts": [
+          10
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      },
+      "CUDNN_ATTR_ENGINE_BEHAVIOR_NOTE": {
+        "total": 372,
+        "value_types": [
+          "CUDNN_TYPE_BEHAVIOR_NOTE"
+        ],
+        "element_counts": [
+          4
+        ],
+        "descriptor_types": [
+          "CUDNN_BACKEND_ENGINE_DESCRIPTOR"
+        ]
+      }
+    },
+    "transformer-jax": {}
+  },
+  "op_inventory": {
+    "resnet50-pytorch": {
+      "graphs": 4,
+      "ops": {
+        "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 4
+      },
+      "compositions": {
+        "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 4
+      }
+    },
+    "vit_b16-pytorch": {
+      "graphs": 1,
+      "ops": {
+        "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 1
+      },
+      "compositions": {
+        "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 1
+      }
+    },
+    "resnet50-tensorflow": {
+      "graphs": 1,
+      "ops": {
+        "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 1
+      },
+      "compositions": {
+        "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 1
+      }
+    },
+    "transformer-tensorflow": {
+      "graphs": 0,
+      "ops": {},
+      "compositions": {}
+    },
+    "cnn-jax": {
+      "graphs": 3,
+      "ops": {
+        "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR": 3,
+        "CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR": 9
+      },
+      "compositions": {
+        "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR → CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR → CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR → CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR": 3
+      }
+    },
+    "transformer-jax": {
+      "graphs": 0,
+      "ops": {},
+      "compositions": {}
+    }
+  },
+  "nondeterminism": {
+    "schema": "opencuda.cudnn_nondeterminism/1",
+    "framework": "jax",
+    "model": "cnn",
+    "runs": 5,
+    "distinct_hashes": 2,
+    "hashes": [
+      "c08d9e845c20403be88e4cfee04ae9e1951e6d2f291fe387b5d3a8ea8d4cd361",
+      "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942",
+      "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942",
+      "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942",
+      "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942"
+    ],
+    "output_shape": [
+      1,
+      10
+    ],
+    "pairs": [
+      {
+        "pair": "run1_vs_run2",
+        "bitwise_equal": false,
+        "max_abs_diff": 1.7881393432617188e-07,
+        "max_rel_diff": 8.032937614760555e-07,
+        "elements_differing": 8,
+        "elements_total": 10
+      },
+      {
+        "pair": "run1_vs_run3",
+        "bitwise_equal": false,
+        "max_abs_diff": 1.7881393432617188e-07,
+        "max_rel_diff": 8.032937614760555e-07,
+        "elements_differing": 8,
+        "elements_total": 10
+      },
+      {
+        "pair": "run1_vs_run4",
+        "bitwise_equal": false,
+        "max_abs_diff": 1.7881393432617188e-07,
+        "max_rel_diff": 8.032937614760555e-07,
+        "elements_differing": 8,
+        "elements_total": 10
+      },
+      {
+        "pair": "run1_vs_run5",
+        "bitwise_equal": false,
+        "max_abs_diff": 1.7881393432617188e-07,
+        "max_rel_diff": 8.032937614760555e-07,
+        "elements_differing": 8,
+        "elements_total": 10
+      }
+    ],
+    "conclusion": "官方（cuDNN heuristic + XLA autotune）**自身**就不是逐位确定的：同一配置连跑 5 次出现 2 种结果。",
+    "tolerance_floor": "我们自己实现卷积时，**容差不可能比「官方 vs 官方」更严** —— 否则就等于要求「比官方还准」。实测下限：max_abs_diff ≈ 1.788e-07，max_rel_diff ≈ 8.033e-07（fp32 ULP 量级）。"
+  },
+  "verification": {
+    "schema": "opencuda.cudnn_verification/1",
+    "runs_per_configuration": 3,
+    "method": "每个配置连跑 N 次，比对输出 sha256 的**集合**；官方（cuDNN heuristic / XLA autotune）自身非确定时，再追加采样，判定「挂探针产生的每个结果官方自己也能产生」。",
+    "cases": [
+      {
+        "framework": "pytorch",
+        "model": "resnet50",
+        "verdict": "bitwise_identical",
+        "distinct_results_without_probe": 1,
+        "distinct_results_with_probe": 1,
+        "hashes_without_probe": [
+          "7d7192fe1deef983ecc1dabd8b0e96946f64d25660556e240c2a52f8c4a726a0"
+        ],
+        "hashes_with_probe": [
+          "7d7192fe1deef983ecc1dabd8b0e96946f64d25660556e240c2a52f8c4a726a0"
+        ]
+      },
+      {
+        "framework": "pytorch",
+        "model": "vit_b16",
+        "verdict": "bitwise_identical",
+        "distinct_results_without_probe": 1,
+        "distinct_results_with_probe": 1,
+        "hashes_without_probe": [
+          "8c8bb037a68d1e883c2a263162cd4dae4edff9bc70ce56175789d3a0801dedf9"
+        ],
+        "hashes_with_probe": [
+          "8c8bb037a68d1e883c2a263162cd4dae4edff9bc70ce56175789d3a0801dedf9"
+        ]
+      },
+      {
+        "framework": "tensorflow",
+        "model": "resnet50",
+        "verdict": "bitwise_identical",
+        "distinct_results_without_probe": 1,
+        "distinct_results_with_probe": 1,
+        "hashes_without_probe": [
+          "11fb6dff93031fcfaf60a3db108c276f4cc13030561ccd69bf36e52113ea1a38"
+        ],
+        "hashes_with_probe": [
+          "11fb6dff93031fcfaf60a3db108c276f4cc13030561ccd69bf36e52113ea1a38"
+        ]
+      },
+      {
+        "framework": "tensorflow",
+        "model": "transformer",
+        "verdict": "bitwise_identical",
+        "distinct_results_without_probe": 1,
+        "distinct_results_with_probe": 1,
+        "hashes_without_probe": [
+          "fa43239bcee7b97ca62f007cc68487560a39e19f74f3dde7486db3f98df8e471"
+        ],
+        "hashes_with_probe": [
+          "fa43239bcee7b97ca62f007cc68487560a39e19f74f3dde7486db3f98df8e471"
+        ]
+      },
+      {
+        "framework": "jax",
+        "model": "cnn",
+        "verdict": "subset_of_official_variants",
+        "distinct_results_without_probe": 4,
+        "distinct_results_with_probe": 3,
+        "hashes_without_probe": [
+          "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942",
+          "1ff4491dfb5a4c29f193f2079316173cc9033a030e0d3e440b298530e0b4539d",
+          "908961d0a7822961da1a364fbd02b6322569ff7738b7af46b8830e21296e2396",
+          "d21127711d0357703dc8962cce3c100628e99d57e4e6d07093ff013a97adc6cf"
+        ],
+        "hashes_with_probe": [
+          "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942",
+          "1ff4491dfb5a4c29f193f2079316173cc9033a030e0d3e440b298530e0b4539d",
+          "d21127711d0357703dc8962cce3c100628e99d57e4e6d07093ff013a97adc6cf"
+        ]
+      },
+      {
+        "framework": "jax",
+        "model": "transformer",
+        "verdict": "bitwise_identical",
+        "distinct_results_without_probe": 1,
+        "distinct_results_with_probe": 1,
+        "hashes_without_probe": [
+          "ca776b6661e1180a596462db80ed351b8da1919610f5b4aa34e79fd266d027a7"
+        ],
+        "hashes_with_probe": [
+          "ca776b6661e1180a596462db80ed351b8da1919610f5b4aa34e79fd266d027a7"
+        ]
+      }
+    ],
+    "all_passed": true
+  },
+  "edge_cases": {
+    "schema": "opencuda.cudnn_edge_cases/1",
+    "cudnn_version": 92400,
+    "cases": [
+      {
+        "name": "create: 非法描述符类型 9999",
+        "status": 4003,
+        "status_name": "CUDNN_STATUS_INTERNAL_ERROR_HOST_ALLOCATION_FAILED",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "create: 负数类型 -1",
+        "status": 4003,
+        "status_name": "CUDNN_STATUS_INTERNAL_ERROR_HOST_ALLOCATION_FAILED",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "create: 输出指针为 NULL",
+        "status": 4000,
+        "status_name": "CUDNN_STATUS_CRASH",
+        "extra": 0,
+        "note": "",
+        "crashed": true,
+        "signal": 11
+      },
+      {
+        "name": "set(TENSOR): 非法属性 id 999999",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(TENSOR): 属性 id 合法但类型错（DATA_TYPE 用 FLOAT 传）",
+        "status": 2010,
+        "status_name": "CUDNN_STATUS_BAD_PARAM_ATTRIBUTE_TYPE",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(TENSOR): 元素个数 0",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(TENSOR): 用 BACKEND_DESCRIPTOR 类型设 DATA_TYPE",
+        "status": 2010,
+        "status_name": "CUDNN_STATUS_BAD_PARAM_ATTRIBUTE_TYPE",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(TENSOR): DIMENSIONS 正常设置",
+        "status": 0,
+        "status_name": "CUDNN_STATUS_SUCCESS",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(TENSOR): UNIQUE_ID 正常设置",
+        "status": 0,
+        "status_name": "CUDNN_STATUS_SUCCESS",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(TENSOR): DATA_TYPE 正常设置",
+        "status": 0,
+        "status_name": "CUDNN_STATUS_SUCCESS",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(TENSOR): BYTE_ALIGNMENT 正常设置",
+        "status": 0,
+        "status_name": "CUDNN_STATUS_SUCCESS",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(TENSOR): STRIDES 正常设置",
+        "status": 0,
+        "status_name": "CUDNN_STATUS_SUCCESS",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "get(TENSOR): 未 Finalize 就 Get",
+        "status": 1001,
+        "status_name": "CUDNN_STATUS_NOT_INITIALIZED",
+        "extra": 0,
+        "note": "elementCount=0",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "get(TENSOR): 请求的元素个数为 0",
+        "status": 1001,
+        "status_name": "CUDNN_STATUS_NOT_INITIALIZED",
+        "extra": 0,
+        "note": "elementCount=0",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "finalize(TENSOR): 必填属性缺失（dims/strides/uid/dtype 都没设）",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "finalize(TENSOR): 正常 finalize 后再 finalize 一次",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "1st=0 2nd=2000",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "finalize(TENSOR): 正常 finalize 之后再 Set / 再 Get",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "finalize=0 set_after=2000 get_after=0 elementCount=4",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "finalize(TENSOR): 正常 finalize 之后 Get（缓冲区只有 1 个元素）",
+        "status": 0,
+        "status_name": "CUDNN_STATUS_SUCCESS",
+        "extra": 0,
+        "note": "finalize=0 get=0 elementCount=1",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "finalize(TENSOR): 正常 finalize 之后 Get（请求 0 个元素）",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "finalize=0 get=2000 elementCount=0",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "destroy(NULL)",
+        "status": 2002,
+        "status_name": "CUDNN_STATUS_BAD_PARAM_NULL_POINTER",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "finalize(NULL)",
+        "status": 2002,
+        "status_name": "CUDNN_STATUS_BAD_PARAM_NULL_POINTER",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "set(NULL, attr)",
+        "status": 2002,
+        "status_name": "CUDNN_STATUS_BAD_PARAM_NULL_POINTER",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "get(NULL, attr)",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "execute: 空 plan + 空 variant pack",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      },
+      {
+        "name": "finalize(OPERATIONGRAPH): 一个 op 都没设",
+        "status": 2000,
+        "status_name": "CUDNN_STATUS_BAD_PARAM",
+        "extra": 0,
+        "note": "",
+        "crashed": false,
+        "signal": 0
+      }
+    ]
+  }
+}

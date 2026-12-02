@@ -1,7 +1,7 @@
 {
   "schema": "opencuda.callgraph.interposer/1",
-  "generated_at": "2026-12-02T04:35:51Z",
-  "pid": 134745,
+  "generated_at": "2026-12-02T08:40:14Z",
+  "pid": 167297,
   "symbols": [
     {"library": "cublas", "soname": "libcublas.so.13", "symbol": "cublasAsumEx", "calls": 0, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": false, "resolved_path": ""},
     {"library": "cublas", "soname": "libcublas.so.13", "symbol": "cublasAsumEx_64", "calls": 0, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": false, "resolved_path": ""},
@@ -597,10 +597,10 @@
     {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendDestroyDescriptor", "calls": 23936, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": true, "resolved_path": "/home/lucy/opencuda-venv-jax/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"},
     {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendExecute", "calls": 248, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": true, "resolved_path": "/home/lucy/opencuda-venv-jax/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"},
     {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendFinalize", "calls": 1980, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": true, "resolved_path": "/home/lucy/opencuda-venv-jax/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"},
-    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendGetAttribute", "calls": 7215, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": true, "resolved_path": "/home/lucy/opencuda-venv-jax/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"},
+    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendGetAttribute", "calls": 7215, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": true, "resolved_path": "/home/lucy/opencuda-venv-jax/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9", "hist": {"202": 13, "300": 674, "1303": 494, "1301": 369, "302": 369, "600": 1608, "601": 1608, "1305": 372, "402": 186, "401": 366, "1302": 64, "1200": 273, "1201": 273, "1202": 273, "1203": 273}},
     {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendInitialize", "calls": 0, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": false, "resolved_path": ""},
     {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendPopulateCudaGraph", "calls": 0, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": false, "resolved_path": ""},
-    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendSetAttribute", "calls": 7432, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": true, "resolved_path": "/home/lucy/opencuda-venv-jax/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"},
+    {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendSetAttribute", "calls": 7432, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": true, "resolved_path": "/home/lucy/opencuda-venv-jax/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9", "hist": {"901": 537, "902": 536, "903": 536, "906": 536, "900": 536, "907": 201, "100": 67, "101": 67, "106": 67, "105": 67, "104": 67, "102": 67, "103": 67, "704": 67, "703": 67, "705": 67, "702": 67, "700": 67, "701": 67, "0": 201, "1": 201, "750": 201, "751": 201, "753": 201, "754": 201, "755": 201, "752": 134, "2": 67, "3": 67, "4": 67, "5": 67, "801": 67, "800": 67, "201": 6, "200": 6, "401": 186, "1300": 64, "1301": 64, "600": 273, "601": 273, "300": 64, "302": 59, "1001": 247, "1000": 247, "1003": 247}},
     {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBackendUpdateCudaGraph", "calls": 0, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": false, "resolved_path": ""},
     {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBatchNormalizationBackward", "calls": 0, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": false, "resolved_path": ""},
     {"library": "cudnn", "soname": "libcudnn.so.9", "symbol": "cudnnBatchNormalizationBackwardEx", "calls": 0, "bytes": 0, "extra": 0, "fails": 0, "last_ret": 0, "resolved": false, "resolved_path": ""},

@@ -1,0 +1,41 @@
+{
+  "schema": "opencuda.callgraph.run/1",
+  "model": "resnet50",
+  "framework": "tensorflow",
+  "tensorflow_version": "2.22.0",
+  "gpu": "/physical_device:GPU:0",
+  "batch": 1,
+  "iters": 1,
+  "warmup": 1,
+  "seed": 20261201,
+  "tf32_enabled": false,
+  "graph_mode": true,
+  "jit_compile": false,
+  "measured_seconds": 0.013227866002125666,
+  "weights": {
+    "kind": "keras_application",
+    "app": "ResNet50",
+    "weights": "none",
+    "weights_url": null,
+    "input_shape": [
+      1,
+      224,
+      224,
+      3
+    ],
+    "note": "卷积栈（cuDNN）+ BN + FC（经典 cuBLAS）",
+    "seed": 20261201
+  },
+  "input_shape": [
+    1,
+    224,
+    224,
+    3
+  ],
+  "output_shape": [
+    1,
+    1000
+  ],
+  "interposer_json": "resnet50-tensorflow.interposer.json",
+  "interposer_pre_json": "resnet50-tensorflow.interposer.pre.json"
+}

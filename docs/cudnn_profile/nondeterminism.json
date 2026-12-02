@@ -1,0 +1,54 @@
+{
+  "schema": "opencuda.cudnn_nondeterminism/1",
+  "framework": "jax",
+  "model": "cnn",
+  "runs": 5,
+  "distinct_hashes": 2,
+  "hashes": [
+    "c08d9e845c20403be88e4cfee04ae9e1951e6d2f291fe387b5d3a8ea8d4cd361",
+    "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942",
+    "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942",
+    "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942",
+    "13df87a8c0c6e52adf3b91e0c7c5ad35ad1dabeb1332e1d50a80b7f569759942"
+  ],
+  "output_shape": [
+    1,
+    10
+  ],
+  "pairs": [
+    {
+      "pair": "run1_vs_run2",
+      "bitwise_equal": false,
+      "max_abs_diff": 1.7881393432617188e-07,
+      "max_rel_diff": 8.032937614760555e-07,
+      "elements_differing": 8,
+      "elements_total": 10
+    },
+    {
+      "pair": "run1_vs_run3",
+      "bitwise_equal": false,
+      "max_abs_diff": 1.7881393432617188e-07,
+      "max_rel_diff": 8.032937614760555e-07,
+      "elements_differing": 8,
+      "elements_total": 10
+    },
+    {
+      "pair": "run1_vs_run4",
+      "bitwise_equal": false,
+      "max_abs_diff": 1.7881393432617188e-07,
+      "max_rel_diff": 8.032937614760555e-07,
+      "elements_differing": 8,
+      "elements_total": 10
+    },
+    {
+      "pair": "run1_vs_run5",
+      "bitwise_equal": false,
+      "max_abs_diff": 1.7881393432617188e-07,
+      "max_rel_diff": 8.032937614760555e-07,
+      "elements_differing": 8,
+      "elements_total": 10
+    }
+  ],
+  "conclusion": "官方（cuDNN heuristic + XLA autotune）**自身**就不是逐位确定的：同一配置连跑 5 次出现 2 种结果。",
+  "tolerance_floor": "我们自己实现卷积时，**容差不可能比「官方 vs 官方」更严** —— 否则就等于要求「比官方还准」。实测下限：max_abs_diff ≈ 1.788e-07，max_rel_diff ≈ 8.033e-07（fp32 ULP 量级）。"
+}
