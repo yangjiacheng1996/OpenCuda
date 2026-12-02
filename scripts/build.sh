@@ -10,16 +10,20 @@
 #   $BUILD_DIR/libcudart.so.13      ← 本实现产物（占用官方 soname）
 #   $BUILD_DIR/libcublas.so.13      ← 本实现产物
 #   $BUILD_DIR/libcublasLt.so.13    ← 本实现产物
+#   $BUILD_DIR/libcudnn.so.9        ← 本实现产物（M3 新增）
 #   $BUILD_DIR/cuda-real/           ← 官方库的「改名副本」（DT_SONAME 已改）
 #   $BUILD_DIR/lib/                 ← 差分框架的默认产物目录（见下）
 #
-# **三个产物**（AGENTS.md §5.3 + 框架的 VERNEED 实测）：
+# **四个产物**（AGENTS.md §5.3 + 框架的 VERNEED 实测）：
 #   框架 libtorch_cuda.so 的动态段：
-#     NEEDED:  libcudart.so.13 · libcublas.so.13 · libcublasLt.so.13
+#     NEEDED:  libcudart.so.13 · libcublas.so.13 · libcublasLt.so.13 · libcudnn.so.9
 #     VERNEED: libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)
-#   框架对 cuBLASLt 符号的引用是**版本化**的（cublasLtMatmul@libcublasLt.so.13），
+#              · libcudnn.so.9(v10)
+#   框架对 cuBLASLt / cuDNN 符号的引用是**版本化**的
+#   （cublasLtMatmul@libcublasLt.so.13 / cudnnBackendCreateDescriptor@libcudnn.so.9），
 #   版本化引用要求提供方的**版本节点名**逐字一致 → 一个 .so 只能有一个同名节点
-#   → cuBLAS 与 cuBLASLt 必须是**两个独立产物**。
+#   → cuBLAS 与 cuBLASLt 必须是**两个独立产物**；cuDNN 同理是**第三个独立产物**。
+#   ⚠️ cuDNN 的 soname 是 **.9** 不是 .13（cuDNN 的主版本与 CUDA toolkit 无关）。
 #
 # 为什么不直接把产物放在 $BUILD_DIR 根下：差分框架的默认
 # OPENCUDA_IMPL_LIB_DIR 是 ~/opencuda-build/lib —— 它会把该目录下的**所有文件**
@@ -40,20 +44,23 @@ BUILD_DIR="${BUILD_DIR:-$HOME/opencuda-build}"
 REAL_DIR="$BUILD_DIR/cuda-real"
 STAGE_DIR="$BUILD_DIR/lib"
 
-# ── 三个产物的清单 ───────────────────────────────────────────────────────────
+# ── 四个产物的清单 ───────────────────────────────────────────────────────────
 # 名字 / 官方 soname / 转发层里的库标识 —— 三者必须一致。
 #   产物的 DT_SONAME   → 框架的 NEEDED 条目按它找我们
 #   版本节点名          → 框架的 VERNEED 条目按它做版本化绑定
 #   转发层库标识        → 转发层按它找官方改名副本
-PRODUCTS="libcudart.so.13 libcublas.so.13 libcublasLt.so.13"
+PRODUCTS="libcudart.so.13 libcublas.so.13 libcublasLt.so.13 libcudnn.so.9"
 
 # 官方库落位：pip 落位优先（框架真正加载的那份），apt 落位兜底。
 # ⚠️ cuBLASLt 有 **541 MB**（实测）→ 找它要几秒，找**改名副本**要拷 20 s。
-#    改名副本只在**需要转发到官方**时才用；三个产物里只有 cuBLAS/cuBLASLt
-#    的兜底桩会转发，所以三个都得准备。
+#    改名副本只在**需要转发到官方**时才用；四个产物里只有 cuBLAS/cuBLASLt/cuDNN
+#    的兜底桩会转发，所以四个都得准备。
+# ⚠️ cuDNN 落在**另一个 pip 目录**里（nvidia/cudnn/lib，不是 nvidia/cu13/lib）
+#    —— 它的 pip 包名与 CUDA-X 那些不同（nvidia-cudnn-cu13）。
 OFFICIAL_CUDART="${OPENCUDA_OFFICIAL_CUDART:-}"
 OFFICIAL_CUBLAS="${OPENCUDA_OFFICIAL_CUBLAS:-}"
 OFFICIAL_CUBLASLT="${OPENCUDA_OFFICIAL_CUBLASLT:-}"
+OFFICIAL_CUDNN="${OPENCUDA_OFFICIAL_CUDNN:-}"
 
 _cudart_candidates=(
   "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcudart.so.13"
@@ -70,6 +77,11 @@ _cublaslt_candidates=(
   "/usr/local/cuda-13.0/targets/x86_64-linux/lib/libcublasLt.so.13"
   "/usr/local/cuda/lib64/libcublasLt.so.13"
 )
+# ⚠️ cuDNN 只在 pip 落位有（apt 的 cuda-toolkit 不带 cuDNN）。
+_cudnn_candidates=(
+  "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"
+  "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so"
+)
 
 _pick() {  # _pick <当前值> <候选...> → 打印第一个存在的路径（都���在则空）
   local cur="$1"; shift
@@ -84,6 +96,7 @@ _pick() {  # _pick <当前值> <候选...> → 打印第一个存在的路径（
 OFFICIAL_CUDART="$(_pick "$OFFICIAL_CUDART" "${_cudart_candidates[@]}")" || OFFICIAL_CUDART=""
 OFFICIAL_CUBLAS="$(_pick "$OFFICIAL_CUBLAS" "${_cublas_candidates[@]}")" || OFFICIAL_CUBLAS=""
 OFFICIAL_CUBLASLT="$(_pick "$OFFICIAL_CUBLASLT" "${_cublaslt_candidates[@]}")" || OFFICIAL_CUBLASLT=""
+OFFICIAL_CUDNN="$(_pick "$OFFICIAL_CUDNN" "${_cudnn_candidates[@]}")" || OFFICIAL_CUDNN=""
 
 pass() { printf '[ OK ] %s\n' "$*"; }
 fail() { printf '[FAIL] %s\n' "$*" >&2; }
@@ -99,19 +112,54 @@ if [ -z "$OFFICIAL_CUDART" ] || [ -z "$OFFICIAL_CUBLAS" ] || [ -z "$OFFICIAL_CUB
   info "  可用 OPENCUDA_OFFICIAL_CUDART / _CUBLAS / _CUBLASLT 指定绝对路径"
   exit 1
 fi
+# cuDNN 是【可选】依赖：找不到官方 libcudnn.so.9 时**不失败**，
+# 只是少构建一个产物（CMake 侧同样会跳过）。与前三个库的处理**故意不同**。
+HAVE_CUDNN=1
+if [ -z "$OFFICIAL_CUDNN" ]; then
+  HAVE_CUDNN=0
+  warn "找不到官方 libcudnn.so.9 → 本轮【不构建】libcudnn.so.9 产物"
+  info "  可用 OPENCUDA_OFFICIAL_CUDNN 指定绝对路径"
+fi
+
+# 本轮**实际**构建的产物清单（cuDNN 缺失时少一个）。
+# PRODUCTS 是「本项目的四个产物」的**完整清单**（文档用），
+# BUILD_PRODUCTS 是「这一轮真的产出」的（脚本用）。
+BUILD_PRODUCTS="$PRODUCTS"
+if [ "$HAVE_CUDNN" != "1" ]; then
+  BUILD_PRODUCTS="libcudart.so.13 libcublas.so.13 libcublasLt.so.13"
+fi
 
 info "仓库      : $ROOT"
 info "构建目录  : $BUILD_DIR"
 info "官方 cudart  : $OFFICIAL_CUDART"
 info "官方 cublas  : $OFFICIAL_CUBLAS"
 info "官方 cublasLt: $OFFICIAL_CUBLASLT"
+info "官方 cudnn  : ${OFFICIAL_CUDNN:-(未找到 → 跳过该产物)}"
 echo
 
 # ── 1. configure ────────────────────────────────────────────────────────────
 # ⚠️ **不带任何 -D**：CMake 的 find_path / find_file 在缓存变量已存在时跳过搜索，
 #    预置空串会让自动探测变成死代码（见 CMakeLists.txt 里的说明与 SA-0007 的 pitfalls）。
+#
+# ⚠️ **唯一的例外是 cuDNN**：它的头文件**不在 CUDA toolkit 里**（只在 pip 包
+#    nvidia/cudnn/include），探测路径与前三个库不同 → 显式传给 CMake，
+#    避免「CMake 探测不到 → 静默跳过 cuDNN 产物」。
 info "=== 1. configure ==="
-if ! cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja; then
+_configure_args=()
+if [ "$HAVE_CUDNN" = "1" ]; then
+  _cudnn_inc="$(dirname "$(dirname "$OFFICIAL_CUDNN")")/include"
+  if [ -f "$_cudnn_inc/cudnn.h" ]; then
+    _configure_args+=(-DOPENCUDA_OFFICIAL_CUDNN="$OFFICIAL_CUDNN"
+                      -DOPENCUDA_CUDNN_INCLUDE_DIR="$_cudnn_inc")
+    info "  cuDNN：官方库=$OFFICIAL_CUDNN 头文件=$_cudnn_inc"
+  else
+    warn "官方 libcudnn.so.9 找到了，但同级的 include/cudnn.h 不存在 → 跳过 cuDNN 产物"
+    info "  查过：$_cudnn_inc/cudnn.h"
+    HAVE_CUDNN=0
+    BUILD_PRODUCTS="libcudart.so.13 libcublas.so.13 libcublasLt.so.13"
+  fi
+fi
+if ! cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja "${_configure_args[@]}"; then
   fail "configure 失败"
   exit 1
 fi
@@ -150,7 +198,7 @@ GL_EGL_LINES=$(grep -E "$GL_EGL_RE" "$BUILD_LOG" || true)
 pass "构建成功（日志：$BUILD_LOG）"
 echo
 
-for art in $PRODUCTS; do
+for art in $BUILD_PRODUCTS; do
   if [ ! -f "$BUILD_DIR/$art" ]; then
     fail "产物不存在: $BUILD_DIR/$art"
     exit 1
@@ -160,12 +208,16 @@ done
 # ── 3. 准备改名副本（官方原件保持不动）────────────────────────────────────────
 # 顺序不可颠倒（AGENTS.md §5.3）：先造改名副本，再替换。
 #
-# 三个库**一起**准备（不是三个独立调用）：
+# 四个库**一起**准备（不是四个独立调用）：
 #   prepare_real_libs.py 的 `plan_library_set` 会据**本轮处理的库集合**自动推导
 #   DT_NEEDED 的改写表 —— 官方 libcublas.so.13 NEEDED libcublasLt.so.13，
 #   若分开准备，libcuBL 的 NEEDED 会指向**原版** libcublasLt.so.13 →
 #   进程里出现两份 Lt 实现（假绿风险，AGENTS.md §5.3 明确警告过）。
-info "=== 3. 准备改名副本（DT_SONAME → libcuRT/libcuBL/libcuBLt） ==="
+#
+# ⚠️ cuDNN 官方 libcudnn.so.9 的 NEEDED 里**没有**任何 CUDA 库
+#    （实测：只有 libdl / libpthread / librt / libstdc++ / libm / libgcc_s / libc）
+#    → 不涉及跨库改名 → 但**仍要一起造**（集合语义统一，避免以后加了依赖再改）。
+info "=== 3. 准备改名副本（DT_SONAME → libcuRT/libcuBL/libcuBLt/libcuDN） ==="
 #
 # ⚠️ **官方 cuBLASLt 有 541 MB**（实测）→ 每轮重拷一次要花掉几十秒。
 #    改名副本是**官方原件的确定性改写**（只改 DT_SONAME / DT_NEEDED），
@@ -173,7 +225,7 @@ info "=== 3. 准备改名副本（DT_SONAME → libcuRT/libcuBL/libcuBLt） ==="
 #    只有「副本缺失 / 清单不全 / 官方原件的 sha256 变了」才重做。
 #    强制重做：OPENCUDA_REPREPARE_REAL=1
 #
-# 复用判据（清单 + 三个 .real 都在，且清单里的三个 soname 齐全）。
+# 复用判据（清单 + 每个 .real 都在，且清单里的 soname 齐全）。
 _manifest="$REAL_DIR/real_libs.manifest"
 _reuse=1
 if [ "${OPENCUDA_REPREPARE_REAL:-0}" = "1" ]; then
@@ -182,7 +234,7 @@ if [ "${OPENCUDA_REPREPARE_REAL:-0}" = "1" ]; then
 elif [ ! -f "$_manifest" ]; then
   _reuse=0
 else
-  for _s in libcudart.so.13 libcublas.so.13 libcublasLt.so.13; do
+  for _s in $BUILD_PRODUCTS; do
     if ! grep -q "^$_s " "$_manifest"; then _reuse=0; break; fi
     if [ ! -f "$REAL_DIR/$_s.real" ]; then _reuse=0; break; fi
   done
@@ -192,15 +244,61 @@ if [ "$_reuse" = "1" ]; then
   pass "改名副本已就绪（复用；OPENCUDA_REPREPARE_REAL=1 可强制重做）: $REAL_DIR"
 else
   rm -rf "$REAL_DIR"; mkdir -p "$REAL_DIR"
+  _prep_args=(
+    --lib "$OFFICIAL_CUDART"    --new-soname libcuRT.so.13
+    --lib "$OFFICIAL_CUBLAS"    --new-soname libcuBL.so.13
+    --lib "$OFFICIAL_CUBLASLT"  --new-soname libcuBLt.so.13
+  )
+  # ⚠️ 新 soname 的长度必须 ≤ 原名（DT_STRTAB 不重定位）：
+  #    `libcudnn.so.9` = 14 字节 → `libcuDN.so.9` = 14 字节 ✓（刚好等长）
+  if [ "$HAVE_CUDNN" = "1" ]; then
+    _prep_args+=(--lib "$OFFICIAL_CUDNN" --new-soname libcuDN.so.9)
+  fi
   if ! python3 "$ROOT/tools/forward/prepare_real_libs.py" \
-        --lib "$OFFICIAL_CUDART" --new-soname libcuRT.so.13 \
-        --lib "$OFFICIAL_CUBLAS" --new-soname libcuBL.so.13 \
-        --lib "$OFFICIAL_CUBLASLT" --new-soname libcuBLt.so.13 \
-        --out-dir "$REAL_DIR" --verify; then
+        "${_prep_args[@]}" --out-dir "$REAL_DIR" --verify; then
     fail "prepare_real_libs 失败"
     exit 1
   fi
   pass "改名副本就绪: $REAL_DIR"
+fi
+echo
+
+# ── 3b. cuDNN 的子库链接（$ORIGIN 解析）──────────────────────────────────────
+#
+# ⚠️ **这一段是 cuDNN 特有的，前三个库不需要**（实测踩出来的）：
+#
+#   官方 libcudnn.so.9 只有 **129 KB** —— 它是个**调度壳**，真正的算子在
+#   同目录的子库里（libcudnn_ops.so.9 / libcudnn_graph.so.9 / libcudnn_cnn.so.9 /
+#   libcudnn_adv.so.9 / libcudnn_ext.so.9 / libcudnn_heuristic.so.9 /
+#   libcudnn_engines_*.so.9），**运行时 dlopen** 进来（不是 DT_NEEDED）。
+#   实测（strings + LD_DEBUG=libs）：它按
+#       libcudnn_graph.so.9.24.0 → libcudnn_graph.so.9.24 → libcudnn_graph.so.9
+#   的顺序试，前两个找不到就试第三个。
+#
+#   它的 RPATH 是 **$ORIGIN** → $ORIGIN = 改名区 → **子库不在改名区** →
+#   加载器退到 ld.so.cache → 找不到 → **cuDNN 直接 abort()**（实测：
+#   进程 Aborted，不是报错返回）。
+#
+#   → 必须把原件同目录的子库**符号链接**进改名区（与 prepare_real_libs.py
+#     对 DT_NEEDED 同级依赖做的处理同一思路，但子库是**运行时 dlopen** 的，
+#     不在 DT_NEEDED 里 → prepare_real_libs.py 看不到它们）。
+#
+#   链接目标用**绝对路径**指向原件 → 副本的 $ORIGIN 解析到与原件**同一文件**
+#   （避免混用 apt / pip 两份构建，见 ADR-001 §5.5）。
+if [ "$HAVE_CUDNN" = "1" ]; then
+  _cudnn_src_dir="$(dirname "$OFFICIAL_CUDNN")"
+  _cudnn_linked=0
+  for _f in "$_cudnn_src_dir"/libcudnn_*.so*; do
+    [ -f "$_f" ] || continue
+    _base="$(basename "$_f")"
+    [ -e "$REAL_DIR/$_base" ] && continue
+    ln -s "$_f" "$REAL_DIR/$_base" && _cudnn_linked=$((_cudnn_linked+1))
+  done
+  if [ "$_cudnn_linked" -gt 0 ]; then
+    pass "cuDNN 子库链接就绪（$_cudnn_linked 个 → $REAL_DIR；否则改名副本会 abort）"
+  else
+    info "cuDNN 子库链接：无需新建（$REAL_DIR 里已有）"
+  fi
 fi
 echo
 
@@ -229,16 +327,19 @@ info "=== 5. 产物体检 ==="
 
 # 官方原件的 sha256 —— **基线快照**。
 # 官方库只能作运行时基线用，**绝不能被改**（AGENTS.md §7.2）。
-# 把三个官方原件的 sha256 落到 $BUILD_DIR/official.sha256，
+# 把官方原件的 sha256 落到 $BUILD_DIR/official.sha256，
 # 差分/集成测试跑完后再比对一次 → 证明「替换 → 还原」没有留下痕迹。
 OFFICIAL_SHA="$BUILD_DIR/official.sha256"
-sha256sum "$OFFICIAL_CUDART" "$OFFICIAL_CUBLAS" "$OFFICIAL_CUBLASLT" > "$OFFICIAL_SHA"
+sha256sum "$OFFICIAL_CUDART" "$OFFICIAL_CUBLAS" "$OFFICIAL_CUBLASLT" \
+  ${OFFICIAL_CUDNN:+"$OFFICIAL_CUDNN"} > "$OFFICIAL_SHA"
 info "  官方原件 sha256 基线 → $OFFICIAL_SHA"
 cat "$OFFICIAL_SHA" | sed 's/^/    /'
 echo
 
 declare -A ART_EXPORTS
-for art in $PRODUCTS; do
+# 「可被替换的库」清单（依赖面检查用；见下面 ADR-002 那段注释）。
+_replaceable="libcudart.so.13 libcublas.so.13 libcublasLt.so.13 libcudnn.so.9 libcufft.so.12 libcurand.so.10 libcusparse.so.12 libcufile.so.0 libnvrtc.so.13"
+for art in $BUILD_PRODUCTS; do
   ART="$BUILD_DIR/$art"
   SONAME=$(readelf -d "$ART" | grep -oP 'SONAME.*\[\K[^\]]+')
   TOTAL=$(nm -D --defined-only "$ART" | grep -cE ' [TW] ' || true)
@@ -295,37 +396,96 @@ for art in $PRODUCTS; do
         fail "  libcudart.so.13 导出了 cublas 符号 —— 与两个 cuBLAS 产物的导出集重叠"
         exit 1
       fi
-      pass "  未混入 cublas 符号"
+      if nm -D --defined-only "$ART" | awk '$2=="T"||$2=="W"{n=$3; sub(/@@?.*/,"",n); if (n ~ /^cudnn/) print n}' | grep -q .; then
+        fail "  libcudart.so.13 导出了 cudnn 符号 —— 与 libcudnn.so.9 的导出集重叠"
+        exit 1
+      fi
+      pass "  未混入 cublas / cudnn 符号"
+      ;;
+    libcudnn.so.9)
+      # cuDNN 的导出集**必须**只含 cudnn* —— 与另外三个产物都不重叠。
+      # 官方实测：libcudnn.so.9 导出 232 个符号，**全部**是 cudnn* 前缀。
+      if nm -D --defined-only "$ART" | awk '$2=="T"||$2=="W"{n=$3; sub(/@@?.*/,"",n); if (n !~ /^cudnn/ && n !~ /^opencuda_/) print n}' | grep -q .; then
+        fail "  libcudnn.so.9 导出了非 cudnn* / 非 opencuda_* 的符号 —— 与其它三个产物重叠"
+        exit 1
+      fi
+      pass "  未混入非 cudnn* 的符号"
       ;;
   esac
+
+  # ── 守卫：改名副本的源必须是【官方原件】，不能是我们自己的产物 ──────────
+  #
+  # ⚠️ **实测踩过，症状极具误导性**（SA-0023）：
+  #   若源文件**已经是我们自己的产物**（比如「先替换、后准备」的顺序颠倒），
+  #   改名副本就变成**我们自己的副本** → 转发层 dlopen 到自己 → 桩再转发
+  #   → **无限递归 → 栈溢出 → SIGSEGV**（无任何错误信息，极难定位）。
+  _real_copy="$REAL_DIR/$art.real"
+  if [ -f "$_real_copy" ] \
+     && [ "$(sha256sum "$_real_copy" | awk '{print $1}')" = "$(sha256sum "$ART" | awk '{print $1}')" ]; then
+    fail "  改名副本 $_real_copy 与我们的产物同哈希 —— 准备阶段用的源【已被替换】"
+    fail "  -> 顺序必须是「先 prepare（源=官方原件）-> 再替换」，否则转发层会指向自己"
+    exit 1
+  fi
+  pass "  改名副本的源确为官方原件"
+
+  # ── 依赖面检查（ADR-002 的硬约束）───────────────────────────────────────
+  # 我们的产物**不得** NEEDED 任何「可被替换的库」
+  # （libcudart / libcublas / libcublasLt / libcudnn / …）。
+  # 理由（ADR-002 §3）：一旦 NEEDED 了，动态链接器会把**某个**那份拉进进程 →
+  # 差分的隔离检查判 FAIL（SA-0018 的判据：官方原件混进进程）。
+  # 官方 libcudnn.so.9 的 NEEDED 实测只有系统库
+  # （libdl / libpthread / librt / libstdc++ / libm / libgcc_s / libc）→ 我们同形。
+  _bad_needed=""
+  for _dep in $(readelf -d "$ART" | grep -oP 'Shared library: \[\K[^\]]+'); do
+    for _r in $_replaceable; do
+      if [ "$_dep" = "$_r" ]; then
+        _bad_needed="$_bad_needed $_dep"
+      fi
+    done
+  done
+  if [ -n "$_bad_needed" ]; then
+    fail "  $art 的 DT_NEEDED 里出现了【可被替换的库】：$_bad_needed"
+    fail "  -> ADR-002 的硬约束：产物一旦 NEEDED 它，加载器会把官方那份拉进进程"
+    exit 1
+  fi
+  pass "  依赖面干净（未 NEEDED 任何可被替换的库）"
 
   # 记下导出符号集，最后做**两两交集**检查。
   ART_EXPORTS[$art]="/tmp/.opencuda_exports_$(basename "$art").txt"
   nm -D --defined-only "$ART" | awk '$2=="T"||$2=="W"{print $3}' | sed 's/@@.*//' | sort -u > "${ART_EXPORTS[$art]}"
 done
 
-# 两两交集必须为空（三个产物的导出符号集互不重叠）。
-info "--- 导出符号集两两交集检查 ---"
-_prev=""
-for art in $PRODUCTS; do
-  if [ -n "$_prev" ]; then
-    _dup=$(comm -12 "${ART_EXPORTS[$_prev]}" "${ART_EXPORTS[$art]}" | head -5)
+# 两两交集必须为空（各产物的导出符号集互不重叠）。
+#
+# ⚠️ **必须检查【所有】两两组合**，不能只比相邻的两个：
+#    只比相邻（A∩B、B∩C）**漏掉** A∩C —— 三个产物时就已经是漏洞，
+#    四个产物时组合数从 3 涨到 6，漏检概率更大。
+#    （本条是 M3 新增第四个产物时补上的：SA-0017 的版本只比相邻两对。）
+info "--- 导出符号集两两交集检查（全组合） ---"
+_art_list=($BUILD_PRODUCTS)
+_n=${#_art_list[@]}
+_checked=0
+for ((_i=0; _i<_n; _i++)); do
+  for ((_j=_i+1; _j<_n; _j++)); do
+    _a="${_art_list[$_i]}"; _b="${_art_list[$_j]}"
+    _dup=$(comm -12 "${ART_EXPORTS[$_a]}" "${ART_EXPORTS[$_b]}" | head -5)
     if [ -n "$_dup" ]; then
-      fail "  $_prev 与 $art 的导出符号集重叠："
+      fail "  $_a 与 $_b 的导出符号集重叠："
       printf '        %s\n' "$_dup" >&2
       exit 1
     fi
-    pass "  $_prev ∩ $art = ∅"
-  fi
-  _prev="$art"
+    pass "  $_a ∩ $_b = ∅"
+    _checked=$((_checked+1))
+  done
 done
+info "  已检查 $_checked 对组合（$((_n * (_n - 1) / 2)) 对应全组合）"
 echo
 
 # ── 6. 摆到差分框架期望的产物目录 ────────────────────────────────────────────
 # 差分框架会把该目录下的**所有文件**复制成「被测侧」→ 这里只放产物本身。
 info "=== 6. 摆到差分框架的产物目录 ==="
 rm -rf "$STAGE_DIR"; mkdir -p "$STAGE_DIR"
-for art in $PRODUCTS; do
+for art in $BUILD_PRODUCTS; do
   cp "$BUILD_DIR/$art" "$STAGE_DIR/"
   pass "$STAGE_DIR/$art（差分框架用 OPENCUDA_IMPL_LIB_DIR 指到这里）"
 done
@@ -334,6 +494,9 @@ echo
 echo "================================================================"
 echo " 构建完成"
 echo "   产物      : $BUILD_DIR/{libcudart,libcublas,libcublasLt}.so.13"
+if [ "$HAVE_CUDNN" = "1" ]; then
+  echo "               $BUILD_DIR/libcudnn.so.9"
+fi
 echo "   改名副本  : $REAL_DIR"
 echo "   差分产物目录: $STAGE_DIR"
 echo "   下一步    : bash scripts/run_all.sh --only differential"

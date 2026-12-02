@@ -47,18 +47,20 @@ E3 的生成器（`tools/callgraph/gen_interposer.py`）从同一批官方头文
 它复用 E3 暴露的解析入口（`import gen_interposer`），
 把「解析」与「生成」分开。
 
-多库支持（M2 · cuBLAS / cuBLASLt）
---------------------------------
+多库支持（M2 · cuBLAS / cuBLASLt · M3 · cuDNN）
+----------------------------------------------
 M2 阶段本项目要产出**三个**共享库（libcudart.so.13 / libcublas.so.13 /
-libcublasLt.so.13），每个库的兜底桩必须**分别生成**（见 AGENTS.md §5.3
+libcublasLt.so.13），M3 阶段加**第四个**（libcudnn.so.9），
+每个库的兜底桩必须**分别生成**（见 AGENTS.md §5.3
 「未实现就转发」与 §4.2 覆盖率矩阵的 library 列）。
 
 因此本脚本按「库画像」组织：``--library`` 决定
 
-* 扫哪些**官方公开头文件**（cudart / cublas_api.h / cublasLt.h）；
+* 扫哪些**官方公开头文件**（cudart / cublas_api.h / cublasLt.h / cudnn*.h）；
 * 生成的桩**转发到哪个库**（ForwardCudart vs ForwardCallInLibrary）；
 * 「已由本项目实现」的符号**按哪个前缀**判定（见 :func:`discover_implemented`）；
-* 桩里 ``Fn`` 的写法（``decltype(&::sym)`` vs 按解析出的签名显式写出）。
+* 桩里 ``Fn`` 的写法（``decltype(&::sym)`` vs 按解析出的签名显式写出）；
+* 头文件在**哪个 include 目录**下（CUDA toolkit 还是 pip 包里的 cuDNN）。
 
 用法
 ----
@@ -72,6 +74,13 @@ libcublasLt.so.13），每个库的兜底桩必须**分别生成**（见 AGENTS.
         --official-lib /abs/path/libcublas.so.13 \
         --cuda-include /usr/local/cuda-13.0/targets/x86_64-linux/include \
         --out build/generated/opencuda_forwarders_cublas.cc
+
+    # cuDNN（M3）：**头文件不在 CUDA toolkit 里** → 必须给 --cudnn-include
+    python3 tools/forward/gen_forwarders.py --library cudnn \
+        --official-lib /abs/path/libcudnn.so.9 \
+        --cuda-include /usr/local/cuda-13.0/targets/x86_64-linux/include \
+        --cudnn-include /abs/path/site-packages/nvidia/cudnn/include \
+        --out build/generated/opencuda_forwarders_cudnn.cc
 """
 
 from __future__ import annotations
@@ -137,11 +146,17 @@ DEFAULT_IMPLEMENTED: Set[str] = set()
 #
 # `cublasLt` 必须排在 `cublas` **之前**：`startswith` 是前缀匹配，
 # `cublasLtMatmul` 同时以 `cublasLt` 和 `cublas` 开头，短路顺序决定归属。
+#
+# ⚠️ `cudnn` 与 `cuda` **不冲突**：`cudnn` 的第 4 个字符是 'n' 不是 'a'
+#    → `cudnnCreate`.startswith("cuda") 为假 → 两个库的前缀判定互不干扰。
+#    （实测官方 libcudnn.so.9 导出 232 个符号，**全部**是 `cudnn*`；
+#      官方 libcudart.so.13 导出 0 个 `cudnn*` —— 官方两个库的导出集本就不重叠。）
 _LIBRARY_PREFIXES: List[Tuple[str, str]] = [
     ("libcudart", "cuda"),
     ("libcudart", "__cuda"),
     ("cublasLt", "cublasLt"),
     ("cublas", "cublas"),
+    ("cudnn", "cudnn"),
 ]
 
 
@@ -237,12 +252,41 @@ _CUBLASLT_HEADERS: List[Tuple[str, str]] = [
     ("cublasLt.h", "cublasLt.h"),
 ]
 
+# cuDNN 的公开头文件（M3 · 第四个产物 libcudnn.so.9）。
+#
+# ⚠️ **cuDNN 的头文件【不在 CUDA toolkit 里】**（实测）：
+#    `/usr/local/cuda-13.0/targets/x86_64-linux/include/` 下**没有**任何
+#    `cudnn*.h` → 它们只随 **pip 包** `nvidia-cudnn-cu13` 落位在
+#    `<site-packages>/nvidia/cudnn/include/`。
+#    → 必须**单独探测** include 目录（CMakeLists.txt 的 OPENCUDA_CUDNN_INCLUDE_DIR）。
+#
+# `cudnn.h` 是**伞形头**：它 include 了 graph / ops / adv / cnn / subquadratic
+# 五个子库的头。实测 `cudnn.h` 只有 **3 KB**（全是 include 与注释），
+# 预处理只要 **0.016 秒**（对比 cuBLASLt 的 541 MB 库要几秒读符号表）。
+#
+# 逐个列出子库头而不是只扫 `cudnn.h`：伞形头已经覆盖全部，
+# 但**显式列出**能让「哪个子库提供哪个符号」在生成日志里可见，
+# 且当某个子库头被上游改名时，失败是**局部的**（跳过该头）而不是整体失败。
+#
+# ⚠️ `cudnn_backend.h` 只 include `cudnn_graph.h`（**不含** ops/adv/cnn）→
+#    它本身**不声明**任何 API 函数 → 扫它不会带来新符号（但也无害）。
+_CUDNN_HEADERS: List[Tuple[str, str]] = [
+    ("cudnn.h", "cudnn.h"),
+    ("cudnn_backend.h", "cudnn_backend.h"),
+    ("cudnn_ops.h", "cudnn_ops.h"),
+    ("cudnn_cnn.h", "cudnn_cnn.h"),
+    ("cudnn_adv.h", "cudnn_adv.h"),
+    ("cudnn_graph.h", "cudnn_graph.h"),
+    ("cudnn_subquadratic_ops.h", "cudnn_subquadratic_ops.h"),
+]
+
 # 每个「库画像」：头文件、转发目标、符号前缀、产物导出规则。
 #
-# M2 阶段本项目产出**三个**共享库（见 AGENTS.md §4 M1/M2 与 §5.3）：
+# M2 阶段本项目产出**三个**共享库，M3 加**第四个**（见 AGENTS.md §4 与 §5.3）：
 #   libcudart.so.13   ← cuda* / __cuda* / opencuda_*
 #   libcublas.so.13   ← cublas*（**不含** cublasLt*）/ opencuda_*
 #   libcublasLt.so.13 ← cublasLt* / opencuda_*
+#   libcudnn.so.9     ← cudnn* / opencuda_*
 #
 # ⚠️ **前缀必须按库拆开**，否则两个产物的导出符号集会重叠
 #    （框架解析 `cublasLtMatmul@libcublasLt.so.13` 时可能命中错的那个）。
@@ -250,21 +294,25 @@ _CUBLASLT_HEADERS: List[Tuple[str, str]] = [
 #    官方 libcublasLt.so.13 导出 184 个，**全部**是 `cublasLt*`。
 #    → 官方两个库的符号集本来就**完全不重叠**（实测 comm -12 为空），
 #      我们只要按同样的前缀切分，就与官方一致。
+#    cuDNN 同理：官方 libcudnn.so.9 导出 232 个，**全部**是 `cudnn*`。
 class _LibraryProfile:
     """一个库的生成配置。"""
 
     def __init__(self, name: str, library_id: str, headers: List[Tuple[str, str]],
                  symbol_prefixes: Tuple[str, ...], symbol_excludes: Tuple[str, ...],
                  strip_static_inline: bool, use_decltype: bool,
-                 extra_includes: List[str]):
+                 extra_includes: List[str], header_include: str = "cuda"):
         self.name = name                    # 画像名（命令行参数 --library 的取值）
-        self.library_id = library_id        # 转发层里的库标识（"libcudart"/"cublas"/"cublasLt"）
+        self.library_id = library_id        # 转发层里的库标识（"libcudart"/"cublas"/"cublasLt"/"cudnn"）
         self.headers = headers              # 要扫的官方公开头文件
         self.symbol_prefixes = symbol_prefixes      # 本库的符号前缀
         self.symbol_excludes = symbol_excludes      # 本库**不**拥有的前缀（见 matches()）
         self.strip_static_inline = strip_static_inline  # 扫头文件前是否剥掉 static inline 定义
         self.use_decltype = use_decltype    # Fn 类型是否用 decltype(&::sym)
         self.extra_includes = extra_includes  # 生成的 .cc 额外要 include 的头文件
+        # 头文件在**哪个 include 目录**下："cuda"（CUDA toolkit）或 "cudnn"（pip 包）。
+        # cuDNN 的头不在 CUDA toolkit 里，必须分开探测（见 _CUDNN_HEADERS 的说明）。
+        self.header_include = header_include
 
     def matches(self, symbol: str) -> bool:
         """符号是否属于本库。
@@ -308,6 +356,23 @@ _LIBRARY_PROFILES: Dict[str, _LibraryProfile] = {
         strip_static_inline=True,
         use_decltype=False,
         extra_includes=["cublasLt.h"]),
+    "cudnn": _LibraryProfile(
+        name="cudnn",
+        library_id="cudnn",
+        headers=_CUDNN_HEADERS,
+        symbol_prefixes=("cudnn",),
+        symbol_excludes=(),
+        strip_static_inline=True,
+        use_decltype=True,
+        # ⚠️ **顺序不能换**：必须先 <cuda_runtime_api.h> 再 <cudnn.h>。
+        #    cuDNN 的伞形头 `cudnn.h` 把 `#include <cuda_runtime_api.h>`
+        #    放在**自己的 `extern "C" {` 里面** → 若不先 include，
+        #    CUDA 的声明会被塞进 extern "C"（多数情况无害，但会改变
+        #    头文件自己声明的链接属性 → 行为依赖实现）。
+        #    先 include 之后，`__CUDA_RUNTIME_API_H__` 卫兵生效 →
+        #    cuDNN 头里的那次 include 变成空操作 → CUDA 声明保持原样。
+        extra_includes=["cuda_runtime_api.h", "cudnn.h"],
+        header_include="cudnn"),
 }
 
 
@@ -568,6 +633,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--official-lib", required=True,
                     help="官方 libcudart.so.13 的绝对路径（只读其公开导出符号表）")
     ap.add_argument("--cuda-include", required=True, help="CUDA 公开头文件目录")
+    ap.add_argument("--cudnn-include", default="",
+                    help="cuDNN 公开头文件目录（pip 包 nvidia/cudnn/include）。"
+                         "cuDNN 的头【不在】CUDA toolkit 里 → 必须单独给。"
+                         "只有 --library cudnn 时需要。")
     ap.add_argument("--repo-root", default=_REPO_ROOT, help="仓库根目录")
     ap.add_argument("--out", required=True, help="输出的 .cc 路径")
     ap.add_argument("--impl-dir", default="",
@@ -576,7 +645,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--implemented", default="",
                     help="额外的「已由本项目实现」符号名（逗号分隔），与自动发现合并")
     ap.add_argument("--library", default="libcudart", choices=sorted(_LIBRARY_PROFILES),
-                    help="要生成哪个库的兜底桩：libcudart | cublas | cublasLt。"
+                    help="要生成哪个库的兜底桩：libcudart | cublas | cublasLt | cudnn。"
                          "决定扫哪些官方头文件、转发到哪个库、以及本库的符号前缀。")
     args = ap.parse_args(argv)
 
@@ -590,7 +659,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.implemented:
         implemented.update(s.strip() for s in args.implemented.split(",") if s.strip())
 
+    # 预处理的 include 路径：**两个**目录都给。
+    #
+    # 为什么：cuDNN 的伞形头 `cudnn.h` 自己 `#include <cuda_runtime_api.h>`
+    #（实测）→ 预处理 cuDNN 头时**也需要** CUDA 的头目录；
+    # 反过来，CUDA 的头不需要 cuDNN 的目录。给全了最省事，也避免
+    # 「哪个头在哪一边」的隐式约定。
     include_dirs = [os.path.abspath(args.cuda_include)]
+    if args.cudnn_include:
+        include_dirs.append(os.path.abspath(args.cudnn_include))
+
+    # 本画像的头文件**根目录**：cuDNN 的头在 pip 包里，不在 CUDA toolkit 里。
+    header_root = (os.path.abspath(args.cudnn_include)
+                   if profile.header_include == "cudnn" else os.path.abspath(args.cuda_include))
+    if profile.header_include == "cudnn" and not args.cudnn_include:
+        sys.stderr.write("[gen_forwarders] --library cudnn 需要 --cudnn-include"
+                         "（cuDNN 的头【不在】CUDA toolkit 里）\n")
+        return 2
 
     # 官方 .so 真实导出的符号（公开符号表；不是逆向，只是 nm -D）。
     exported = exported_symbols(args.official_lib)
@@ -616,7 +701,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # 本轮**真的解析成功**的头文件（生成文件要按需 include 它们，见下面的 include 段）。
     parsed_headers: Set[str] = set()
     for header, rel in profile.headers:
-        header_path = os.path.join(args.cuda_include, rel)
+        header_path = os.path.join(header_root, rel)
         if not os.path.exists(header_path):
             sys.stderr.write("[gen_forwarders] 跳过缺失头文件: %s\n" % header_path)
             continue

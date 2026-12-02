@@ -106,6 +106,9 @@ set(OPENCUDA_CUBLAS_SONAME "libcublas.so.13" CACHE STRING
 set(OPENCUDA_CUBLASLT_SONAME "libcublasLt.so.13" CACHE STRING
     "libcublasLt 产物的 DT_SONAME（框架的 NEEDED: libcublasLt.so.13）。")
 
+set(OPENCUDA_CUDNN_SONAME "libcudnn.so.9" CACHE STRING
+    "libcudnn 产物的 DT_SONAME（框架的 NEEDED: libcudnn.so.9；注意是 .9 不是 .13）。")
+
 set(OPENCUDA_REAL_LIB_DIR "/opt/opencuda/cuda-real" CACHE PATH
     "官方库「改名区」：prepare_real_libs.py 把官方库复制并改过 DT_SONAME 后放在这里。")
 
@@ -245,6 +248,70 @@ if(OPENCUDA_OFFICIAL_CUBLASLT)
   message(STATUS "OpenCuda · 官方 libcublasLt：${OPENCUDA_OFFICIAL_CUBLASLT}")
 endif()
 
+# ── cuDNN 的公开头文件 / 官方库 ───────────────────────────────────────────────
+#
+# ⚠️ **cuDNN 的头文件不在 CUDA toolkit 里**（实测）：
+#    `/usr/local/cuda-13.0/targets/x86_64-linux/include/` 下**没有任何**
+#    `cudnn*.h` → 它们只随 **pip 包** `nvidia-cudnn-cu13` 落位在
+#    `<site-packages>/nvidia/cudnn/include/`。
+#    → 必须**单独探测**（不能复用 OPENCUDA_CUDA_INCLUDE_DIR）。
+#
+# ⚠️ **探测不到时【不得】FATAL_ERROR**：
+#    cuDNN 是**可选**依赖 —— 没装 cuDNN 的机器连 configure 都过不去的话，
+#    连「构建 libcudart」这种最基本的事都做不了。
+#    → 探测不到就**跳过 cuDNN 产物**并打印提示（与 CUDA 头文件探测的
+#      「找不到就明确报错」不同，理由见上面的「可选依赖」）。
+#
+# 与 CUDA 头文件探测同样的坑（见上文）：**不预置**空串的 CACHE 变量，
+# 否则 find_path 会跳过搜索、变成死代码。
+#
+# ⚠️ **先定位官方库，再定头文件目录** —— 顺序有讲究：
+#    头文件与库**必须来自同一个 cuDNN 版本**（cuDNN 8 与 9 的 API 布局不同，
+#    拿 8 的头去声明 9 的符号 → 签名错 → ABI 漂移）。
+#    所以头文件目录的**首选**是「官方库旁边的 include/」（同一个 pip 包里），
+#    而不是系统里随便一个 cudnn.h。
+find_file(OPENCUDA_OFFICIAL_CUDNN
+  NAMES libcudnn.so.9
+  HINTS
+    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cudnn/lib
+    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib
+    /usr/local/cuda-13.0/targets/x86_64-linux/lib
+    /usr/local/cuda/lib64
+  DOC "官方 libcudnn.so.9 的绝对路径（只读其公开导出符号表）")
+
+find_path(OPENCUDA_CUDNN_INCLUDE_DIR
+  NAMES cudnn.h
+  HINTS
+    # 首选：官方库同级的 include/（同一个 pip 包 → 版本必然一致）
+    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cudnn/include
+    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/include
+  DOC "cuDNN 公开头文件目录（含 cudnn.h）；cuDNN 的头【不在】CUDA toolkit 里")
+if(OPENCUDA_OFFICIAL_CUDNN)
+  get_filename_component(_oc_cudnn_lib_dir "${OPENCUDA_OFFICIAL_CUDNN}" DIRECTORY)
+  get_filename_component(_oc_cudnn_pkg_dir "${_oc_cudnn_lib_dir}" DIRECTORY)
+  if(EXISTS "${_oc_cudnn_pkg_dir}/include/cudnn.h"
+     AND NOT "${OPENCUDA_CUDNN_INCLUDE_DIR}" STREQUAL "${_oc_cudnn_pkg_dir}/include")
+    message(STATUS "OpenCuda · cuDNN 头文件：改用官方库同级的 include/（版本一致优先）")
+    set(OPENCUDA_CUDNN_INCLUDE_DIR "${_oc_cudnn_pkg_dir}/include" CACHE PATH
+        "cuDNN 公开头文件目录（含 cudnn.h）；cuDNN 的头【不在】CUDA toolkit 里" FORCE)
+  endif()
+endif()
+
+# 「能不能做 cuDNN 产物」的两个前提：头文件（要抄声明）+ 官方库（要抄符号表）。
+set(OPENCUDA_HAVE_CUDNN OFF)
+if(OPENCUDA_CUDNN_INCLUDE_DIR AND EXISTS "${OPENCUDA_CUDNN_INCLUDE_DIR}/cudnn.h"
+   AND OPENCUDA_OFFICIAL_CUDNN AND EXISTS "${OPENCUDA_OFFICIAL_CUDNN}")
+  set(OPENCUDA_HAVE_CUDNN ON)
+  message(STATUS "OpenCuda · cuDNN 公开头文件：${OPENCUDA_CUDNN_INCLUDE_DIR}")
+  message(STATUS "OpenCuda · 官方 libcudnn：${OPENCUDA_OFFICIAL_CUDNN}")
+else()
+  message(STATUS
+    "OpenCuda · 未找到 cuDNN 头文件或官方 libcudnn.so.9 → **跳过 libcudnn.so.9 产物**\n"
+    "           （cuDNN 是可选依赖；不影响 libcudart / libcublas / libcublasLt 三个产物）\n"
+    "           已探测：$ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cudnn/{include,lib}、"
+    "$ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/{include,lib}")
+endif()
+
 # 分支名（写进版本信息，便于现场排查产物来自哪条分支）
 execute_process(COMMAND git rev-parse --abbrev-ref HEAD
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -293,10 +360,11 @@ if(OPENCUDA_MODE STREQUAL "ours")
   # 用 GLOB + CONFIGURE_DEPENDS：后续 Agent 只要把文件放进对应子目录即可，
   # 不需要改本文件（避免并行 Agent 争抢同一个 CMakeLists）。
   #
-  # ⚠️ **按产物切分**：M2 阶段本项目要产出**三个**共享库，每个库只装**自己**的符号：
+  # ⚠️ **按产物切分**：M2/M3 阶段本项目要产出**四个**共享库，每个库只装**自己**的符号：
   #     src/libcudart/**            → libcudart.so.13
   #     src/libcudart/cublas/       → libcublas.so.13
   #     src/libcudart/cublaslt/     → libcublasLt.so.13
+  #     src/libcudart/cudnn/        → libcudnn.so.9
   #   切分用**独立的 GLOB**（不改目录布局）—— cuBLAS 的 Agent 可能还在写那些目录。
   file(GLOB_RECURSE OPENCUDA_IMPL_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/*.cc")
@@ -310,10 +378,18 @@ if(OPENCUDA_MODE STREQUAL "ours")
     "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/cublaslt/*.cc")
   list(SORT OPENCUDA_CUBLASLT_SOURCES)
 
-  # libcudart 产物**排除**两个 cuBLAS 子目录（否则同一批符号会出现在两个产物里）。
+  # cuDNN 的实现源（第四个产物）。
+  # ⚠️ **本目录当前【不存在】** —— cuDNN 的实现是下一阶段的事（描述符模型）。
+  #    GLOB 对不存在的目录返回空列表 → **不报错** → 本产物此刻只有兜底桩。
+  file(GLOB_RECURSE OPENCUDA_CUDNN_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/cudnn/*.cc")
+  list(SORT OPENCUDA_CUDNN_SOURCES)
+
+  # libcudart 产物**排除**三个子目录（否则同一批符号会出现在两个产物里）。
   set(OPENCUDA_CUDART_SOURCES "")
   foreach(_f IN LISTS OPENCUDA_IMPL_SOURCES)
-    if(NOT _f MATCHES "/src/libcudart/cublas/" AND NOT _f MATCHES "/src/libcudart/cublaslt/")
+    if(NOT _f MATCHES "/src/libcudart/cublas/" AND NOT _f MATCHES "/src/libcudart/cublaslt/"
+       AND NOT _f MATCHES "/src/libcudart/cudnn/")
       list(APPEND OPENCUDA_CUDART_SOURCES "${_f}")
     endif()
   endforeach()
@@ -324,6 +400,7 @@ if(OPENCUDA_MODE STREQUAL "ours")
   set(OPENCUDA_GENERATED_SOURCES "")
   set(OPENCUDA_GENERATED_CUBLAS_SOURCES "")
   set(OPENCUDA_GENERATED_CUBLASLT_SOURCES "")
+  set(OPENCUDA_GENERATED_CUDNN_SOURCES "")
   if(OPENCUDA_GENERATE_FORWARDERS)
     if(NOT OPENCUDA_OFFICIAL_CUDART)
       message(FATAL_ERROR
@@ -389,6 +466,28 @@ if(OPENCUDA_MODE STREQUAL "ours")
       COMMENT "生成 libcublasLt 转发兜底桩（弱符号转发到官方实现）"
       VERBATIM)
     list(APPEND OPENCUDA_GENERATED_CUBLASLT_SOURCES "${_oc_gen_cublaslt_cc}")
+
+    # ── cuDNN 的兜底桩（第四个产物 libcudnn.so.9）──────────────────────────
+    # ⚠️ **cuDNN 是【可选】依赖** → 与上面三个库不同，这里**不 FATAL_ERROR**：
+    #    没装 cuDNN 的机器跳过这一段即可（OPENCUDA_HAVE_CUDNN 为 OFF）。
+    #    「找不到 cuDNN 就整个构建失败」是**过度反应** —— cuDNN 只是四个产物之一。
+    if(OPENCUDA_HAVE_CUDNN)
+      set(_oc_gen_cudnn_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_cudnn.cc")
+      add_custom_command(
+        OUTPUT "${_oc_gen_cudnn_cc}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+                --library cudnn
+                --official-lib "${OPENCUDA_OFFICIAL_CUDNN}"
+                --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
+                --cudnn-include "${OPENCUDA_CUDNN_INCLUDE_DIR}"
+                --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
+                --out "${_oc_gen_cudnn_cc}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+        COMMENT "生成 libcudnn 转发兜底桩（弱符号转发到官方实现）"
+        VERBATIM)
+      list(APPEND OPENCUDA_GENERATED_CUDNN_SOURCES "${_oc_gen_cudnn_cc}")
+    endif()
   endif()
 
   # ── 自写内核（M2 第二阶段：GEMM）────────────────────────────────────────────
@@ -528,33 +627,55 @@ if(OPENCUDA_MODE STREQUAL "ours")
     *;
 };
 ")
+
+  # ── cuDNN 的版本脚本（第四个产物）─────────────────────────────────────────
+  # 节点名必须**逐字**是 `libcudnn.so.9` —— 框架的版本化引用按它绑定
+  # （实测：libtorch_cuda.so 的 VERNEED 里有 `libcudnn.so.9`，
+  #  UND 形如 `cudnnBackendCreateDescriptor@libcudnn.so.9`）。
+  # 官方实测（readelf -V）：VERDEF 两个条目 —— BASE + `libcudnn.so.9`。
+  #
+  # 导出规则：`cudnn*`（官方 232 个导出**全部**是 cudnn* 前缀 —— 实测 comm -12 为空）。
+  # `cudnn*` 与 `cuda*` **不冲突**（"cudnn" 第 4 个字符是 'n' 不是 'a'）。
+  set(_oc_version_script_cudnn "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cudnn.map")
+  file(WRITE "${_oc_version_script_cudnn}"
+"${OPENCUDA_CUDNN_SONAME} {
+  global:
+    cudnn*;
+    opencuda_*;
+  local:
+    *;
+};
+")
 endif()
 
 # ── 共享库（本实现）───────────────────────────────────────────────────────────
 #
-# **三个产物**，各带自己的 soname / 版本节点 / 导出规则：
+# **四个产物**，各带自己的 soname / 版本节点 / 导出规则：
 #
 #   产物              源                          导出规则                       版本节点
 #   ────────────────  ──────────────────────────  ────────────────────────────  ──────────────────
-#   libcudart.so.13   src/libcudart/**（除 cuBLAS） cuda* __cuda* opencuda_*      libcudart.so.13
+#   libcudart.so.13   src/libcudart/**（除子目录） cuda* __cuda* opencuda_*      libcudart.so.13
 #   libcublas.so.13   src/libcudart/cublas/**     cublas* opencuda_*             libcublas.so.13
 #   libcublasLt.so.13 src/libcudart/cublaslt/**   cublasLt* opencuda_*           libcublasLt.so.13
+#   libcudnn.so.9     src/libcudart/cudnn/**      cudnn* opencuda_*              libcudnn.so.9
 #
-# **为什么必须拆成三个**（AGENTS.md §5.3 + 框架的 VERNEED 实测）：
+# **为什么必须拆成四个**（AGENTS.md §5.3 + 框架的 VERNEED 实测）：
 #   框架 libtorch_cuda.so 的动态段：
-#     NEEDED:  libcudart.so.13 · libcublas.so.13 · libcublasLt.so.13
+#     NEEDED:  libcudart.so.13 · libcublas.so.13 · libcublasLt.so.13 · libcudnn.so.9
 #     VERNEED: libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)
-#   框架对 cuBLASLt 符号的引用是**版本化**的：`cublasLtMatmul@libcublasLt.so.13`。
+#              · libcudnn.so.9(v10)
+#   框架对 cuBLASLt / cuDNN 符号的引用是**版本化**的：
+#     `cublasLtMatmul@libcublasLt.so.13` / `cudnnBackendCreateDescriptor@libcudnn.so.9`
 #   版本化引用要求提供方的**版本节点名**与引用方**逐字一致** → 单产物做不到
 #   （一个 .so 只能有一个同名版本节点；节点名叫 libcudart.so.13 时，
 #   框架的 cublasLtMatmul@libcublasLt.so.13 直接 "symbol lookup error"）。
 #
-# **三个产物各自的转发层核心**（`$<TARGET_OBJECTS:opencuda_core>`）：
+# **四个产物各自的转发层核心**（`$<TARGET_OBJECTS:opencuda_core>`）：
 #   OBJECT 库天然支持被多个目标各链接一份 → 每个产物有**自己**的转发层实例。
 #   代价：每个产物有自己的一份计数表与符号缓存（AGENTS.md §6.2「转发层即探针」
 #   的计数因此**按库分开**，这反而更清楚 —— 见交付说明）。
 if(OPENCUDA_MODE STREQUAL "ours")
-  # 公共属性：一个函数把三个产物的差异收敛到「名字 / 源 / 版本脚本 / soname」四项。
+  # 公共属性：一个函数把四个产物的差异收敛到「名字 / 源 / 版本脚本 / soname」四项。
   function(opencuda_add_product target soname version_script)
     add_library(${target} SHARED
       $<TARGET_OBJECTS:opencuda_core>
@@ -602,9 +723,27 @@ if(OPENCUDA_MODE STREQUAL "ours")
     ${OPENCUDA_CUBLASLT_SOURCES} ${OPENCUDA_GENERATED_CUBLASLT_SOURCES}
     ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
 
+  # ── 第四个产物：libcudnn.so.9 ─────────────────────────────────────────────
+  # ⚠️ **不装内核**：内核只进 cuBLAS 与 cuBLASLt 两个产物；cuDNN 侧的内核
+  #    是下一阶段的事（描述符模型 + 我们自己算卷积）。
+  #
+  # ⚠️ **可选产物**：cuDNN 的头文件 / 官方库找不到时**整体跳过**（见上面
+  #    OPENCUDA_HAVE_CUDNN）—— 不影响另外三个产物。
+  if(OPENCUDA_HAVE_CUDNN)
+    opencuda_add_product(opencuda_cudnn "${OPENCUDA_CUDNN_SONAME}" "${_oc_version_script_cudnn}"
+      ${OPENCUDA_CUDNN_SOURCES} ${OPENCUDA_GENERATED_CUDNN_SOURCES})
+    # cuDNN 的头文件目录**只给 cuDNN 产物**（它的兜底桩 include <cudnn.h>）。
+    # cuDNN 的头不在 CUDA toolkit 里 → 必须单独加（否则 <cudnn.h> 找不到）。
+    target_include_directories(opencuda_cudnn PUBLIC "${OPENCUDA_CUDNN_INCLUDE_DIR}")
+  endif()
+
   # 生成桩里有些官方 API 已废弃：定义它们会触发 deprecation 警告，与本项目无关。
   if(OPENCUDA_GENERATED_SOURCES)
     set_source_files_properties(${OPENCUDA_GENERATED_SOURCES}
+      PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
+  endif()
+  if(OPENCUDA_GENERATED_CUDNN_SOURCES)
+    set_source_files_properties(${OPENCUDA_GENERATED_CUDNN_SOURCES}
       PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
   endif()
 
@@ -657,3 +796,8 @@ endif()
 message(STATUS "OpenCuda · 模式=${OPENCUDA_MODE}  SONAME=${OPENCUDA_SONAME}")
 message(STATUS "OpenCuda · 真实库目录=${OPENCUDA_REAL_LIB_DIR}")
 message(STATUS "OpenCuda · 本项目实现文件=${OPENCUDA_IMPL_SOURCES}")
+if(OPENCUDA_HAVE_CUDNN)
+  message(STATUS "OpenCuda · cuDNN 产物=${OPENCUDA_CUDNN_SONAME}（头文件=${OPENCUDA_CUDNN_INCLUDE_DIR}）")
+else()
+  message(STATUS "OpenCuda · cuDNN 产物=（跳过：未找到 cuDNN 头文件或官方 libcudnn.so.9）")
+endif()
