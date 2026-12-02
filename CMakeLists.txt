@@ -403,9 +403,18 @@ if(OPENCUDA_MODE STREQUAL "ours")
   #   要么依赖驱动的模块注册 API（那正是 PTX 方案要绕开的复杂度）。
   #   PTX + cuModuleLoadData 是**唯一**既不引入 cudart、又不引入额外依赖的做法。
   #
-  # 产物归属：**只有 libcublasLt.so.13 装内核**（cublasLtMatmul 在这个库）。
-  #   经典 cuBLAS API（cublasSgemm_v2 等）将来要装同一套内核时再复制一份进去 ——
-  #   两个产物各带各的副本（OBJECT 库天然支持），互不影响。
+  # 产物归属：**cuBLAS 与 cuBLASLt 两个产物各带一份内核**。
+  #
+  #   * `cublasLtMatmul`（cuBLASLt 家族）在 **libcublasLt.so.13**；
+  #   * `cublasSgemm_v2` 等**经典 API**（cuBLAS 家族）在 **libcublas.so.13**。
+  #
+  # 为什么不改成「libcublas 调 libcublasLt」（官方就是这个依赖形状：
+  # 官方 libcublas.so.13 的 NEEDED 里**确实有** libcublasLt.so.13）：
+  #   * 官方那样做是因为它的经典 API **内部委托给 Lt**；
+  #   * 我们把内核**各放一份**，两个产物就都**自包含** ——
+  #     少一条跨产物依赖，差分的隔离检查也不用多一条链；
+  #   * 代价：PTX 在两个产物里各存一份（每个约 280 KB 的字符串）。
+  #     实测驱动的 JIT 只要 **5.4 ms**（227 KB 的 PTX）→ 可接受。
   set(OPENCUDA_KERNEL_SOURCES "")
   set(OPENCUDA_KERNEL_HOST_SOURCES "")
   file(GLOB OPENCUDA_KERNEL_CU CONFIGURE_DEPENDS
@@ -575,7 +584,8 @@ if(OPENCUDA_MODE STREQUAL "ours")
     ${OPENCUDA_CUDART_SOURCES} ${OPENCUDA_GENERATED_SOURCES})
 
   opencuda_add_product(opencuda_cublas "${OPENCUDA_CUBLAS_SONAME}" "${_oc_version_script_cublas}"
-    ${OPENCUDA_CUBLAS_SOURCES} ${OPENCUDA_GENERATED_CUBLAS_SOURCES})
+    ${OPENCUDA_CUBLAS_SOURCES} ${OPENCUDA_GENERATED_CUBLAS_SOURCES}
+    ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
 
   opencuda_add_product(opencuda_cublaslt "${OPENCUDA_CUBLASLT_SONAME}" "${_oc_version_script_cublaslt}"
     ${OPENCUDA_CUBLASLT_SOURCES} ${OPENCUDA_GENERATED_CUBLASLT_SOURCES}
