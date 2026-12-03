@@ -52,9 +52,11 @@
 //   mode/mathPrec/alpha/beta/pad/stride/dilation/X/W/Y）+ engine（engineId/knobs）。
 //
 // 所以重建走 JSON。**唯一的缺口是 variant pack 的设备指针表**（1000/1001 读不到）
-// —— 那是 S2 的阻塞项，必须在交付说明里报给 PM 裁决（记录式重建 = 包一层
-// Create/Set/Destroy，属架构变更）。本文件因此把「指针表」留成显式空位
-// （`RebuiltGraph::pointer_table_available == false`），**不猜、不伪造**。
+// —— 该缺口已由 SA-0028 用「**只读记录**」补上（人类 2026-12-03 确认，
+// ADR-005 §3.0「修订 R1」）：框架调 `cudnnBackendSetAttribute` 设置变体包的
+// 1000/1001/1003 时我们抄一份进旁路表（cudnn_pointer_table.h），Execute 时查表
+// 填进 `RebuiltGraph::pointers`。**仍然不猜** —— 表里查不到就是
+// `available == false`，S2 据此决定「这次不自己算」。
 //
 // ── 「识别不出就转发」的判据 ─────────────────────────────────────────────────
 //
@@ -77,6 +79,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "cudnn_pointer_table.h"
 
 namespace opencuda {
 namespace cudnn {
@@ -177,20 +181,6 @@ struct OtherOp {
   std::string mode;  // pointwise 的 mode（有就记，没有就空）
 };
 
-// 变体包（variant pack）的指针表。
-//
-// ⚠️ 实测：`CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS`(1000) / `DATA_POINTERS`(1001)
-//    在已 finalize 的官方描述符上**读不回来**（NOT_SUPPORTED 3000），
-//    只有 WORKSPACE(1003) 可读。所以 S1 **拿不到**设备指针。
-//    这里保留结构是为了让 S2 的接口先定下来，并让「拿不到」成为**显式状态**，
-//    而不是悄悄传一堆 nullptr 下去。
-struct PointerTable {
-  bool available = false;
-  std::vector<int64_t> unique_ids;
-  std::vector<void*> data_pointers;
-  void* workspace = nullptr;
-};
-
 // 重建结果。
 struct RebuiltGraph {
   int schema_version = 0;  // JSON 的 schemaVersion（实测 4）
@@ -204,7 +194,13 @@ struct RebuiltGraph {
   int64_t engine_id = -1;  // JSON 的 engine.engineId
   std::vector<std::pair<std::string, int64_t>> knob_choices;
 
-  PointerTable pointers;  // S1 恒为 available == false（见 PointerTable 的注释）
+  // 变体包的指针表（结构体定义在 cudnn_pointer_table.h，与「抄表 / 查表」的
+  // 纯逻辑放在一起，那边有完整的实测依据与边界说明）。
+  //
+  // SA-0028 起由 cudnnBackendExecute 从旁路表填入；填不进去就是
+  // `available == false`（**显式状态**：S2 据此转发，而不是拿到一堆 nullptr），
+  // 见 ADR-005 §3.0「修订 R1」。
+  PointerTable pointers;
 
   size_t json_bytes = 0;  // 原始 JSON 的字节数（观测钩子用）
 
@@ -970,6 +966,36 @@ inline std::string DescribeTensor(const TensorDesc* tensor) {
   return std::string(head) + JoinInts(tensor->dim) + ",stride" + JoinInts(tensor->stride);
 }
 
+// 在指针表里按张量 uid 找设备地址。
+//
+// 返回 false 表示「表里没有这个 uid」—— 与「找到了但值是 NULL」要区分开：
+// 前者打印 `?`，后者打印 `(nil)`（glibc 的 %p 对 NULL 的输出）。
+inline bool FindDataPointer(const PointerTable& table, const TensorDesc* tensor, void** out) {
+  if (!table.available || tensor == nullptr || tensor->uid < 0 || out == nullptr) {
+    return false;
+  }
+  const size_t count = table.unique_ids.size();
+  const size_t limit = table.data_pointers.size() < count ? table.data_pointers.size() : count;
+  for (size_t i = 0; i < limit; ++i) {
+    if (table.unique_ids[i] == tensor->uid) {
+      *out = table.data_pointers[i];
+      return true;
+    }
+  }
+  return false;
+}
+
+// 摘要里的一个地址字段。找不到 → `?`（绝不打印「看起来像指针」的东西）。
+inline std::string DescribePointer(const PointerTable& table, const TensorDesc* tensor) {
+  void* pointer = nullptr;
+  if (!FindDataPointer(table, tensor, &pointer)) {
+    return "?";
+  }
+  char buffer[32];
+  std::snprintf(buffer, sizeof(buffer), "%p", pointer);
+  return std::string(buffer);
+}
+
 }  // namespace detail
 
 // 一行摘要。字段顺序固定（单测逐字符比对；差分侧用 grep 即可）。
@@ -979,6 +1005,10 @@ inline std::string DescribeTensor(const TensorDesc* tensor) {
 //   knobs=CUDNN_KNOB_TYPE_TILE_SIZE:3,CUDNN_KNOB_TYPE_USE_TEX:0
 //   x=uid120,dt0,dim1,3,224,224,stride150528,50176,224,1
 //   w=... y=... alpha=1 beta=0 mode=1 pad=3,3 post=3,3 dil=1,1 stride=2,2 ptrs=0
+//
+// 指针表可查到时（SA-0028 起）末尾变成：
+//   … stride=2,2 ptrs=1 x=0x7f... w=0x7f... y=0x7f... ws=(nil)
+// `available == false` 时**保持** `ptrs=0`，不打印任何野指针。
 inline std::string SummarizeRebuild(const RebuildResult& result, const RebuiltGraph& graph) {
   std::string out = "ok=";
   out += result.ok ? "1" : "0";
@@ -1009,14 +1039,27 @@ inline std::string SummarizeRebuild(const RebuildResult& result, const RebuiltGr
   out += " y=" + detail::DescribeTensor(graph.FindTensor(op.y));
   char tail[256];
   std::snprintf(tail, sizeof(tail),
-                " alpha=%g beta=%g mode=%d pad=%s post=%s dil=%s stride=%s ptrs=%d",
+                " alpha=%g beta=%g mode=%d pad=%s post=%s dil=%s stride=%s",
                 static_cast<double>(op.alpha), static_cast<double>(op.beta),
                 static_cast<int>(op.conv.mode), detail::JoinInts(op.conv.pre_padding).c_str(),
                 detail::JoinInts(op.conv.post_padding).c_str(),
                 detail::JoinInts(op.conv.dilation).c_str(),
-                detail::JoinInts(op.conv.filter_stride).c_str(),
-                graph.pointers.available ? 1 : 0);
+                detail::JoinInts(op.conv.filter_stride).c_str());
   out += tail;
+
+  // 指针表（S2 的输入）。不可用时保持历史的 `ptrs=0`（单测逐字符比对依赖它，
+  // 也避免打印野指针）。
+  if (!graph.pointers.available) {
+    out += " ptrs=0";
+    return out;
+  }
+  out += " ptrs=1";
+  out += " x=" + detail::DescribePointer(graph.pointers, graph.FindTensor(op.x));
+  out += " w=" + detail::DescribePointer(graph.pointers, graph.FindTensor(op.w));
+  out += " y=" + detail::DescribePointer(graph.pointers, graph.FindTensor(op.y));
+  char workspace[32];
+  std::snprintf(workspace, sizeof(workspace), " ws=%p", graph.pointers.workspace);
+  out += workspace;
   return out;
 }
 

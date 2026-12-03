@@ -18,7 +18,10 @@
 //
 // 不做什么：
 //   * 不算卷积（S2）；
-//   * 不改描述符层（描述符层全部转发官方，见 docs/adr/ADR-005）。
+//   * 不改描述符层的行为（描述符层**仍然全部转发官方**，见 docs/adr/ADR-005）。
+//     唯一的例外是 SA-0028 引入的**只读记录**（ADR-005 §3.0「修订 R1」）：
+//     SetAttribute / DestroyDescriptor 会顺手抄一份变体包的指针表，
+//     但转发、返回值、官方对象内容**一个比特都不变**。
 //
 // 为什么「始终转发」是硬要求：本阶段的价值是**观测与验证**，不是替换。
 // 一旦自己算，输出就不再逐位一致，差分基线会失去参照。
@@ -30,6 +33,8 @@
 // 与所有指针数组（VARIANT_PACK 的 UNIQUE_IDS / DATA_POINTERS）在已 finalize
 // 的官方描述符上**都读不回来**（NOT_SUPPORTED 3000 / NOT_INITIALIZED 1001）。
 // 只有 405（JSON 表示）与少量标量属性可读。所以重建走 JSON。
+//
+// 指针表因此改由「只读记录」提供（SA-0028）：见 cudnn_pointer_table.h。
 //
 // ── 注释风格的一条硬约束（PM 已实测的坑）────────────────────────────────────
 //
@@ -45,9 +50,11 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "forward/forward_dispatch.h"
 #include "libcudart/cudnn/cudnn_graph_rebuild.h"
+#include "libcudart/cudnn/cudnn_pointer_table.h"
 
 namespace {
 
@@ -206,6 +213,16 @@ extern "C" cudnnStatus_t cudnnBackendExecute(cudnnHandle_t handle, cudnnBackendD
 
   // 记录观测（失败也不能影响返回值）。
   try {
+    // 指针表：重建成功后才填（重建失败时 graph 里没有 conv_ops，填了也没意义）。
+    // 查表失败就是 available == false —— 这是**显式状态**，S2 据此转发。
+    // ⚠️ 查表也在 try 里：它只是观测，任何异常都不许改变已拿到的官方返回值。
+    if (outcome.rebuild.ok) {
+      opencuda::cudnn::PointerTable pointers;
+      if (opencuda::cudnn::GlobalPointerTableStore().Lookup(variant_pack, &pointers)) {
+        outcome.graph.pointers = std::move(pointers);
+      }
+    }
+
     const std::string summary =
         opencuda::cudnn::SummarizeRebuild(outcome.rebuild, outcome.graph);
     RebuildStats& stats = Stats();

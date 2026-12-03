@@ -795,3 +795,90 @@ S1 不需要它（`mode` 从 JSON 的 `mode` 字段拿），记录在此以免�
 
 > ⚠️ 与 §E.4 一致：官方 heuristic 本身非确定 → **不要**把「两次运行的 plan JSON 不同」
 > 当成缺陷，那可能只是选了不同 engine。
+
+---
+
+## 附录 G · 指针表：从「读不回来」到「只读记录」（SA-0028）
+
+> **追加于 2026-12-03**（任务 `T-m3-cudnn-pointer-capture`）。
+> 本附录只记录**新增的结论**；F.3 那张 getter 实测表不重复、也不重测。
+
+### G.1 问题（F.4.3 的延续）
+
+S1 用 plan 的 JSON 表示（405）能把**卷积参数**完整读回来，但**设备指针读不回来**：
+
+| 通道 | 结果 |
+| --- | --- |
+| `cudnnBackendGetAttribute(variantPack, UNIQUE_IDS(1000), …)` | `NOT_SUPPORTED(3000)` |
+| `cudnnBackendGetAttribute(variantPack, DATA_POINTERS(1001), …)` | `NOT_SUPPORTED(3000)` |
+| plan 的 JSON 表示（405） | 有完整卷积图，**没有任何指针** |
+
+→ S2（自己算卷积）缺的**唯一**输入就是 X / W / Y / workspace 的设备地址。
+
+### G.2 结论：改为「只读记录」
+
+**不再试图「读」官方对象，改成在框架把地址交给我们的那一刻抄一笔。**
+人类 2026-12-03 已确认这条边界修订（ADR-005 §3.0「修订 R1」）：
+描述符层**允许只读记录、禁止改变行为**。
+
+三个接点（`src/libcudart/cudnn/`）：
+
+| 接点 | 动作 |
+| --- | --- |
+| `cudnnBackendSetAttribute` | **先原样转发官方**；官方返回 `SUCCESS` 后，若这次是变体包的 1000 / 1001 / 1003，把数组 `memcpy` 进旁路表 |
+| `cudnnBackendDestroyDescriptor` | 原样转发；官方返回 `SUCCESS` 且描述符非 NULL 时擦掉那一行 |
+| `cudnnBackendExecute` | 重建成功后查表，把指针填进 `RebuiltGraph::pointers`；**仍然无条件转发官方** |
+
+旁路表的纯逻辑在 `cudnn_pointer_table.h`（header-only，不依赖 cuDNN，可单测）。
+
+### G.3 记录点为什么可行（时序，不是猜测）
+
+1. 官方头文件对 `cudnnBackendSetAttribute` 的说明是「Sets an attribute on an
+   **unfinalized** backend descriptor」→ 框架**必然**在 finalize 之前把指针交出来，
+   而 SetAttribute 是唯一入口 → 拦它不会漏。
+2. 框架每次 execute 之前都会重设一份变体包属性（SA-0027 的真实流量观测：
+   PyTorch ResNet-50 稳态一次推理里 `DATA_POINTERS` 被设 **53** 次，与 conv 层数相等）
+   → 每条记录在用到之前都是**最新**的。
+3. 记录的判据是**官方返回值**：官方拒绝（`BAD_PARAM` 等）时框架看到的是失败，
+   我们**不记录**——不能把一份「官方根本没接受」的指针表记成有效。
+
+### G.4 四个容易搞错的语义细节（都已在实现里固定）
+
+| 细节 | 事实 | 处理 |
+| --- | --- | --- |
+| `elementCount = 0` 或 `array = NULL` | 这是 SetAttribute 的**合法用法**（清空该属性） | 清空对应字段，**不算失败** |
+| `WORKSPACE`(1003) | `CUDNN_TYPE_VOID_PTR`，**1 个元素**；元素的值可能是 `NULL`（PyTorch 实测就是 `NULL`） | 必须读 `*(void**)array`，不能拿 `array` 当地址；`elementCount != 1` → 不猜 |
+| `INTERMEDIATES`(1002) | 官方注明「Currently unsupported. Placeholder for future implementation.」 | **不记录**（S2 真需要时再加） |
+| `NULL` 描述符 | `cudnnBackendDestroyDescriptor(NULL)` 官方返回 `SUCCESS` | 只转发、原样返回；擦表时跳过 NULL，绝不因「NULL 没法查表」返回错误 |
+
+### G.5 上界、并发与观测
+
+* 表有**上界**（4096 条）：框架会建很多描述符，无限增长会漏内存。表满时淘汰
+  「最久未更新」的一条，并让 `refused` 计数 +1 —— **宁可少一条记录，也不能算错**。
+* 表用 `std::mutex` 保护；**转发永远在锁外**（持锁调官方会与官方内部锁交叉死锁）。
+* 观测钩子（`opencuda_` 前缀，被版本脚本导出）：
+  `opencuda_cudnn_pointer_captured_count` / `..._refused_count` / `..._table_size`。
+* 摘要（`opencuda_cudnn_last_rebuild_summary`）在有指针时末尾变成：
+
+  ```text
+  … stride=2,2 ptrs=1 x=0x7f… w=0x7f… y=0x7f… ws=(nil)
+  ```
+
+  无指针时仍是 `ptrs=0`（不打印野指针）。
+
+### G.6 已知限制
+
+* **只覆盖 1000 / 1001 / 1003**：其它属性一律不记录（1002 见 G.4）。
+* 表满淘汰、或框架绕过 `cudnnBackendSetAttribute` 时，查询会得到
+  `available == false` → S2 必须**转发**，不会拿错地址去算。
+* 描述符地址复用靠 `Forget` 兜住；若官方销毁**失败**，我们同样不擦
+  （与官方语义一致：那个描述符还活着）。
+* G.3 第 2 条的「53 次」引用的是 SA-0027 的实测口径；**本轮没有重新测**
+  真实流量 —— x / w / y 是否精确等于 `data_ptr()` 由 PM 的单层卷积验收确认
+  （见任务书 §四.3）。
+
+### G.7 与 F.4.3 的关系
+
+F.4.3 当时的结论是「必须改成记录式捕获，属架构级变更，须 PM 裁决」。
+本附录就是该裁决落地后的**实现说明**：**记录确实发生了，但行为一个比特都没变**
+（转发、返回值、官方对象内容都不动）。
