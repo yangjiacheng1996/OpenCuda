@@ -221,64 +221,27 @@ def discover_implemented(impl_dir: str) -> Set[str]:
 #
 # `__cuda*` 那批内部入口的签名由 `include/opencuda/cuda_runtime_internal.h`
 # 提供（本项目自己抄写的**声明**，逐字对齐官方，见该文件的出处注释）。
-_HEADERS: List[Tuple[str, str]] = [
-    ("cuda_runtime_api.h", "cuda_runtime_api.h"),
-    ("cuda_profiler_api.h", "cuda_profiler_api.h"),
-    ("cuda_gl_interop.h", "cuda_gl_interop.h"),
-    ("cuda_egl_interop.h", "cuda_egl_interop.h"),
-    ("cuda_runtime.h", "cuda_runtime.h"),
-]
-
-# cuBLAS / cuBLASLt 的公开头文件（M2）。
+# ── 每个库的「公开头文件清单」与「符号前缀」：**从承载清单读** ──────────────
 #
-# 实测（PM 提供，SA-0016 复核）：
-#   * `cublas_api.h` 声明**经典 API**（cublasCreate_v2 / cublasSgemm_v2 / …），
-#     且**不声明**任何 `cublasLt*`；
-#   * `cublasLt.h` 声明 **Lt API**（cublasLtMatmul / cublasLtMatmulAlgoGetHeuristic / …）。
-#     它 `#include <cublas_api.h>` → 连带把经典 API 也带进来（无害：
-#     符号集最终由**官方 .so 的导出表**过滤，不是由头文件过滤）；
-#   * `cublas_v2.h` 只是 `#define cublasSgemm → cublasSgemm_v2` 的**别名表**，
-#     里面**没有新声明** → 不需要扫（扫了也只会拿到 v2 的同名声明）。
+# 承载清单（docs/versions/carriers.toml，**共享规范**，ADR-007）是这些事实的
+# **单一来源**：每个承载写明扫哪些公开头文件、认哪些前缀、排除哪些前缀。
+# → 加一个新承载库时**不用**改本文件。
 #
-# ⚠️ cuBLAS 头文件里的 `static inline` 包装（cublasGemmEx 等 5 个）**必须处理**：
-#   它们与 `extern "C"` 声明**同名但签名不同**（computeType 的类型不一样），
-#   于是 `decltype(&::cublasGemmEx)` **二义** → 编译失败（实测）。
-#   → 见 :func:`strip_static_inline_definitions`。
-_CUBLAS_HEADERS: List[Tuple[str, str]] = [
-    ("cublas_api.h", "cublas_api.h"),
-]
-
-_CUBLASLT_HEADERS: List[Tuple[str, str]] = [
-    ("cublasLt.h", "cublasLt.h"),
-]
-
-# cuDNN 的公开头文件（M3 · 第四个产物 libcudnn.so.9）。
-#
-# ⚠️ **cuDNN 的头文件【不在 CUDA toolkit 里】**（实测）：
-#    `/usr/local/cuda-13.0/targets/x86_64-linux/include/` 下**没有**任何
-#    `cudnn*.h` → 它们只随 **pip 包** `nvidia-cudnn-cu13` 落位在
-#    `<site-packages>/nvidia/cudnn/include/`。
-#    → 必须**单独探测** include 目录（CMakeLists.txt 的 OPENCUDA_CUDNN_INCLUDE_DIR）。
-#
-# `cudnn.h` 是**伞形头**：它 include 了 graph / ops / adv / cnn / subquadratic
-# 五个子库的头。实测 `cudnn.h` 只有 **3 KB**（全是 include 与注释），
-# 预处理只要 **0.016 秒**（对比 cuBLASLt 的 541 MB 库要几秒读符号表）。
-#
-# 逐个列出子库头而不是只扫 `cudnn.h`：伞形头已经覆盖全部，
-# 但**显式列出**能让「哪个子库提供哪个符号」在生成日志里可见，
-# 且当某个子库头被上游改名时，失败是**局部的**（跳过该头）而不是整体失败。
-#
-# ⚠️ `cudnn_backend.h` 只 include `cudnn_graph.h`（**不含** ops/adv/cnn）→
-#    它本身**不声明**任何 API 函数 → 扫它不会带来新符号（但也无害）。
-_CUDNN_HEADERS: List[Tuple[str, str]] = [
-    ("cudnn.h", "cudnn.h"),
-    ("cudnn_backend.h", "cudnn_backend.h"),
-    ("cudnn_ops.h", "cudnn_ops.h"),
-    ("cudnn_cnn.h", "cudnn_cnn.h"),
-    ("cudnn_adv.h", "cudnn_adv.h"),
-    ("cudnn_graph.h", "cudnn_graph.h"),
-    ("cudnn_subquadratic_ops.h", "cudnn_subquadratic_ops.h"),
-]
+# ⚠️ 头文件清单只列**公开**头文件（净室：只抄声明，不抄实现）：
+#   * 刻意**不**包含 `crt/device_functions.h` / `crt/host_runtime.h`：
+#     它们是**内部头文件**，包含时会触发 NVIDIA 的 `#warning`；
+#     在纯 g++ 下 `crt/device_functions.h` 会因 `__DEVICE_HOST_FUNCTIONS_STATIC_DECL__`
+#     未定义而**编译失败**（实测）；且里面的 `__cuda*` 声明被
+#     `#if defined(__CUDACC__)` 挡住，本来也解析不到。
+#   * `cuda_vdpau_interop.h` 同样**不**扫：它第一行就 include `vdpau/vdpau.h`
+#     （libvdpau 的头，不在 CUDA toolkit 里）→ 扫它会让没装 libvdpau-dev 的机器
+#     编译失败。VDPAU 那 4 个符号由 SA-0030 用**原生/转发**方式单独实现。
+#   * cuBLAS 头文件里的 `static inline` 包装（cublasGemmEx 等 5 个）**必须处理**：
+#     它们与 `extern "C"` 声明**同名但签名不同** → `decltype(&::cublasGemmEx)` 二义
+#     → 编译失败（实测）→ 见 :func:`strip_static_inline_definitions`。
+#   * cuDNN 的伞形头 `cudnn.h` 只 include graph/ops/adv/cnn/subquadratic 五个子库头；
+#     清单里**逐个列出** → 「哪个子库提供哪个符号」在生成日志里可见，
+#     且某个子库头被上游改名时失败是**局部的**。
 
 # 每个「库画像」：头文件、转发目标、符号前缀、产物导出规则。
 #
@@ -328,52 +291,46 @@ class _LibraryProfile:
         return symbol.startswith(self.symbol_prefixes)
 
 
-_LIBRARY_PROFILES: Dict[str, _LibraryProfile] = {
-    "libcudart": _LibraryProfile(
-        name="libcudart",
-        library_id="libcudart",
-        headers=_HEADERS,
-        symbol_prefixes=("cuda", "__cuda"),
-        symbol_excludes=(),
-        strip_static_inline=False,
-        use_decltype=True,
-        extra_includes=[]),
-    "cublas": _LibraryProfile(
-        name="cublas",
-        library_id="cublas",
-        headers=_CUBLAS_HEADERS,
-        symbol_prefixes=("cublas",),
-        symbol_excludes=("cublasLt",),
-        strip_static_inline=True,
-        use_decltype=False,
-        extra_includes=["cublas_api.h"]),
-    "cublasLt": _LibraryProfile(
-        name="cublasLt",
-        library_id="cublasLt",
-        headers=_CUBLASLT_HEADERS,
-        symbol_prefixes=("cublasLt",),
-        symbol_excludes=(),
-        strip_static_inline=True,
-        use_decltype=False,
-        extra_includes=["cublasLt.h"]),
-    "cudnn": _LibraryProfile(
-        name="cudnn",
-        library_id="cudnn",
-        headers=_CUDNN_HEADERS,
-        symbol_prefixes=("cudnn",),
-        symbol_excludes=(),
-        strip_static_inline=True,
-        use_decltype=True,
-        # ⚠️ **顺序不能换**：必须先 <cuda_runtime_api.h> 再 <cudnn.h>。
-        #    cuDNN 的伞形头 `cudnn.h` 把 `#include <cuda_runtime_api.h>`
-        #    放在**自己的 `extern "C" {` 里面** → 若不先 include，
-        #    CUDA 的声明会被塞进 extern "C"（多数情况无害，但会改变
-        #    头文件自己声明的链接属性 → 行为依赖实现）。
-        #    先 include 之后，`__CUDA_RUNTIME_API_H__` 卫兵生效 →
-        #    cuDNN 头里的那次 include 变成空操作 → CUDA 声明保持原样。
-        extra_includes=["cuda_runtime_api.h", "cudnn.h"],
-        header_include="cudnn"),
-}
+def _build_profiles_from_manifest() -> Dict[str, _LibraryProfile]:
+    """从承载清单（docs/versions/carriers.toml）构造每个库的画像。
+
+    清单是**单一来源**（ADR-007）：加一个新承载库时**不用**改本文件。
+    每个承载在清单里写明：
+      headers            要扫的**公开**头文件（净室：只抄声明）
+      prefixes           本库的符号前缀
+      excludes           本库**不**拥有的前缀（必须在 prefixes 之前排除）
+      strip_static_inline 扫头文件前是否剥掉 static inline 定义
+      use_decltype       Fn 类型用 decltype(&::sym) 还是手写原型
+      extra_includes     生成的 .cc 要额外 include 的头文件（**顺序不能换**）
+      header_include     头文件在哪：cuda = CUDA toolkit；cudnn = pip 包
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import carriers  # tools/forward/carriers.py（共享规范）
+    except ImportError as exc:  # pragma: no cover - 清单/生成器缺失是环境问题
+        raise SystemExit(
+            "[gen_forwarders] 找不到 tools/forward/carriers.py —— 承载清单的读取器必须与本文件同目录"
+        ) from exc
+
+    profiles: Dict[str, _LibraryProfile] = {}
+    for name, prof in carriers.load_carriers().items():
+        headers: List[Tuple[str, str]] = [(h, h) for h in prof["headers"]]
+        profiles[name] = _LibraryProfile(
+            name=name,
+            library_id=prof["library_id"],
+            headers=headers,
+            symbol_prefixes=tuple(prof["prefixes"]),
+            symbol_excludes=tuple(prof["excludes"]),
+            strip_static_inline=bool(prof["strip_static_inline"]),
+            use_decltype=bool(prof["use_decltype"]),
+            extra_includes=list(prof["extra_includes"]),
+            header_include=prof["header_include"])
+    return profiles
+
+
+_LIBRARY_PROFILES: Dict[str, _LibraryProfile] = _build_profiles_from_manifest()
 
 
 def strip_static_inline_definitions(text: str) -> Tuple[str, Set[str]]:

@@ -44,46 +44,25 @@ BUILD_DIR="${BUILD_DIR:-$HOME/opencuda-build}"
 REAL_DIR="$BUILD_DIR/cuda-real"
 STAGE_DIR="$BUILD_DIR/lib"
 
-# ── 四个产物的清单 ───────────────────────────────────────────────────────────
-# 名字 / 官方 soname / 转发层里的库标识 —— 三者必须一致。
+# ── 产物清单（承载库）────────────────────────────────────────────────────────
+#
+# ⚠️ **从承载清单读**（docs/versions/carriers.toml，共享规范，ADR-007）：
+#    加一个新承载库时**不用**改本脚本。
+#    清单是单一来源：每个承载写明 soname、pip 落位、其它官方落位、
+#    以及「是不是可选依赖」（cuDNN 就是可选的：官方库/头文件找不到就整体跳过）。
+#
+# 名字 / 官方 soname / 转发层里的库标识 —— 三者必须一致：
 #   产物的 DT_SONAME   → 框架的 NEEDED 条目按它找我们
 #   版本节点名          → 框架的 VERNEED 条目按它做版本化绑定
 #   转发层库标识        → 转发层按它找官方改名副本
-PRODUCTS="libcudart.so.13 libcublas.so.13 libcublasLt.so.13 libcudnn.so.9"
-
+#
 # 官方库落位：pip 落位优先（框架真正加载的那份），apt 落位兜底。
 # ⚠️ cuBLASLt 有 **541 MB**（实测）→ 找它要几秒，找**改名副本**要拷 20 s。
-#    改名副本只在**需要转发到官方**时才用；四个产物里只有 cuBLAS/cuBLASLt/cuDNN
-#    的兜底桩会转发，所以四个都得准备。
+#    改名副本只在**需要转发到官方**时才用；每个产物都得准备。
 # ⚠️ cuDNN 落在**另一个 pip 目录**里（nvidia/cudnn/lib，不是 nvidia/cu13/lib）
 #    —— 它的 pip 包名与 CUDA-X 那些不同（nvidia-cudnn-cu13）。
-OFFICIAL_CUDART="${OPENCUDA_OFFICIAL_CUDART:-}"
-OFFICIAL_CUBLAS="${OPENCUDA_OFFICIAL_CUBLAS:-}"
-OFFICIAL_CUBLASLT="${OPENCUDA_OFFICIAL_CUBLASLT:-}"
-OFFICIAL_CUDNN="${OPENCUDA_OFFICIAL_CUDNN:-}"
 
-_cudart_candidates=(
-  "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcudart.so.13"
-  "/usr/local/cuda-13.0/targets/x86_64-linux/lib/libcudart.so.13"
-  "/usr/local/cuda/lib64/libcudart.so.13"
-)
-_cublas_candidates=(
-  "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcublas.so.13"
-  "/usr/local/cuda-13.0/targets/x86_64-linux/lib/libcublas.so.13"
-  "/usr/local/cuda/lib64/libcublas.so.13"
-)
-_cublaslt_candidates=(
-  "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13"
-  "/usr/local/cuda-13.0/targets/x86_64-linux/lib/libcublasLt.so.13"
-  "/usr/local/cuda/lib64/libcublasLt.so.13"
-)
-# ⚠️ cuDNN 只在 pip 落位有（apt 的 cuda-toolkit 不带 cuDNN）。
-_cudnn_candidates=(
-  "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9"
-  "$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so"
-)
-
-_pick() {  # _pick <当前值> <候选...> → 打印第一个存在的路径（都���在则空）
+_pick() {  # _pick <当前值> <候选...> → 打印第一个存在的路径（都不在则空）
   local cur="$1"; shift
   if [ -n "$cur" ] && [ -f "$cur" ]; then printf '%s\n' "$cur"; return 0; fi
   local c
@@ -93,10 +72,49 @@ _pick() {  # _pick <当前值> <候选...> → 打印第一个存在的路径（
   return 1
 }
 
-OFFICIAL_CUDART="$(_pick "$OFFICIAL_CUDART" "${_cudart_candidates[@]}")" || OFFICIAL_CUDART=""
-OFFICIAL_CUBLAS="$(_pick "$OFFICIAL_CUBLAS" "${_cublas_candidates[@]}")" || OFFICIAL_CUBLAS=""
-OFFICIAL_CUBLASLT="$(_pick "$OFFICIAL_CUBLASLT" "${_cublaslt_candidates[@]}")" || OFFICIAL_CUBLASLT=""
-OFFICIAL_CUDNN="$(_pick "$OFFICIAL_CUDNN" "${_cudnn_candidates[@]}")" || OFFICIAL_CUDNN=""
+# 读取清单（生成 shell 可 source 的片段）。
+_carriers_env="$(python3 "$ROOT/tools/forward/carriers.py" --emit-shell 2>/dev/null)"
+if [ -z "$_carriers_env" ]; then
+  printf '[FAIL] 读不到承载清单（tools/forward/carriers.py --emit-shell 失败）\n' >&2
+  exit 1
+fi
+eval "$_carriers_env"
+
+# site-packages 根目录（pip 落位的基准）。
+SITE_PACKAGES="${OPENCUDA_SITE_PACKAGES:-$HOME/opencuda-venv/lib/python3.12/site-packages}"
+
+# 本轮**实际**构建的产物（清单顺序）。
+PRODUCTS=""
+for _c in "${OPENCUDA_CARRIER_NAMES[@]}"; do
+  PRODUCTS="$PRODUCTS ${OPENCUDA_CARRIER_SONAME[$_c]}"
+done
+PRODUCTS="${PRODUCTS# }"
+
+# 每个承载的官方件候选路径（pip 优先，apt 兜底）+ 环境变量覆盖。
+declare -A OFFICIAL_OF
+for _c in "${OPENCUDA_CARRIER_NAMES[@]}"; do
+  _son="${OPENCUDA_CARRIER_SONAME[$_c]}"
+  _envname="OPENCUDA_OFFICIAL_$(echo "$_c" | sed 's/^lib//' | tr '[:lower:]' '[:upper:]')"
+  _cands=()
+  for _p in ${OPENCUDA_CARRIER_OFFICIAL_PATHS[$_c]}; do
+    case "$_p" in
+      /*) _dir="$_p" ;;                 # 绝对路径（apt 落位）
+      *)  _dir="$SITE_PACKAGES/$_p" ;;   # 相对 site-packages（pip 落位）
+    esac
+    _cands+=("$_dir/$_son")
+    # 备用文件名（某些 pip 版本不带版本号，如 libcudnn.so）
+    for _alt in ${OPENCUDA_CARRIER_ALT_NAMES[$_c]}; do
+      _cands+=("$_dir/$_alt")
+    done
+  done
+  OFFICIAL_OF[$_c]="$(_pick "${!_envname:-}" "${_cands[@]}")" || OFFICIAL_OF[$_c]=""
+done
+
+# 兼容旧变量名（脚本后半段与外部脚本可能引用）。
+OFFICIAL_CUDART="${OFFICIAL_OF[libcudart]}"
+OFFICIAL_CUBLAS="${OFFICIAL_OF[cublas]}"
+OFFICIAL_CUBLASLT="${OFFICIAL_OF[cublasLt]}"
+OFFICIAL_CUDNN="${OFFICIAL_OF[cudnn]}"
 
 pass() { printf '[ OK ] %s\n' "$*"; }
 fail() { printf '[FAIL] %s\n' "$*" >&2; }

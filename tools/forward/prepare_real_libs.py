@@ -134,19 +134,25 @@ ElfError = _elf_soname.ElfError
 #
 # 命名含义：`libcuXX.so.<major>` —— cu 前缀表示「CUDA 的改名副本」，
 # XX 是库名的缩写。缩写取自该库官方 soname 的中间部分。
-_NEW_SONAMES: Dict[str, str] = {
-    "libcudart.so.13": "libcuRT.so.13",
-    "libcublas.so.13": "libcuBL.so.13",
-    "libcublasLt.so.13": "libcuBLt.so.13",
-    "libcudnn.so.9": "libcuDN.so.9",
-    "libcufft.so.12": "libcuFT.so.12",
-    "libcurand.so.10": "libcuRN.so.10",
-    "libcusparse.so.12": "libcuSP.so.12",
-    "libcusolver.so.12": "libcuSV.so.12",
-    "libnccl.so.2": "libncCL.so.2",
-    "libcufile.so.0": "libcuFI.so.0",
-    "libnvrtc.so.13": "libnvRT.so.13",
-}
+#
+# ⚠️ **表在承载清单里**（docs/versions/carriers.toml 的 `[rename_sonames]`，
+#    共享规范，ADR-007）—— 单一来源；本文件只读它。
+#    它覆盖**所有可被替换**的库（含我们还没做成承载的 cuFFT / cuSPARSE /
+#    cuSOLVER / cuRAND / NCCL …）→ 将来做承载时改名副本已经备好。
+def _load_new_sonames() -> Dict[str, str]:
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import carriers  # tools/forward/carriers.py（共享规范）
+    except ImportError as exc:  # pragma: no cover - 缺生成器是环境问题
+        raise SystemExit(
+            "[prepare_real_libs] 找不到 tools/forward/carriers.py —— 改名表必须从承载清单读"
+        ) from exc
+    return carriers.load_rename_sonames()
+
+
+_NEW_SONAMES: Dict[str, str] = _load_new_sonames()
 
 # 副本文件名：<soname>.real
 _REAL_SUFFIX = ".real"

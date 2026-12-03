@@ -23,7 +23,6 @@
 # ── 字段说明 ────────────────────────────────────────────────────────────────
 #
 #   soname            官方 soname（我们的产物用它占位；框架的 NEEDED 按它找我们）
-#   new_soname        **改名副本**的 soname（转发层 dlopen 的那个；必须 ≤ 原名长度）
 #   library_id        转发层里的库标识（forward_symbol.h 的 kMappings 用它）
 #   pip_path          pip 落位（相对 site-packages）；框架真正加载的那份
 #   source_dir        我们的实现源码目录（相对仓库根）
@@ -41,6 +40,7 @@
 #   optional          官方库/头文件找不到时**整体跳过**这个产物（cuDNN 就是）
 #   sibling_globs     同目录的**兄弟子库**（dispatcher 型库靠 $ORIGIN 找它们）
 #   official_extra_paths  官方库的其它落位（apt 落位等；pip 优先）
+#   official_alt_names   同一目录下的**备用文件名**（某些 pip 版本不带版本号）
 #
 # ⚠️ 改动本文件后，**必须**跑一次等价性校验：
 #      python3 tools/forward/carriers.py --check
@@ -50,10 +50,35 @@
 
 schema = "opencuda/carriers/v1"
 
+# ── 改名副本的 soname 表 ────────────────────────────────────────────────────
+#
+# 转发层要按**绝对路径** dlopen 官方库的「改名副本」→ 副本必须有自己的 soname，
+# 且**长度 ≤ 原名**（DT_STRTAB 不做重定位；详见 ADR-001 §3.3）。
+#
+# 命名含义：`libcuXX.so.<major>` —— cu 前缀表示「CUDA 的改名副本」，XX 是库名缩写。
+# ⚠️ **写死、不自动生成**：自动生成的名字没人能预判，而 soname 撞名的后果是
+# 「静默绕过转发」这种最难查的故障（框架加载到官方那份，我们的实现被绕过 = 假绿）。
+#
+# ⚠️ 这张表**比 `[carrier.*]` 更广**：它覆盖**所有可被替换**的库
+# （含我们还没做成承载的 cuFFT / cuSPARSE / cuSOLVER / cuRAND / NCCL …）
+# —— 改名副本是「将来做承载时」要用的东西，先备好。
+
+[rename_sonames]
+"libcudart.so.13" = "libcuRT.so.13"
+"libcublas.so.13" = "libcuBL.so.13"
+"libcublasLt.so.13" = "libcuBLt.so.13"
+"libcudnn.so.9" = "libcuDN.so.9"
+"libcufft.so.12" = "libcuFT.so.12"
+"libcurand.so.10" = "libcuRN.so.10"
+"libcusparse.so.12" = "libcuSP.so.12"
+"libcusolver.so.12" = "libcuSV.so.12"
+"libnccl.so.2" = "libncCL.so.2"
+"libcufile.so.0" = "libcuFI.so.0"
+"libnvrtc.so.13" = "libnvRT.so.13"
+
 
 [carrier.libcudart]
 soname = "libcudart.so.13"
-new_soname = "libcuRT.so.13"
 library_id = "libcudart"
 pip_path = "nvidia/cu13/lib"
 source_dir = "src/libcudart"
@@ -76,6 +101,7 @@ differential = "cudart"
 kernels = false
 optional = false
 sibling_globs = []
+official_alt_names = []
 official_extra_paths = [
   "/usr/local/cuda-13.0/targets/x86_64-linux/lib",
   "/usr/local/cuda/lib64",
@@ -84,7 +110,6 @@ official_extra_paths = [
 
 [carrier.cublas]
 soname = "libcublas.so.13"
-new_soname = "libcuBL.so.13"
 library_id = "cublas"
 pip_path = "nvidia/cu13/lib"
 source_dir = "src/libcudart/cublas"
@@ -104,6 +129,7 @@ differential = "cublas"
 kernels = true
 optional = false
 sibling_globs = []
+official_alt_names = []
 official_extra_paths = [
   "/usr/local/cuda-13.0/targets/x86_64-linux/lib",
   "/usr/local/cuda/lib64",
@@ -112,7 +138,6 @@ official_extra_paths = [
 
 [carrier.cublasLt]
 soname = "libcublasLt.so.13"
-new_soname = "libcuBLt.so.13"
 library_id = "cublasLt"
 pip_path = "nvidia/cu13/lib"
 source_dir = "src/libcudart/cublaslt"
@@ -129,6 +154,7 @@ differential = "cublas"
 kernels = true
 optional = false
 sibling_globs = []
+official_alt_names = []
 official_extra_paths = [
   "/usr/local/cuda-13.0/targets/x86_64-linux/lib",
   "/usr/local/cuda/lib64",
@@ -137,7 +163,6 @@ official_extra_paths = [
 
 [carrier.cudnn]
 soname = "libcudnn.so.9"
-new_soname = "libcuDN.so.9"
 library_id = "cudnn"
 pip_path = "nvidia/cudnn/lib"
 source_dir = "src/libcudart/cudnn"
@@ -168,4 +193,5 @@ optional = true
 # ⚠️ 官方 libcudnn.so.9 只有 129 KB —— 是个 **dispatcher 壳**，
 #    真正实现在 9 个兄弟子库里，靠 **$ORIGIN** 找（实测 9 个）。
 sibling_globs = ["libcudnn_*.so*"]
+official_alt_names = ["libcudnn.so"]
 official_extra_paths = []
