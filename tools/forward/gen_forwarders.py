@@ -706,7 +706,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             sys.stderr.write("[gen_forwarders] 跳过缺失头文件: %s\n" % header_path)
             continue
         try:
-            text = preprocess(header, include_dirs)
+            # preprocess 返回 (文本, 额外宏)：额外宏只为「自愈」时补 -D 用，
+            # 返回的文本本身已经是**带那些宏预处理过**的结果 → 这里只要文本。
+            # ⚠️ 曾经这里写成 `text = preprocess(...)`，上游改成返回二元组后
+            #    就成了「把 tuple 当字符串用」——构建直接 TypeError。
+            text, _extra_macros = preprocess(header, include_dirs)
         except RuntimeError as exc:
             sys.stderr.write("[gen_forwarders] 预处理 %s 失败: %s\n" % (header, exc))
             continue
