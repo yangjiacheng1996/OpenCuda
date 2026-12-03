@@ -152,7 +152,12 @@ step "③ 共享规范文件的两分支一致性（§10.1）"
 SHARED="AGENTS.md README.md VERSIONS.md .gitignore .gitattributes \
 docs/adr/ADR-001-转发层机制.md docs/adr/ADR-002-自写内核的承载方式.md \
 docs/adr/ADR-003-本地GEMM的语义边界.md \
-docs/versions/manifest.lock \
+docs/adr/ADR-004-经典cuBLAS_API的语义细节.md \
+docs/adr/ADR-005-cuDNN的本地化边界.md \
+docs/adr/ADR-006-全量实现的三阶段路线与矩阵口径.md \
+docs/adr/ADR-007-承载清单数据化.md \
+docs/versions/manifest.lock docs/versions/carriers.toml \
+tools/forward/carriers.py \
 scripts/setup_env.sh scripts/run_all.sh scripts/run_container.sh \
 scripts/new_version_branch.sh scripts/build.sh scripts/integration.sh \
 scripts/prepush_check.sh scripts/accept_m2_gemm.sh \
