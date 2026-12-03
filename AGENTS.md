@@ -1164,8 +1164,13 @@ origin/main                # 共享规范主线：AGENTS.md / BASELINE.md 模板
 > （而共享规范的改动仍然**先落 `main`、再 cherry-pick 到版本分支**，§10.1 的流程不变）。
 > ⚠️ 本仓库的**开发流程不依赖 PR**（PM 直接向两个分支提交），所以这个副作用目前没有实际影响。
 >
-> ⚠️ 改默认分支需要**仓库管理员权限**（GitHub 仓库设置），**PM 没有 GitHub 凭据**
-> （只有 SSH push 权限）→ 由人类在 `Settings → Branches → Default branch` 执行。
+> ⚠️ 改默认分支需要**仓库管理员权限**（GitHub 仓库设置）。
+> **2026-12-03 已改好**：PM 通过**人类已登录的浏览器会话**在
+> `Settings → General → Default branch` 改的（那个 UI 里没有独立的
+> 「Branches → Default branch」入口了 —— 新版 GitHub 把它挪到了 General 页）。
+> 验证：仓库主页的文件树已变成 `13_0` 的内容（`src/`、`include/opencuda/`、`tests/`…）。
+> ⚠️ 语言条是 GitHub **服务端缓存**（Linguist 统计异步重算）→ 改完之后会**自己刷新**
+> （几分钟到几小时不等），刷新后应为 **C++ 51% / Python 30% / Shell 9%**。
 
 > **`docs/` 的两类文件要分清**（避免 §10.1 的「逐字节相同」与实际冲突）：
 >
