@@ -432,7 +432,12 @@ if(OPENCUDA_MODE STREQUAL "ours")
               --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
               --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
               --out "${_oc_gen_cc}"
+      # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
+      #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
+      #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+              "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
+              ${OPENCUDA_CUDART_SOURCES}
       COMMENT "生成 libcudart 转发兜底桩（弱符号转发到官方实现）"
       VERBATIM)
     list(APPEND OPENCUDA_GENERATED_SOURCES "${_oc_gen_cc}")
@@ -447,7 +452,12 @@ if(OPENCUDA_MODE STREQUAL "ours")
               --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
               --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
               --out "${_oc_gen_cublas_cc}"
+      # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
+      #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
+      #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+              "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
+              ${OPENCUDA_CUBLAS_SOURCES}
       COMMENT "生成 libcublas 转发兜底桩（弱符号转发到官方实现）"
       VERBATIM)
     list(APPEND OPENCUDA_GENERATED_CUBLAS_SOURCES "${_oc_gen_cublas_cc}")
@@ -462,7 +472,12 @@ if(OPENCUDA_MODE STREQUAL "ours")
               --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
               --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
               --out "${_oc_gen_cublaslt_cc}"
+      # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
+      #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
+      #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+              "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
+              ${OPENCUDA_CUBLASLT_SOURCES}
       COMMENT "生成 libcublasLt 转发兜底桩（弱符号转发到官方实现）"
       VERBATIM)
     list(APPEND OPENCUDA_GENERATED_CUBLASLT_SOURCES "${_oc_gen_cublaslt_cc}")
@@ -483,7 +498,12 @@ if(OPENCUDA_MODE STREQUAL "ours")
                 --cudnn-include "${OPENCUDA_CUDNN_INCLUDE_DIR}"
                 --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
                 --out "${_oc_gen_cudnn_cc}"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+        # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
+      #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
+      #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+              "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
+              ${OPENCUDA_CUDNN_SOURCES}
         COMMENT "生成 libcudnn 转发兜底桩（弱符号转发到官方实现）"
         VERBATIM)
       list(APPEND OPENCUDA_GENERATED_CUDNN_SOURCES "${_oc_gen_cudnn_cc}")

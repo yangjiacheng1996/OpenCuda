@@ -540,6 +540,104 @@ def case_vdpau_register_output_surface(api: Api) -> List[Tuple[str, str, Any]]:
     return [err("rc", rc)]
 
 
+class Dim3(ctypes.Structure):
+    """官方 `dim3`（vector_types.h）：3 个 unsigned int。"""
+
+    _fields_ = [("x", ctypes.c_uint), ("y", ctypes.c_uint), ("z", ctypes.c_uint)]
+
+
+class CudaLaunchConfig(ctypes.Structure):
+    """官方 `cudaLaunchConfig_t`（cuda_runtime_api.h）。
+
+    ⚠️ 官方在这两个 cluster 函数里**直接解引用** launchConfig → 传 NULL 会段错误
+    （实测 exit 139）→ 必须传**合法**的结构体。
+    布局按 gcc + offsetof 实测（CUDA 13.0，sizeof = 56）：
+        gridDim @0 · blockDim @12 · dynamicSmemBytes @24 · stream @32 · attrs @40 · numAttrs @48
+    """
+
+    _fields_ = [
+        ("gridDim", Dim3),
+        ("blockDim", Dim3),
+        ("dynamicSmemBytes", ctypes.c_size_t),
+        ("stream", ctypes.c_void_p),
+        ("attrs", ctypes.c_void_p),
+        ("numAttrs", ctypes.c_size_t),
+    ]
+
+
+def _occupancy_launch_config(block_x: int = 128) -> CudaLaunchConfig:
+    cfg = CudaLaunchConfig()
+    cfg.gridDim = Dim3(1, 1, 1)
+    cfg.blockDim = Dim3(block_x, 1, 1)
+    cfg.dynamicSmemBytes = 0
+    cfg.stream = None
+    cfg.attrs = None
+    cfg.numAttrs = 0
+    return cfg
+
+
+def case_occupancy_max_active_blocks_with_flags(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags：func=NULL → 98。
+
+    官方与本实现都返回 **98 = cudaErrorInvalidDeviceFunction**（实测）。
+    ⚠️ 探针是 ctypes → 拿不到 host stub（nvcc 生成的宿主符号）→ 只测这条错误路径；
+    正常路径的数值一致性由单元测试（与官方改名副本同进程、同一 CUfunction）覆盖。
+    """
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
+        [ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.c_int,
+         ctypes.c_size_t, ctypes.c_uint],
+        ctypes.c_int,
+    )
+    num_blocks = ctypes.c_int(-1)
+    rc = fn(ctypes.byref(num_blocks), None, 128, 0, 0)
+    return [err("rc", rc)]
+
+
+def case_occupancy_available_dynamic_smem(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaOccupancyAvailableDynamicSMemPerBlock：func=NULL → 98。"""
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaOccupancyAvailableDynamicSMemPerBlock",
+        [ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_int, ctypes.c_int],
+        ctypes.c_int,
+    )
+    smem = ctypes.c_size_t(0)
+    rc = fn(ctypes.byref(smem), None, 1, 128)
+    return [err("rc", rc)]
+
+
+def case_occupancy_max_active_clusters(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaOccupancyMaxActiveClusters：func=NULL → 98（官方**先查 func**，不崩）。"""
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaOccupancyMaxActiveClusters",
+        [ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.c_void_p],
+        ctypes.c_int,
+    )
+    num_clusters = ctypes.c_int(-1)
+    # ⚠️ config **不能传 NULL**（官方会解引用 → 段错误）→ 传合法结构体。
+    cfg = _occupancy_launch_config()
+    rc = fn(ctypes.byref(num_clusters), None, ctypes.byref(cfg))
+    return [err("rc", rc)]
+
+
+def case_occupancy_max_potential_cluster_size(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaOccupancyMaxPotentialClusterSize：func=NULL → 98。"""
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaOccupancyMaxPotentialClusterSize",
+        [ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.c_void_p],
+        ctypes.c_int,
+    )
+    cluster_size = ctypes.c_int(-1)
+    # ⚠️ config **不能传 NULL**（官方会解引用 → 段错误）→ 传合法结构体。
+    cfg = _occupancy_launch_config()
+    rc = fn(ctypes.byref(cluster_size), None, ctypes.byref(cfg))
+    return [err("rc", rc)]
+
+
 def case_vdpau_register_video_surface(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaGraphicsVDPAURegisterVideoSurface：同上。"""
     api.clear_last_error()
@@ -631,6 +729,12 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.vdpau_set_device": case_vdpau_set_device,
     "runtime.vdpau_register_output_surface": case_vdpau_register_output_surface,
     "runtime.vdpau_register_video_surface": case_vdpau_register_video_surface,
+    # 「占用率查询」这一族（SA-0031）：只测 func=NULL 的错误路径 ——
+    # 探针是 ctypes，拿不到 host stub（正常路径由单元测试与官方并排比对覆盖）
+    "runtime.occupancy_max_active_blocks_with_flags": case_occupancy_max_active_blocks_with_flags,
+    "runtime.occupancy_available_dynamic_smem": case_occupancy_available_dynamic_smem,
+    "runtime.occupancy_max_active_clusters": case_occupancy_max_active_clusters,
+    "runtime.occupancy_max_potential_cluster_size": case_occupancy_max_potential_cluster_size,
 }
 
 

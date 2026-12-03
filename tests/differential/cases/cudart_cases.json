@@ -350,6 +350,63 @@
       ]
     },
     {
+      "id": "runtime.occupancy_max_active_blocks_with_flags",
+      "symbol": "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
+      "title": "占用率：查询每 SM 的最大活动块数（func=NULL 的错误路径）",
+      "purpose": [
+        "SA-0031：这一族改成了**自研**（走驱动 API cuOccupancy*，与官方同一条代码路径）。",
+        "⚠️ 探针是 ctypes → 拿不到 host stub（nvcc 生成的宿主符号）→ 这里只测错误路径：",
+        "**func=NULL** → 官方与本实现都返回 **98 = cudaErrorInvalidDeviceFunction**（实测）。",
+        "正常路径的数值一致性由单元测试覆盖（与官方改名副本同进程、同一 CUfunction、逐位比对）。"
+      ],
+      "tags": ["error_code", "edge_case"],
+      "expect": "error",
+      "expect_error_code": 98,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.occupancy_available_dynamic_smem",
+      "symbol": "cudaOccupancyAvailableDynamicSMemPerBlock",
+      "title": "占用率：可用的动态共享内存（func=NULL 的错误路径）",
+      "purpose": "同上一条：官方与本实现都返回 98（cudaErrorInvalidDeviceFunction）。",
+      "tags": ["error_code", "edge_case"],
+      "expect": "error",
+      "expect_error_code": 98,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.occupancy_max_active_clusters",
+      "symbol": "cudaOccupancyMaxActiveClusters",
+      "title": "占用率：最大活动 cluster 数（func=NULL 的错误路径）",
+      "purpose": [
+        "同上一条。⚠️ 官方在 **config=NULL** 时会**段错误**（实测 exit 139）→ 本用例传",
+        "func=NULL + **合法的** launchConfig：官方**先查 func** → 返回 98，不崩。",
+        "本实现**不复制崩溃行为**：config=NULL 时返回驱动的一致错误码（已在文档中如实记录）。"
+      ],
+      "tags": ["error_code", "edge_case"],
+      "expect": "error",
+      "expect_error_code": 98,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.occupancy_max_potential_cluster_size",
+      "symbol": "cudaOccupancyMaxPotentialClusterSize",
+      "title": "占用率：最大潜在 cluster 大小（func=NULL 的错误路径）",
+      "purpose": "同上一条：官方与本实现都返回 98（cudaErrorInvalidDeviceFunction）。",
+      "tags": ["error_code", "edge_case"],
+      "expect": "error",
+      "expect_error_code": 98,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
       "id": "runtime.vdpau_register_video_surface",
       "symbol": "cudaGraphicsVDPAURegisterVideoSurface",
       "title": "（官方实测 rc=201 cudaErrorDeviceUninitialized）VDPAU：登记视频 surface（无 libvdpau 环境）",
