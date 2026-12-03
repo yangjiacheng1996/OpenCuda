@@ -39,7 +39,10 @@
 2. `git branch --show-current` —— 确认当前在哪个版本分支，读取该分支的 [`BASELINE.md`](BASELINE.md)。
 3. **（PM 专属）读 `.harness/` 顶层下所有 `.md`**（跳过 `README.md` 与 `weekly_reports/`）—— 人类的指令都在那里，读完并入任务台账**再**开工（见 [§1.11](#111-人机交互通道harness-目录)）。
 4. 读 `README.md` 的 [§4 项目蓝图](README.md#三项目蓝图用户态-cuda-toolkit-子集) 与本文件 [§4 里程碑](#4-项目里程碑与进度管理)。
-5. 查 `docs/callgraph/coverage.csv` —— 找到你负责的符号，看它当前是 `implemented` / `forwarded` / `uncovered`。
+5. 查 `docs/callgraph/coverage.csv` —— 找到你负责的符号，看它当前是 `implemented` / `forwarded` / `uncovered`；
+   再查 `docs/callgraph/full_surface.csv`（**全量进度表**，SSOT-2）——
+   你的符号的 `binding` 是 `T` / `W` / `missing`？`W` 与 `missing` 都可以推进，
+   **`missing` 优先**（它会让程序直接起不来，见 §4.2.1）。
 6. 如果该符号已被他人认领（`owner` 列非空且状态为 `doing`），**换目标，不要并行重复实现**。
 7. **（PM 专属）查 MiniMax Token Plan 额度** —— 派单前必查，避免 Agent 撞上 2056 中断：
    ```bash
