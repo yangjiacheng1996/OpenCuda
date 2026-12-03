@@ -36,10 +36,11 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 DEFAULT_MANIFEST = os.path.join(REPO_ROOT, "docs", "versions", "carriers.toml")
 
 REQUIRED_FIELDS = (
-    "soname", "new_soname", "library_id", "pip_path", "source_dir",
+    "soname", "library_id", "pip_path", "source_dir",
     "export_patterns", "hook_patterns", "prefixes", "excludes", "headers",
     "header_include", "extra_includes", "strip_static_inline", "use_decltype",
     "differential", "kernels", "optional", "sibling_globs", "official_extra_paths",
+    "official_alt_names",
 )
 
 
@@ -67,7 +68,26 @@ def load_carriers(manifest_path=None):
         if missing:
             raise CarrierError("承载 %s 缺字段：%s" % (name, ", ".join(missing)))
         out[name] = prof
+    # 每个承载的 soname 都必须在改名表里（转发层要按改名副本找它）
+    renames = doc.get("rename_sonames") or {}
+    for name, prof in out.items():
+        if prof["soname"] not in renames:
+            raise CarrierError("承载 %s 的 soname %s 不在 [rename_sonames] 里"
+                               % (name, prof["soname"]))
     return out
+
+
+def load_rename_sonames(manifest_path=None):
+    """读改名副本的 soname 表 → {官方 soname: 改名副本 soname}。"""
+    path = manifest_path or DEFAULT_MANIFEST
+    if tomllib is None:
+        raise CarrierError("需要 Python 3.11+ 的 tomllib")
+    with open(path, "rb") as fh:
+        doc = tomllib.load(fh)
+    table = doc.get("rename_sonames") or {}
+    if not table:
+        raise CarrierError("清单里没有 [rename_sonames]")
+    return dict(table)
 
 
 def _patterns(prof):
@@ -105,25 +125,41 @@ def emit_cmake(carriers):
     return "\n".join(lines) + "\n"
 
 
-def emit_shell(carriers):
-    """生成 shell 片段（供 build.sh / integration.sh source）。"""
+def emit_shell(carriers, renames=None):
+    """生成 shell 片段（供 build.sh / integration.sh `source`）。
+
+    用**关联数组**（key = 承载名）→ shell 侧可以按承载名遍历，
+    不必知道每个库的名字（加新承载时脚本不用改）。
+    """
+    renames = renames if renames is not None else load_rename_sonames()
+    names = list(carriers)
     lines = [
         "# ⚠️ **自动生成** —— 由 tools/forward/carriers.py 从 docs/versions/carriers.toml 生成。",
+        "#    不要手改；要改事实请改清单，然后重新生成。",
+        "",
+        "declare -A OPENCUDA_CARRIER_SONAME",
+        "declare -A OPENCUDA_CARRIER_NEW_SONAME",
+        "declare -A OPENCUDA_CARRIER_PIP_PATH",
+        "declare -A OPENCUDA_CARRIER_DIFFERENTIAL",
+        "declare -A OPENCUDA_CARRIER_OPTIONAL",
+        "declare -A OPENCUDA_CARRIER_SIBLING_GLOBS",
+        "declare -A OPENCUDA_CARRIER_OFFICIAL_PATHS",
+        "declare -A OPENCUDA_CARRIER_ALT_NAMES",
+        "",
+        "OPENCUDA_CARRIER_NAMES=(%s)" % " ".join(names),
         "",
     ]
-    names = list(carriers)
-    lines.append("OPENCUDA_CARRIER_NAMES=%s" % " ".join(names))
     for name in names:
         prof = carriers[name]
-        key = name.upper().replace(".", "_")
-        lines.append('OPENCUDA_CARRIER_%s_SONAME="%s"' % (key, prof["soname"]))
-        lines.append('OPENCUDA_CARRIER_%s_NEW_SONAME="%s"' % (key, prof["new_soname"]))
-        lines.append('OPENCUDA_CARRIER_%s_PIP_PATH="%s"' % (key, prof["pip_path"]))
-        lines.append('OPENCUDA_CARRIER_%s_DIFFERENTIAL="%s"' % (key, prof["differential"]))
-        lines.append('OPENCUDA_CARRIER_%s_OPTIONAL="%s"' % (key, "1" if prof["optional"] else "0"))
-        lines.append('OPENCUDA_CARRIER_%s_SIBLING_GLOBS="%s"' % (key, " ".join(prof["sibling_globs"])))
-        lines.append('OPENCUDA_CARRIER_%s_OFFICIAL_PATHS="%s"' % (
-            key, " ".join([prof["pip_path"]] + list(prof["official_extra_paths"]))))
+        lines.append('OPENCUDA_CARRIER_SONAME[%s]="%s"' % (name, prof["soname"]))
+        lines.append('OPENCUDA_CARRIER_NEW_SONAME[%s]="%s"' % (name, renames[prof["soname"]]))
+        lines.append('OPENCUDA_CARRIER_PIP_PATH[%s]="%s"' % (name, prof["pip_path"]))
+        lines.append('OPENCUDA_CARRIER_DIFFERENTIAL[%s]="%s"' % (name, prof["differential"]))
+        lines.append('OPENCUDA_CARRIER_OPTIONAL[%s]="%s"' % (name, "1" if prof["optional"] else "0"))
+        lines.append('OPENCUDA_CARRIER_SIBLING_GLOBS[%s]="%s"' % (name, " ".join(prof["sibling_globs"])))
+        lines.append('OPENCUDA_CARRIER_ALT_NAMES[%s]="%s"' % (name, " ".join(prof["official_alt_names"])))
+        lines.append('OPENCUDA_CARRIER_OFFICIAL_PATHS[%s]="%s"' % (
+            name, " ".join([prof["pip_path"]] + list(prof["official_extra_paths"]))))
     return "\n".join(lines) + "\n"
 
 
@@ -141,7 +177,15 @@ def _read(path):
 
 
 def check(carriers, repo_root=None):
-    """逐项比对清单与现有硬编码值。返回 (ok, 报告行列表)。"""
+    """一致性校验。
+
+    三类检查：
+      ① **清单自洽**：改名 soname 长度 ≤ 原名、全局唯一、每个承载都在改名表里；
+      ② **已接线的工具确实读清单**（防止「清单改了、工具没改」的静默漂移）；
+      ③ **尚未接线的位置**（CMakeLists 的版本脚本导出规则）**必须与清单逐条一致**
+         —— 这是「清单 → 代码」方向的漂移守门。
+    返回 (ok, 报告行列表)。
+    """
     root = repo_root or REPO_ROOT
     report = []
     ok = True
@@ -154,55 +198,50 @@ def check(carriers, repo_root=None):
     def good(msg):
         report.append("  ✓ " + msg)
 
-    # ① build.sh 的产物表
-    build_sh = _read(os.path.join(root, "scripts", "build.sh"))
-    m = None
-    for line in build_sh.splitlines():
-        if line.startswith("PRODUCTS="):
-            m = line.split("=", 1)[1].strip().strip('"')
-            break
-    if m is None:
-        fail("build.sh 里找不到 PRODUCTS=")
-    else:
-        want = [c["soname"] for c in carriers.values()]
-        if m.split() == want:
-            good("build.sh 的 PRODUCTS 与清单一致（%s）" % " ".join(want))
+    renames = load_rename_sonames()
+
+    # ── ① 清单自洽 ────────────────────────────────────────────────────────
+    seen = {}
+    for soname, new_soname in sorted(renames.items()):
+        if len(new_soname) > len(soname):
+            fail("改名 soname 比原名长：%s → %s（DT_STRTAB 不做重定位，超长会写坏）"
+                 % (soname, new_soname))
+        elif new_soname in seen:
+            fail("改名 soname 撞名：%s 与 %s 都用 %s" % (soname, seen[new_soname], new_soname))
         else:
-            fail("build.sh 的 PRODUCTS=%r ≠ 清单 %r" % (m.split(), want))
+            seen[new_soname] = soname
+    good("改名表：%d 条，长度与唯一性均合法" % len(renames))
 
-    # ② prepare_real_libs.py 的改名表
-    prep = _read(os.path.join(root, "tools", "forward", "prepare_real_libs.py"))
     for name, prof in carriers.items():
-        key = '"%s": "%s"' % (prof["soname"], prof["new_soname"])
-        if key in prep:
-            good("prepare_real_libs 的改名表含 %s" % key)
+        if prof["soname"] not in renames:
+            fail("承载 %s 的 soname %s 不在改名表里" % (name, prof["soname"]))
+    good("每个承载的 soname 都在改名表里")
+
+    # ── ② 已接线的工具确实读清单 ──────────────────────────────────────────
+    wired = [
+        ("tools/forward/gen_forwarders.py", "carriers.load_carriers"),
+        ("tools/forward/prepare_real_libs.py", "carriers.load_rename_sonames"),
+        ("scripts/build.sh", "carriers.py --emit-shell"),
+        ("scripts/integration.sh", "carriers.py --emit-shell"),
+    ]
+    for rel, needle in wired:
+        text = _read(os.path.join(root, rel))
+        if needle in text:
+            good("%s 读承载清单（%s）" % (rel, needle))
         else:
-            fail("prepare_real_libs 的改名表**缺** %s" % key)
+            fail("%s 里找不到「读清单」的痕迹（%s）" % (rel, needle))
 
-    # ③ gen_forwarders.py 的画像（前缀 / 排除 / 头文件）
-    gen = _read(os.path.join(root, "tools", "forward", "gen_forwarders.py"))
-    for name, prof in carriers.items():
-        for pref in prof["prefixes"]:
-            if '"%s"' % pref in gen:
-                good("gen_forwarders 提到前缀 %s（%s）" % (pref, name))
-            else:
-                fail("gen_forwarders 里找不到前缀 %s（%s）" % (pref, name))
-        for hdr in prof["headers"]:
-            if '"%s"' % hdr in gen:
-                good("gen_forwarders 提到头文件 %s（%s）" % (hdr, name))
-            else:
-                fail("gen_forwarders 里找不到头文件 %s（%s）" % (hdr, name))
-
-    # ④ CMakeLists 的导出规则
+    # ── ③ 未接线的 CMakeLists：导出规则必须与清单逐条一致（漂移守门）──────
     cmake = _read(os.path.join(root, "CMakeLists.txt"))
     for name, prof in carriers.items():
         for pat in _patterns(prof):
             if pat in cmake:
                 good("CMakeLists 含导出规则 %s（%s）" % (pat, name))
             else:
-                fail("CMakeLists 里找不到导出规则 %s（%s）" % (pat, name))
+                fail("CMakeLists 里找不到导出规则 %s（%s）—— 清单与 CMakeLists 已漂移"
+                     % (pat, name))
 
-    # ⑤ 转发层的库标识表
+    # ── ④ 转发层的库标识表 ───────────────────────────────────────────────
     fwd = _read(os.path.join(root, "src", "forward", "forward_symbol.h"))
     for name, prof in carriers.items():
         if '{"%s", "%s"}' % (prof["library_id"], prof["soname"]) in fwd:
@@ -243,10 +282,11 @@ def main(argv=None):
         print("[carriers] %s" % ("全部一致 ✓" if ok else "有不一致 ✗（接线前必须先一致）"))
         return 0 if ok else 1
     else:
+        renames = load_rename_sonames()
         print("%-12s %-22s %-16s %-28s %s" % ("承载", "soname", "改名副本", "导出规则", "差分目标"))
         for name, prof in carriers.items():
             print("%-12s %-22s %-16s %-28s %s" % (
-                name, prof["soname"], prof["new_soname"],
+                name, prof["soname"], renames[prof["soname"]],
                 " ".join(_patterns(prof)), prof["differential"]))
     return 0
 

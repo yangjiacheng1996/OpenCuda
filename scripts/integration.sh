@@ -44,34 +44,46 @@ IMP_VENV="${IMP_VENV:-$HOME/opencuda-venv-impl}"
 REAL_DIR="${REAL_DIR:-$HOME/opencuda-cuda-real}"
 BUILD_DIR="${BUILD_DIR:-$HOME/opencuda-build}"
 
-# ── 四个产物 + 它们在 pip 落位里的相对路径 ─────────────────────────────────
+# ── 产物 + 它们在 pip 落位里的相对路径 ─────────────────────────────────────
+#
+# ⚠️ **从承载清单读**（docs/versions/carriers.toml，共享规范，ADR-007）：
+#    加一个新承载库时**不用**改本脚本。
 # 顺序有意义：改名副本的 NEEDED 改写靠**集合**推导，不依赖顺序。
-PRODUCTS="libcudart.so.13 libcublas.so.13 libcublasLt.so.13 libcudnn.so.9"
-REL_ROOT="lib/python3.12/site-packages/nvidia/cu13/lib"
-REL_ROOT_CUDNN="lib/python3.12/site-packages/nvidia/cudnn/lib"
+eval "$(python3 "$ROOT/tools/forward/carriers.py" --emit-shell 2>/dev/null)"
+if [ -z "${OPENCUDA_CARRIER_NAMES:-}" ]; then
+  # ⚠️ 这里不能用 fail() —— 它在下面才定义。
+  printf '[FAIL] 读不到承载清单（tools/forward/carriers.py --emit-shell 失败）\n' >&2
+  exit 1
+fi
+
+PRODUCTS=""
+for _c in "${OPENCUDA_CARRIER_NAMES[@]}"; do
+  PRODUCTS="$PRODUCTS ${OPENCUDA_CARRIER_SONAME[$_c]}"
+done
+PRODUCTS="${PRODUCTS# }"
 
 # 每个产物在 pip 落位里的相对目录（cuDNN 与其它三个不在同一个目录）。
 declare -A REL_OF
-REL_OF[libcudart.so.13]="$REL_ROOT"
-REL_OF[libcublas.so.13]="$REL_ROOT"
-REL_OF[libcublasLt.so.13]="$REL_ROOT"
-REL_OF[libcudnn.so.9]="$REL_ROOT_CUDNN"
+for _c in "${OPENCUDA_CARRIER_NAMES[@]}"; do
+  REL_OF[${OPENCUDA_CARRIER_SONAME[$_c]}]="lib/python3.12/site-packages/${OPENCUDA_CARRIER_PIP_PATH[$_c]}"
+done
 
 # 产物路径：默认在 $BUILD_DIR 根下（build.sh 的输出位置）。
-# ART 保留为**只覆盖 libcudart** 的后门（历史用法），其余三个走默认。
-_cudart_art="${ART:-$BUILD_DIR/libcudart.so.13}"
+# ART 保留为**只覆盖 libcudart** 的后门（历史用法），其余走默认。
 declare -A ART_OF
-ART_OF[libcudart.so.13]="${_cudart_art}"
-ART_OF[libcublas.so.13]="${ART_CUBLAS:-$BUILD_DIR/libcublas.so.13}"
-ART_OF[libcublasLt.so.13]="${ART_CUBLASLT:-$BUILD_DIR/libcublasLt.so.13}"
-ART_OF[libcudnn.so.9]="${ART_CUDNN:-$BUILD_DIR/libcudnn.so.9}"
+for _c in "${OPENCUDA_CARRIER_NAMES[@]}"; do
+  _son="${OPENCUDA_CARRIER_SONAME[$_c]}"
+  _var="ART_$(echo "$_c" | sed 's/^lib//' | tr '[:lower:]' '[:upper:]')"
+  ART_OF[$_son]="${!_var:-$BUILD_DIR/$_son}"
+done
+# 历史用法：ART 只覆盖 libcudart（其它 ART_* 变量仍可用）。
+ART_OF[libcudart.so.13]="${ART:-$BUILD_DIR/libcudart.so.13}"
 
-# 产物 → 改名副本的新 soname（prepare_real_libs.py 用的表，见其 _NEW_SONAMES）。
+# 产物 → 改名副本的新 soname（**从清单读**；prepare_real_libs.py 用的是同一张表）。
 declare -A NEW_SONAME_OF
-NEW_SONAME_OF[libcudart.so.13]="libcuRT.so.13"
-NEW_SONAME_OF[libcublas.so.13]="libcuBL.so.13"
-NEW_SONAME_OF[libcublasLt.so.13]="libcuBLt.so.13"
-NEW_SONAME_OF[libcudnn.so.9]="libcuDN.so.9"
+for _c in "${OPENCUDA_CARRIER_NAMES[@]}"; do
+  NEW_SONAME_OF[${OPENCUDA_CARRIER_SONAME[$_c]}]="${OPENCUDA_CARRIER_NEW_SONAME[$_c]}"
+done
 
 pass() { printf '[ OK ] %s\n' "$*"; }
 fail() { printf '[FAIL] %s\n' "$*" >&2; }
