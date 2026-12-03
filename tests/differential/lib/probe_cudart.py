@@ -460,6 +460,99 @@ def case_err_set_invalid_device(api: Api) -> List[Tuple[str, str, Any]]:
     return [err("rc", rc)]
 
 
+# ── 「导出集补成官方超集」这一批（SA-0030 / ADR-006 阶段 2 第 0 批）────────
+#
+# 这 5 个符号**官方有、我们之前连兜底都没有**（full_surface.csv 里 binding=missing）
+# → 动态链接器在加载时就失败 → 整个程序起不来（不是优雅降级）。
+# 差分用例在这里的作用：让「缺符号」变成**可见的红**，
+# 实现之后自动转绿 —— 不用靠人肉核对导出表。
+
+
+class ChannelFormatDesc(ctypes.Structure):
+    """官方 `struct cudaChannelFormatDesc`（cuda_runtime_api.h）。
+
+    布局：int x, y, z, w; enum cudaChannelFormatKind f; → 5 个 int。
+    ⚠️ `cudaCreateChannelDesc` **按值返回**这个结构体（20 字节 → SysV ABI 走内存返回），
+    ctypes 能正确处理「结构体按值返回」。
+    """
+
+    _fields_ = [
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("z", ctypes.c_int),
+        ("w", ctypes.c_int),
+        ("f", ctypes.c_int),
+    ]
+
+
+def case_channel_desc(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaCreateChannelDesc：纯结构体填充 → 逐字段与官方比对。"""
+    fn = api.fn(
+        "cudaCreateChannelDesc",
+        [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int],
+        ChannelFormatDesc,
+    )
+    desc = fn(8, 8, 0, 0, 0)  # f=0 = cudaChannelFormatKindSigned
+    return [
+        num("x", desc.x),
+        num("y", desc.y),
+        num("z", desc.z),
+        num("w", desc.w),
+        num("f", desc.f),
+    ]
+
+
+def case_vdpau_get_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaVDPAUGetDevice：无 libvdpau 环境下的官方行为（错误码要逐位一致）。"""
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaVDPAUGetDevice",
+        [ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+        ctypes.c_int,
+    )
+    device = ctypes.c_int(-1)
+    rc = fn(ctypes.byref(device), None, None)
+    return [err("rc", rc), num("device", device.value)]
+
+
+def case_vdpau_set_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaVDPAUSetVDPAUDevice：同上。"""
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaVDPAUSetVDPAUDevice",
+        [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+        ctypes.c_int,
+    )
+    rc = fn(0, None, None)
+    return [err("rc", rc)]
+
+
+def case_vdpau_register_output_surface(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGraphicsVDPAURegisterOutputSurface：同上。"""
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaGraphicsVDPAURegisterOutputSurface",
+        [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint],
+        ctypes.c_int,
+    )
+    resource = ctypes.c_void_p(0)
+    rc = fn(ctypes.byref(resource), None, 0)
+    return [err("rc", rc)]
+
+
+def case_vdpau_register_video_surface(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGraphicsVDPAURegisterVideoSurface：同上。"""
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaGraphicsVDPAURegisterVideoSurface",
+        [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint],
+        ctypes.c_int,
+    )
+    resource = ctypes.c_void_p(0)
+    rc = fn(ctypes.byref(resource), None, 0)
+    return [err("rc", rc)]
+
+
 def case_err_memcpy_invalid_direction(api: Api) -> List[Tuple[str, str, Any]]:
     api.clear_last_error()
     src = (ctypes.c_ubyte * 16)()
@@ -532,6 +625,12 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "err.last_error_propagation": case_err_last_error,
     "err.error_name_and_string": case_err_error_name_and_string,
     "err.device_sync_after_invalid_device": case_err_device_sync_after_invalid_device,
+    # 「导出集补成官方超集」这一批（SA-0030）：官方有、我们之前连兜底都没有的符号
+    "runtime.channel_desc": case_channel_desc,
+    "runtime.vdpau_get_device": case_vdpau_get_device,
+    "runtime.vdpau_set_device": case_vdpau_set_device,
+    "runtime.vdpau_register_output_surface": case_vdpau_register_output_surface,
+    "runtime.vdpau_register_video_surface": case_vdpau_register_video_surface,
 }
 
 

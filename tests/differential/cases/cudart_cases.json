@@ -288,6 +288,78 @@
         { "name": "rc", "kind": "error_code" },
         { "name": "set_rc", "kind": "error_code" }
       ]
+    },
+    {
+      "id": "runtime.channel_desc",
+      "symbol": "cudaCreateChannelDesc",
+      "title": "旧版纹理通道描述符：逐字段填充",
+      "purpose": [
+        "**SA-0030 / ADR-006 阶段 2 第 0 批**：这个符号官方有、我们之前**连兜底都没有**",
+        "（full_surface.csv 里 binding=missing）→ 动态链接器加载时就失败 → 程序起不来。",
+        "本用例逐字段比对结构体内容：官方与本实现必须**逐位一致**。"
+      ],
+      "tags": ["numeric", "edge_case"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "x", "kind": "numeric" },
+        { "name": "y", "kind": "numeric" },
+        { "name": "z", "kind": "numeric" },
+        { "name": "w", "kind": "numeric" },
+        { "name": "f", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.vdpau_get_device",
+      "symbol": "cudaVDPAUGetDevice",
+      "title": "VDPAU：取设备（无 libvdpau 环境）",
+      "purpose": [
+        "同上一条：**官方有、我们没有兜底**的符号。VDPAU 是已废弃的 Linux 显示 API，",
+        "官方在无 libvdpau 环境下的行为必须**逐位一致**（错误码 exact）。"
+      ],
+      "tags": ["error_code", "edge_case"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "device", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.vdpau_set_device",
+      "symbol": "cudaVDPAUSetVDPAUDevice",
+      "title": "VDPAU：设置设备（无 libvdpau 环境）",
+      "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
+      "tags": ["error_code", "edge_case"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.vdpau_register_output_surface",
+      "symbol": "cudaGraphicsVDPAURegisterOutputSurface",
+      "title": "VDPAU：登记输出 surface（无 libvdpau 环境）",
+      "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
+      "tags": ["error_code", "edge_case"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.vdpau_register_video_surface",
+      "symbol": "cudaGraphicsVDPAURegisterVideoSurface",
+      "title": "VDPAU：登记视频 surface（无 libvdpau 环境）",
+      "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
+      "tags": ["error_code", "edge_case"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
     }
   ]
 }
