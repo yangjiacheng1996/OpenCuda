@@ -244,3 +244,204 @@ bash scripts/build.sh
 | `src/libcudart/runtime/runtime_vdpau.cc` / `.h` | VDPAU 4 个（转发）+ libvdpau 类型的本地声明 |
 | `tests/unit/cudart/test_cudart_runtime_surface.cc` | 9 个用例 |
 | `tests/unit/cudart/cudart_test_support.h` | 「官方那侧（改名副本）」与「我们那侧（产物）」的定位 |
+
+---
+
+# 附加一节 · 「占用率查询」这一族：从转发（W）变成自研（T）
+
+> 任务：`T-m2-runtime-occupancy` · 登记 ID `SA-0031`
+> 分支：`13_0` · 基线：CUDA 13.0（官方 `libcudart.so.13`，sha256 `96c42e41…`）
+> 落点：`src/libcudart/runtime/runtime_occupancy.cc` / `.h`
+> 实测环境：WSL2 Ubuntu-24.04 · CUDA 13.0（`/usr/local/cuda-13.0`）·
+> GPU RTX 4070 Laptop（sm_89）· 官方库 = **改名副本**（`libcudart.so.13.real`，
+> DT_SONAME 已改）· **未替换任何官方文件**。
+
+## A0. 这一批在解决什么
+
+`cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags` 是 libcudart 里
+**最后一个**「框架真的在调、而我们还只是转发」的符号（实测 **540 次/稳态推理**，
+三大框架合计）。这一批把它连同同族的另外 3 个符号一起变成**自研**。
+
+| 符号 | 之前 | 之后 | 框架调用频次 |
+| --- | --- | --- | --- |
+| `cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags` | W（转发） | **T（自研）** | **540 次/稳态推理** |
+| `cudaOccupancyAvailableDynamicSMemPerBlock` | W（转发） | **T（自研）** | 0 |
+| `cudaOccupancyMaxActiveClusters` | W（转发） | **T（自研）** | 0 |
+| `cudaOccupancyMaxPotentialClusterSize` | W（转发） | **T（自研）** | 0 |
+
+（`cudaOccupancyMaxActiveBlocksPerMultiprocessor`（无 flags 版）**不在本批** ——
+它早就是我们的强定义，在 `src/libcudart/launch/launch_func_attributes.cc`。）
+
+## A1. 官方实测行为（不是推测）
+
+官方的这 4 个函数是**驱动 API（cuOccupancy*）的薄封装**：
+把输入的「函数指针」换成 CUfunction，然后交给驱动算。
+
+### A1.1 「函数指针」有两种形态（都合法）
+
+| 输入形态 | 官方 `cudaGetFuncBySymbol` | 官方 `cudaOccupancy*` |
+| --- | --- | --- |
+| **host stub**（`__cudaRegisterFunction` 登记的那个宿主侧桩） | **0（成功）**，给出 CUfunction | 成功 + 正确数值 |
+| **已经是 CUfunction 的指针** | **98**（解析不了） | 成功 + 正确数值 |
+| **NULL** | 98 | **98**（`cudaErrorInvalidDeviceFunction`），且**不写**出参 |
+| 野指针（`0x1234`） | —— | **段错误**（官方直接解引用） |
+
+host stub 是**框架的用法**（PyTorch 等拿 `&myKernel` 传进来）；
+「已经是 CUfunction」是官方 C++ 模板把类型参数取成 `cudaFunction_t` 时的用法。
+
+### A1.2 数值：官方 runtime 与驱动**逐位相同**
+
+同一个内核、同一组参数（探针内核 = 一段手写的最小 PTX，无寄存器、无共享内存）：
+
+| blockSize | 驱动 `cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags` | 官方 `cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags` |
+| --- | --- | --- |
+| 32 | 24 | **24** |
+| 64 | 24 | **24** |
+| 128 | 12 | **12** |
+| 256 | 6 | **6** |
+| 512 | 3 | **3** |
+| 1024 | 1 | **1** |
+
+`cudaOccupancyAvailableDynamicSMemPerBlock`（`numBlocks = 1`）：
+6 个 blockSize 下**都是 49152 字节**，两侧相同。
+
+> → 官方 runtime **没有**任何「自己的算法」：**它就是驱动的一个薄封装**。
+>   这正是「走驱动就与官方逐位一致」的依据（不是「按公式重推」）。
+
+### A1.3 错误码（官方 vs 驱动 —— **两边不一样**！）
+
+| 输入 | 官方 runtime | 驱动 | 备注 |
+| --- | --- | --- | --- |
+| `func = NULL` | **98** | 400（`CUDA_ERROR_INVALID_HANDLE`） | ⚠ **驱动的错误码不是 runtime 的** |
+| `blockSize = 0` | 1 | 1 | 一致 |
+| `flags = 99` | 1 | 1 | 一致 |
+| 出参指针 = NULL | 1 | 1 | 一致 |
+| `numBlocks = 0`（AvailableSMem） | 1 | 1 | 一致 |
+| 动态共享内存 1 MB（超出上限） | 0，`numBlocks = 0` | 0，`numBlocks = 0` | 一致 |
+| cluster 两函数 + `func = NULL` | **98** | **0**（驱动**不校验**函数！） | ⚠ 差得远 |
+| cluster 两函数 + `config = NULL` | **段错误** | 1 | ⚠ 官方直接解引用 |
+
+> → **「驱动 = 官方」只在数值上成立，错误码上不成立**。
+>   驱动的 `cuOccupancy*` 对无效句柄返回 400 / 0，而 runtime 返回 98。
+>   → 我们的实现**必须自己**把「无效函数」翻译成 98（不能直接透传驱动的码）。
+
+### A1.4 cluster 两个函数的参数形状（**任务书的前提有误**）
+
+任务书 §3.2 写的是「runtime 收的是 `(clusterConfig, clusterSchedulingPolicy,
+blockSize, dynamicSMemSize)` 那一组参数」—— **实测与事实不符**：
+
+* CUDA 13.0 的官方声明里，这两个函数收的就是 `const cudaLaunchConfig_t *`
+  （与驱动**同形**）；
+* CUDA 13.0 的头文件里**根本不存在**任务书提到的那两个类型
+  （`cudaOccupancyClusterMaxPotentialClusterSize` /
+  `cudaOccupancyClusterSchedulingPolicy` 全文搜索 0 处）。
+
+→ 所以「转换」**不是**「组装」，而是「同形结构的逐字段搬运」。实测两者的
+布局**逐字段相同**（gcc + offsetof）：
+
+| 字段 | runtime `cudaLaunchConfig_t` | 驱动 `CUlaunchConfig` | 偏移 |
+| --- | --- | --- | --- |
+| 网格维度 | `dim3 gridDim` | `gridDimX/Y/Z` | 0 |
+| 块维度 | `dim3 blockDim` | `blockDimX/Y/Z` | 12 |
+| 动态共享内存 | `size_t dynamicSmemBytes` | `unsigned sharedMemBytes` | 24 |
+| 流 | `cudaStream_t stream` | `CUstream hStream` | 32 |
+| 属性数组 | `cudaLaunchAttribute *attrs` | `CUlaunchAttribute *attrs` | 40 |
+| 属性个数 | `unsigned numAttrs` | `unsigned numAttrs` | 48 |
+
+两者 `sizeof` 都是 **56**；唯一的宽度差异是动态共享内存（8 字节 vs 4 字节），
+而它的上限只有几百 KB（sm_89 上 227 KB）→ 截断安全。
+
+→ 这些「布局一致」的事实被写成了 **`static_assert`**（换 CUDA 版本时布局一漂
+就编译期报错，而不是运行时静默算错）。
+
+## A2. 实现方式（逐个）
+
+| 符号 | 实现方式 | 理由 |
+| --- | --- | --- |
+| `cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags` | **自研（驱动 API）** | 官方就是 `cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags` 的薄封装；flags 两边同值（0/1） |
+| `cudaOccupancyAvailableDynamicSMemPerBlock` | **自研（驱动 API）** | 同上 |
+| `cudaOccupancyMaxActiveClusters` | **自研（驱动 API）** | 参数同形、布局逐字段相同（§A1.4）；数值与官方实测一致 |
+| `cudaOccupancyMaxPotentialClusterSize` | **自研（驱动 API）** | 同上 |
+
+### A2.1 「函数指针」→ CUfunction 的解析（唯一有讲究的地方）
+
+我们的解析顺序（**先驱动、后 runtime**）：
+
+1. **问驱动**：`cuFuncGetAttribute` → 成功（0）就说明它**本来就是**一个有效的
+   CUfunction → 直接用。**这一步完全不碰 runtime 的 sticky error**。
+2. **问官方 runtime**：`cudaGetFuncBySymbol` → 成功就说明它是 **host stub**
+   → 拿到 CUfunction（**与官方拿到的是同一个** → 结果逐位一致）。
+   这一步成功时**也不产生** sticky error。
+3. 都不是 → 返回 **98**（与官方一致；此时 runtime 的 sticky error 也正好是 98，
+   官方同样如此）。
+
+> ⚠ **顺序不能反过来**（实测）：先问 runtime 的话，「已经是 CUfunction」那条路
+> 会被 runtime 那次**失败的**查询写入 sticky error（98）→ 与官方不一致
+> （官方走这条路时 sticky error 保持不变）。
+
+> ⚠ **host stub → CUfunction 的转换我们【不】自己实现**：runtime 内部那张
+> 登记表是**官方自己的**状态，复刻不了（复刻不了 = 静默改变行为，比转发更糟）
+> → 走转发层问官方那一份（AGENTS.md §5.3）。
+
+### A2.2 驱动 API 全部 dlsym
+
+构建期**绝不**引用 `cuOccupancy*` —— 那会给产物新增 `NEEDED libcuda.so.1`
+→ 违反 ADR-002「产物不得 NEEDED 任何可被替换的库」。
+做法与 `src/kernels/gemm_launcher.cc` 相同：运行时 `dlopen("libcuda.so.1")` +
+`dlsym`，进程内只解析一次。
+
+### A2.3 内部调用**不计入**转发层的调用计数
+
+我们内部问官方的那一次 `cudaGetFuncBySymbol` 走 `ResolveAs`（**不**走
+`ForwardCall`）—— 否则框架每调一次占用率就会在 `coverage.csv` 里多出一次
+`cudaGetFuncBySymbol` 的「调用」→ **污染**调用图数据。
+
+## A3. 验证
+
+| 验证项 | 结果 |
+| --- | --- |
+| 4 个符号在产物里的绑定 | **各有一条 `T`**（`nm -D --defined-only` 实测） |
+| 生成的兜底桩文件里这 4 个符号 | **各 0 次** |
+| 产物里有没有 UND 的驱动符号 | **0 个**（`nm -D --undefined-only`） |
+| 产物的 `DT_NEEDED` | 只有 `libstdc++` / `libgcc_s` / `libc` / `ld-linux` —— **没有 `libcuda.so.1`** |
+| libcudart 的 T/W | T 61 → **66**，W 362 → **358**（4 个符号 W→T + 1 个观测钩子） |
+| 单元测试 | **258 通过 / 0 失败 / 2 跳过**（基线 248/0/2 → **+10 通过**） |
+| 官方 4 件 sha256 | **未变**（与 PM 基线逐字节一致） |
+
+单元测试清单（`tests/unit/cudart/test_cudart_runtime_occupancy.cc`）：
+
+| 用例 | 判据 |
+| --- | --- |
+| `ProductExportsFourStrongDefinitions` | 4 个符号都是 `STB_GLOBAL`（强定义，不是弱桩） |
+| `ProductHasNoLinkTimeDriverDependency` | 产物的 `.dynsym` 里**没有**驱动符号的 UND 条目 |
+| `BlocksPerMultiprocessorMatchOfficialExactly` | 6 个 blockSize 下 `numBlocks` 与返回码**完全相等** |
+| `AvailableDynamicSmemMatchesOfficialExactly` | 6 个 blockSize 下出参 `dynamicSmemSize` **逐字节相等** |
+| `NullFunctionMatchesOfficial` | `func = NULL` → 两侧都是 98，且都**不写**出参 |
+| `InvalidParametersMatchOfficial` | `blockSize=0` / `flags=99` / 出参 NULL → 两侧都是 1 |
+| `ClusterFunctionsMatchOfficial` | cluster 两函数：返回值与出参与官方**完全相等**；`func=NULL` 两侧都是 98 |
+| `StickyErrorStaysCleanAfterSuccess` | 成功后 runtime 的 sticky error 两侧**都保持干净** |
+| `LocalImplementationIsUsed` | 观测钩子计数 +1 → 证明走的是**本地路径**而不是转发 |
+| `ProductSymbolBelongsToUsNotToOfficialCopy` | 产物里这 4 个符号的归属是**我们**，不是官方那份 |
+
+## A4. 已知差异（**1 处**，如实记录）
+
+| 场景 | 官方 | 我们 | 说明 |
+| --- | --- | --- | --- |
+| cluster 两函数 + **配置指针为 NULL** | **段错误**（直接解引用） | 返回 **1**（`cudaErrorInvalidValue`） | 我们**不复制崩溃行为** → 与驱动对 NULL 配置的返回值一致 |
+
+> → 这是本批**唯一**的已知行为差异。差分探针不会写这种用例（官方那侧会崩，
+> 基线根本跑不出来）。
+
+> ⚠ **cluster 语义未在真实集群上验证**：线程块集群需要**计算能力 9.0+**，
+> 本机是 sm_89（RTX 4070 Laptop）→ **不支持**集群 → 这两个函数的返回值是
+> 退化值（0）。本批证明的是「**两侧行为一致**」，不是「集群语义正确」。
+> 要真正验证集群语义，需要一台 CC 9.0+ 的机器（已列入交付说明的请求项）。
+
+## A5. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/libcudart/runtime/runtime_occupancy.cc` | 4 个 occupancy 入口（自研）+ 驱动 API 的 dlsym + 解析逻辑 + 布局 static_assert |
+| `src/libcudart/runtime/runtime_occupancy.h` | 内部接口（观测钩子） |
+| `tests/unit/cudart/test_cudart_runtime_occupancy.cc` | 10 个用例（含与官方的逐位比对） |
+
