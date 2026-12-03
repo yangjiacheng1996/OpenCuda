@@ -126,7 +126,8 @@ def main(argv=None):
         fields = ["library", "soname", "symbol", "binding", "stage", "observed",
                   "calls", "owner", "notes"]
         with open(args.out, "w", encoding="utf-8", newline="") as fh:
-            writer = csv.DictWriter(fh, fieldnames=fields)
+            writer = csv.DictWriter(fh, fieldnames=fields,
+                                    lineterminator="\n")  # 仓库统一 LF
             writer.writeheader()
             for row in rows:
                 writer.writerow(row)
