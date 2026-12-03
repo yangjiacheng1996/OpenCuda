@@ -445,3 +445,299 @@ blockSize, dynamicSMemSize)` 那一组参数」—— **实测与事实不符**�
 | `src/libcudart/runtime/runtime_occupancy.h` | 内部接口（观测钩子） |
 | `tests/unit/cudart/test_cudart_runtime_occupancy.cc` | 10 个用例（含与官方的逐位比对） |
 
+---
+
+# 附加二节 · 「2D/3D 拷贝」这一族：从转发（W）变成自研（T）
+
+> 任务：`T-m7-runtime-memcpy-2d3d` · 登记 ID `SA-0032`
+> 分支：`13_0` · 基线：CUDA 13.0（官方 `libcudart.so.13`，sha256 `96c42e41…`）
+> 落点：`src/libcudart/runtime/runtime_memcpy_2d3d.cc` / `.h`
+> 实测环境：WSL2 Ubuntu-24.04 · CUDA 13.0（`/usr/local/cuda-13.0`）·
+> GPU RTX 4070 Laptop（sm_89）· 官方库 = **改名副本**（`libcudart.so.13.real`，
+> DT_SONAME 已改）· **未替换任何官方文件**。
+
+## B0. 这一批在解决什么
+
+这一族**只搬字节**，没有数值误差 → 验收判据是**字节级相等（含 padding）**。
+框架真的会用（PyTorch / TF 的 pinned-memory 传输、cuDNN / cuBLAS 的带步长拷贝）。
+
+| 符号 | 之前 | 之后 |
+| --- | --- | --- |
+| `cudaMemcpy2D` / `cudaMemcpy2DAsync` | W（转发） | **T（自研）** |
+| `cudaMemcpy2DFromArray` / `…Async` | W | **T** |
+| `cudaMemcpy2DToArray` / `…Async` | W | **T** |
+| `cudaMemcpy2DArrayToArray` | W | **T** |
+| `cudaMemcpy3D` / `cudaMemcpy3DAsync` | W | **T** |
+| `cudaMemcpy3DBatchAsync` | W | **T** |
+| `cudaMemcpy3DPeer` / `cudaMemcpy3DPeerAsync` | W | **T** |
+
+> ⚠️ **任务书写「13 个符号」，但它自己列出来的名字只有 12 个**；
+> `docs/callgraph/full_surface.csv` 里 libcudart 的这一族**非 `_ptds`/`_ptsz`
+> 变体**也正好是 12 个 → 以 **12** 为准。
+> `_ptds` / `_ptsz` 变体（各 12 个）按任务书 §七留给下一批。
+
+## B1. 官方实测行为（不是推测）
+
+实测环境同上；每一条都用**官方改名副本**实测得到，探针程序跑在官方
+`libcudart.so.13` 上（只链接，不替换任何文件）。
+
+### B1.1 `kind` 的取值（**与任务书 §3.1 写的不一样**）
+
+`cudaMemcpyKind`（`driver_types.h:1245`）：
+
+| 值 | 名称 | 任务书 §3.1 的说法 | 实测 |
+| --- | --- | --- | --- |
+| 0 | `cudaMemcpyHostToHost` | （未提） | **0** |
+| 1 | `cudaMemcpyHostToDevice` | 1 ✓ | 1 |
+| 2 | `cudaMemcpyDeviceToHost` | 2 ✓ | 2 |
+| 3 | `cudaMemcpyDeviceToDevice` | 3 ✓ | 3 |
+| 4 | `cudaMemcpyDefault` | 「4=HostToHost」✗ | **4 = Default（按指针推断）** |
+
+`kind` 越界（5 / 6 / 99 / -1）→ 官方返回 **21**（`cudaErrorInvalidMemcpyDirection`）。
+
+`kind` → 两侧的内存类型：
+
+| kind | 源 | 目的 |
+| --- | --- | --- |
+| HostToHost | HOST | HOST |
+| HostToDevice | HOST | DEVICE |
+| DeviceToHost | DEVICE | HOST |
+| DeviceToDevice | DEVICE | DEVICE |
+| Default | **按指针推断** | **按指针推断** |
+
+- 「kind 说了源是 DEVICE、但指针其实是宿主内存」→ 官方返回 **1**
+  （实测：kind=DeviceToHost 但 src 是宿主指针 → 1；kind=HostToDevice 但 dst 是宿主指针 → 1）
+  → 官方**信任 kind**，由**驱动**校验后回 1。
+- `Default` 的四种组合（host→host / host→dev / dev→host / dev→dev）官方**全部返回 0**。
+
+### B1.2 array 变体对 kind 更严
+
+| 调用 | 官方返回 |
+| --- | --- |
+| `cudaMemcpy2DToArray` kind=HostToDevice / DeviceToDevice / Default | 0 |
+| `cudaMemcpy2DToArray` kind=**HostToHost** / **DeviceToHost** | **21** |
+| `cudaMemcpy2DFromArray` kind=DeviceToHost / DeviceToDevice / Default | 0 |
+| `cudaMemcpy2DFromArray` kind=**HostToDevice** | **21** |
+| `cudaMemcpy2DArrayToArray` kind=DeviceToDevice / Default | 0 |
+| `cudaMemcpy2DArrayToArray` kind=**HostToHost** | **21** |
+
+→ 规则：**array 所在的那一侧必须是 device**。
+（ToArray 要求 kind 让「目的」是 device；FromArray 要求 kind 让「源」是 device；
+ArrayToArray 两边都是 device → 只接受 D2D / Default。）
+
+### B1.3 数组变体的单位：**字节**（不是元素）
+
+官方文档 `cuda_runtime_api.h:6023` 明确写 `width - Width of matrix transfer
+(columns in bytes)`、`wOffset - … (columns in bytes)`；`hOffset` / `height` 的
+单位是**行**。
+
+实测（float 数组，元素 4 字节）：`cudaMemcpy2DToArray(arr, wOffset=4, hOffset=2, …)`
+→ 标记落在 **row 2 / col 1**（= 4 字节 = 1 个 float）→ **wOffset 以字节计**。
+
+### B1.4 3D 的 `extent` / `pos` 单位随参与者变
+
+官方文档 `cuda_runtime_api.h:5499`：
+
+- **有 array 参与** → `extent` 以**那个 array 的元素**为单位；
+- **没有 array 参与** → `extent` 以 **unsigned char（字节）**为单位。
+
+实测：float 数组 + `extent.width=16` → 写了 **16 个 float**（= 64 字节）
+→ 运行时把「元素」换算成了字节再交给驱动（驱动的 `WidthInBytes` 是字节）。
+
+`srcPos` / `dstPos` 同理：
+
+- **指针侧** → 单位是字节；且**驱动拒绝非零的 `srcXInBytes` / `srcY`**
+  （实测 `CUresult=1`）→ 官方同样返回 1；
+- **array 侧** → 单位是该 array 的元素（要乘元素大小转成字节）；
+- `srcPos.z`（深度方向）非零是**允许**的（实测返回 0）。
+
+### B1.5 3D 的 `srcPtr.ysize` → 驱动的 `srcHeight`
+
+| 条件 | 官方返回 |
+| --- | --- |
+| `ysize >= extent.height` | 0 |
+| `ysize == 0` 且 `depth == 1` | 0（驱动文档：may be 0 if Depth==1） |
+| `ysize == 0` 且 `depth > 1` | **12**（`cudaErrorInvalidPitchValue`） |
+| `0 < ysize < extent.height` | **12** |
+
+`srcPtr.xsize` **完全被忽略**（0 / 256 / 999 都不影响结果）。
+
+### B1.6 3D 的字段互斥
+
+官方文档 `cuda_runtime_api.h:5476`：「must specify one of `srcArray` or `srcPtr`
+and one of `dstArray` or `dstPtr`. Passing more than one non-zero source or
+destination will cause `cudaMemcpy3D()` to return an error.」
+
+实测：两者同时非 0 → **1**；两者同时为 0 → 也是 **1**。
+
+### B1.7 默认流语义：**legacy**（不是 per-thread）
+
+> 这是本批**最容易做错**的一点（任务书 §3.4 / §4.1 第 2 条）。
+
+做法：在一个**阻塞流**上跑一个长时间占用的内核（自旋，**带全局写副作用**），
+再测「async 拷贝 + 事件同步」的耗时：
+
+| 场景 | 耗时 | 结论 |
+| --- | --- | --- |
+| 自旋内核单独 | 405.6 ms | 标尺 |
+| `stream = 0`（默认流） | **339.53 ms** | **被阻塞 → 串行 → legacy** |
+| `stream = cudaStreamPerThread` | **0.07 ms** | 不被阻塞 → per-thread |
+| `stream = cudaStreamLegacy` | **338.85 ms** | 被阻塞 → legacy |
+| 普通阻塞流（对照） | 0.06 ms | 不被阻塞 |
+
+交叉验证（确定性）：
+`cudaStreamBeginCapture(0)` → **900**（`cudaErrorStreamCaptureUnsupported`，
+legacy 流不允许被捕获）；`cudaStreamBeginCapture(cudaStreamPerThread)` → **0**。
+
+→ **实现把 `stream == 0` 映射成 `CU_STREAM_LEGACY(0x1)`**（不能直接传 0）。
+
+### B1.8 `cudaMemcpy3DBatchAsync` 的三条硬约束
+
+| 场景 | 官方返回 |
+| --- | --- |
+| 真实流 / `cudaStreamPerThread` | 0 |
+| **默认流（0）** | **1** |
+| **`cudaStreamLegacy`** | **1** |
+| 顶层 `flags != 0` | **1** |
+| `numOps == 0` | **1** |
+| `opList == NULL` | **1** |
+
+（官方文档亦然：`hStream - The stream to enqueue the operations in.
+Must not be default NULL stream.`）
+
+### B1.9 `cudaMemcpy3DPeer`
+
+`cudaMemcpy3DPeerParms` 里**没有 kind 字段** → 两侧的内存类型只能**按指针推断**。
+
+| 场景 | 官方返回 |
+| --- | --- |
+| 参数为 NULL | 1 |
+| `dstDevice = 7`（不存在） | **101**（`cudaErrorInvalidDevice`） |
+| 源是**宿主**指针、目的设备指针、`srcDevice == dstDevice == 0` | **1** |
+| 源与目的**都是设备**指针、`srcDevice == dstDevice == 0` | **0** |
+
+→ **peer 路径要求指针是设备内存**（比 1D 的 `cudaMemcpyPeer` 严：后者同设备返回 0）。
+→ 设备编号的校验**在**指针校验**之前**（`dstDevice=7` + 宿主源 → 101 而不是 1）。
+
+### B1.10 2D 的 pitch 检查与 NULL 句柄
+
+| 场景 | 官方返回 |
+| --- | --- |
+| `dpitch < width`（拷贝非空） | **12** |
+| `spitch < width`（拷贝非空） | **12** |
+| `dpitch < width` 但 `width == 0` 或 `height == 0` | 0（空拷贝不检查） |
+| `cudaMemcpy2DToArray` dst = NULL | **400**（`cudaErrorInvalidResourceHandle`） |
+| `cudaMemcpy2DFromArray` src = NULL | **400** |
+| `cudaMemcpy2DArrayToArray` src = NULL | **400** |
+| `cudaMemcpy2DArrayToArray` dst = NULL | **1**（不对称！实测如此） |
+| `cudaMemcpy2D` dst / src = NULL | 1 |
+
+## B2. CUDA 13.0 的驱动 API 形态（与老文档不同）
+
+⚠️ **驱动侧不再是标量参数，而是结构体指针**；也**没有 `kind`**：
+
+| runtime | 驱动（CUDA 13.0） |
+| --- | --- |
+| `cudaMemcpy2D(...)` | `cuMemcpy2D_v2(const CUDA_MEMCPY2D*)` |
+| `cudaMemcpy2DAsync(...)` | `cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D*, CUstream)` |
+| `cudaMemcpy2DFromArray` / `ToArray` / `ArrayToArray` | **驱动没有这三个** → 用 `memorytype = ARRAY` + `srcArray`/`dstArray` 表达 |
+| `cudaMemcpy3D(...)` | `cuMemcpy3D_v2(const CUDA_MEMCPY3D*)` |
+| `cudaMemcpy3DAsync(...)` | `cuMemcpy3DAsync_v2(const CUDA_MEMCPY3D*, CUstream)` |
+| `cudaMemcpy3DBatchAsync(...)` | `cuMemcpy3DBatchAsync_v2(size_t, CUDA_MEMCPY3D_BATCH_OP*, unsigned long long, CUstream)` |
+| `cudaMemcpy3DPeer(...)` | `cuMemcpy3DPeer(const CUDA_MEMCPY3D_PEER*)` |
+
+⚠️ **必须用 `_v2` 形态**：驱动同时导出 `cuMemcpy2D`（v1，字段是 `unsigned int`）
+与 `cuMemcpy2D_v2`（字段是 `size_t`）→ **用错会静默读到错位的字段**。
+
+驱动的 `CUmemorytype`（HOST=1 / DEVICE=2 / ARRAY=3 / UNIFIED=4）代替了
+runtime 的 `kind`；`CUDA_MEMCPY2D` / `CUDA_MEMCPY3D` 的
+`WidthInBytes` / `srcXInBytes` **一律是字节**。
+
+## B3. 实现方式（逐个）
+
+| 符号 | 实现方式 | 理由 |
+| --- | --- | --- |
+| `cudaMemcpy2D` | **自研（驱动 API）** | 官方就是 `cuMemcpy2D_v2` 的薄封装；字节级等价 |
+| `cudaMemcpy2DAsync` | **自研（驱动 API）** | 同上；默认流映射成 legacy（§B1.7） |
+| `cudaMemcpy2DFromArray` | **自研（驱动 API）** | 用 `memorytype = ARRAY` 表达 |
+| `cudaMemcpy2DFromArrayAsync` | **自研（驱动 API）** | 同上 |
+| `cudaMemcpy2DToArray` | **自研（驱动 API）** | 同上 |
+| `cudaMemcpy2DToArrayAsync` | **自研（驱动 API）** | 同上 |
+| `cudaMemcpy2DArrayToArray` | **自研（驱动 API）** | 两侧都是 ARRAY |
+| `cudaMemcpy3D` | **自研（驱动 API）** | 结构体**逐字段搬运**（`cudaMemcpy3DParms` ↔ `CUDA_MEMCPY3D`） |
+| `cudaMemcpy3DAsync` | **自研（驱动 API）** | 同上 |
+| `cudaMemcpy3DBatchAsync` | **自研（驱动 API）** | 操作数列表**逐字段搬运**（布局用 `static_assert` 钉死） |
+| `cudaMemcpy3DPeer` | **自研（驱动 API）** | device → primary context 用 `cuDevicePrimaryCtxRetain` 换算 |
+| `cudaMemcpy3DPeerAsync` | **自研（驱动 API）** | 同上 |
+
+### B3.1 驱动 API 全部 dlsym
+
+构建期**绝不**引用 `cuMemcpy*` —— 那会给产物新增 `NEEDED libcuda.so.1`
+→ 违反 ADR-002「产物不得 NEEDED 任何可被替换的库」。
+做法与 `src/kernels/gemm_launcher.cc`、`runtime_occupancy.cc` 相同：
+运行时 `dlopen("libcuda.so.1")` + `dlsym`，进程内只解析一次。
+
+### B3.2 结构体逐字段搬运（不直接强转指针）
+
+`cudaMemcpy3DParms` ↔ `CUDA_MEMCPY3D` 是「同一个东西的两种口味」，**字段宽度与
+偏移都可能不同** → 一律**逐字段搬**，并用 `static_assert(sizeof + offsetof)`
+把布局钉死（换 CUDA 版本时布局一漂就编译期报错）。
+
+`cudaMemcpy3DBatchOp` ↔ `CUDA_MEMCPY3D_BATCH_OP` 的布局**逐字段相同**
+（实测：gcc + `offsetof`），同样用 `static_assert` 钉死。
+
+### B3.3 array 的元素大小
+
+3D 的 `extent` / `pos` 在有 array 参与时以「array 元素」为单位 → 转成驱动的
+字节数时要乘元素大小。元素大小用**转发层**问官方那一份 `cudaArrayGetInfo`
+（`ResolveAs`，**不计入**转发层的调用计数）→ `x*y*z*w` 位（0 视为 1）。
+
+## B4. 验证
+
+| 验证 | 结果 |
+| --- | --- |
+| 12 个符号在产物里的绑定 | **各有一条 `T`**（`nm -D --defined-only` 实测） |
+| 生成的兜底桩文件里这 12 个符号 | **各 0 次** |
+| 产物里有没有 UND 的驱动符号 | **0 个**（`nm -D --undefined-only`） |
+| 产物 `DT_NEEDED` | 只有 `libstdc++` / `libgcc_s` / `libc` / `ld-linux` —— **没有 `libcuda.so.1`** |
+| libcudart 的 T/W | T **79**（原 66，+12 符号 +1 观测钩子）· W **346**（原 358，-12） |
+| 单元测试 | **274 通过 / 0 失败 / 2 跳过**（基线 260/0/2 → **+14 通过**；本文件 16 个用例） |
+| 官方 4 件 sha256 | **未变**（与 PM 基线逐字节一致） |
+
+单元测试清单（`tests/unit/cudart/test_cudart_runtime_memcpy_2d3d.cc`）：
+
+| 用例 | 判据 |
+| --- | --- |
+| `ProductExportsTwelveStrongDefinitions` | 12 个符号都 `STB_GLOBAL`（强定义，不是弱桩） |
+| `ProductHasNoLinkTimeDriverDependency` | 产物 `.dynsym` 里没有驱动符号的 UND 条目 |
+| `Memcpy2DBytesMatchOfficialExactly` | 9 组 (w/h/pitch/kind) 的目标缓冲区**逐字节相等**（含 padding） |
+| `Memcpy2DErrorPathsMatchOfficial` | 12 条错误路径的返回码**完全相等**（NULL / pitch / kind 越界 / kind 与指针类型不符） |
+| `Memcpy2DAsyncBytesMatchOfficialExactly` | async 版逐字节相等 |
+| `Memcpy2DArrayVariantsMatchOfficialExactly` | ToArray / FromArray / ArrayToArray 逐字节相等 |
+| `Memcpy2DArrayErrorPathsMatchOfficial` | array 变体的 kind 越界 / NULL 句柄 / 偏移越界：返回码完全相等 |
+| `Memcpy3DBytesMatchOfficialExactly` | 3D 拷贝逐字节相等 |
+| `Memcpy3DErrorPathsMatchOfficial` | NULL 参数 / kind 越界 / 字段互斥 / ysize 规则 / srcPos 偏移：返回码完全相等 |
+| `Memcpy3DWithArrayOperandMatchesOfficial` | 3D + array 操作数逐字节相等；并验证「extent 以数组元素为单位」（float 数组写 16 个 float） |
+| `Memcpy3DAsyncMatchesOfficial` | async 版逐字节相等 |
+| `Memcpy3DBatchAsyncMatchesOfficial` | 批量拷贝逐字节相等 + 5 条硬约束的错误码 |
+| `Memcpy3DPeerErrorPathsMatchOfficial` | peer 的 NULL 参数 / 不存在的设备 / 宿主指针 / 设备指针：返回码完全相等 |
+| `DefaultStreamIsLegacyNotPerThread` | **默认流必须是 legacy**：被阻塞流拖住（> 50 ms），per-thread 不被拖住（< 50 ms） |
+| `LocalImplementationIsUsed` | 观测钩子计数 +1 → 证明走的是**本地路径**而不是转发 |
+| `ProductSymbolBelongsToUsNotToOfficialCopy` | 产物里这 12 个符号的归属是**我们**，不是官方那一份 |
+
+## B5. 已知限制（如实记录）
+
+| 场景 | 说明 |
+| --- | --- |
+| **peer 拷贝的成功路径** | 本机只有 **1 张卡**（RTX 4070 Laptop）→ 无法开 peer access → **成功路径无法在本机验证**。本批证明的是「错误路径两侧完全一致」+「同设备的设备→设备拷贝两侧一致」。真正的跨卡 peer 拷贝需要一台多 GPU 机器（已列入交付说明的请求项）。 |
+| 3D + array 的元素大小 | 用官方 `cudaArrayGetInfo` 的 `x*y*z*w` 位数换算。对**压缩格式**（BC1/BC2/…）与 YUV 平面格式（NV12/P010/…），`cudaArrayGetInfo` 的 `x/y/z/w` 不代表真实的元素字节数 → 3D + 这类 array 的拷贝可能不正确（**未实测**）。 |
+
+## B6. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/libcudart/runtime/runtime_memcpy_2d3d.cc` | 12 个入口（自研）+ 驱动 API 的 dlsym + kind/memorytype 翻译 + 结构体逐字段搬运 + 布局 static_assert |
+| `src/libcudart/runtime/runtime_memcpy_2d3d.h` | 内部接口（观测钩子） |
+| `tests/unit/cudart/test_cudart_runtime_memcpy_2d3d.cc` | 16 个用例（含与官方的**逐字节**比对） |
+
+
