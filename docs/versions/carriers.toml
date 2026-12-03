@@ -1,0 +1,171 @@
+# OpenCuda · 承载库清单（单一事实来源）
+#
+# schema: opencuda/carriers/v1
+#
+# ── 这是什么 ────────────────────────────────────────────────────────────────
+#
+# 「承载（carrier）」= 我们**原地替换**、让框架加载到我们的实现的那些 `.so`。
+# 本文件列出**每一个**承载库的**全部**事实；构建脚本、转发层生成器、差分框架
+# 都从这里取（不再各自硬编码一份）。
+#
+# 人类 2026-12-03 决定：「承载清单是否数据化，由 PM 决定，最优决策优先」
+# → **决定：数据化**（ADR-007）。理由见那份 ADR。
+#
+# ── 加一个承载要做什么 ──────────────────────────────────────────────────────
+#
+#   1. 在下面加一个 `[carrier.<名字>]` 段；
+#   2. `src/<carrier 源码目录>/` 放实现；
+#   3. `tests/differential/cases/<differential>.json` 加差分用例（可选）。
+#
+#   工具侧**不用改**：CMakeLists / gen_forwarders.py / build.sh /
+#   prepare_real_libs.py / integration.sh 全部从本文件生成。
+#
+# ── 字段说明 ────────────────────────────────────────────────────────────────
+#
+#   soname            官方 soname（我们的产物用它占位；框架的 NEEDED 按它找我们）
+#   new_soname        **改名副本**的 soname（转发层 dlopen 的那个；必须 ≤ 原名长度）
+#   library_id        转发层里的库标识（forward_symbol.h 的 kMappings 用它）
+#   pip_path          pip 落位（相对 site-packages）；框架真正加载的那份
+#   source_dir        我们的实现源码目录（相对仓库根）
+#   export_patterns   我们的产物的**导出规则**（进版本脚本的 global:）
+#   hook_patterns     我们放行的**观测钩子**前缀（opencuda_*）
+#   prefixes          本库的符号前缀（转发层生成器按它筛官方导出表）
+#   excludes          本库**不**拥有的前缀（必须在 prefixes 之前排除）
+#   headers           要扫的**官方公开头文件**（只抄声明 —— 净室）
+#   header_include    头文件在哪：cuda = CUDA toolkit；cudnn = pip 包
+#   extra_includes    生成的 .cc 要额外 include 的头文件（**顺序不能换**）
+#   strip_static_inline  扫头文件前是否剥掉 static inline 定义
+#   use_decltype      生成的 Fn 类型用 decltype(&::sym) 还是手写原型
+#   differential      差分目标名（cudart / cublas / cudnn）
+#   kernels           这个产物是否装 src/kernels/ 的内核与启动器
+#   optional          官方库/头文件找不到时**整体跳过**这个产物（cuDNN 就是）
+#   sibling_globs     同目录的**兄弟子库**（dispatcher 型库靠 $ORIGIN 找它们）
+#   official_extra_paths  官方库的其它落位（apt 落位等；pip 优先）
+#
+# ⚠️ 改动本文件后，**必须**跑一次等价性校验：
+#      python3 tools/forward/carriers.py --check
+#    它会拿本文件与仓库里**现有**的硬编码值逐项比对（版本脚本的导出规则、
+#    build.sh 的产物表、prepare_real_libs 的改名表、转发层生成器的画像）
+#    —— 不一致就报错退出。
+
+schema = "opencuda/carriers/v1"
+
+
+[carrier.libcudart]
+soname = "libcudart.so.13"
+new_soname = "libcuRT.so.13"
+library_id = "libcudart"
+pip_path = "nvidia/cu13/lib"
+source_dir = "src/libcudart"
+export_patterns = ["cuda*", "__cuda*"]
+hook_patterns = ["opencuda_*"]
+prefixes = ["cuda", "__cuda"]
+excludes = []
+headers = [
+  "cuda_runtime_api.h",
+  "cuda_profiler_api.h",
+  "cuda_gl_interop.h",
+  "cuda_egl_interop.h",
+  "cuda_runtime.h",
+]
+header_include = "cuda"
+extra_includes = []
+strip_static_inline = false
+use_decltype = true
+differential = "cudart"
+kernels = false
+optional = false
+sibling_globs = []
+official_extra_paths = [
+  "/usr/local/cuda-13.0/targets/x86_64-linux/lib",
+  "/usr/local/cuda/lib64",
+]
+
+
+[carrier.cublas]
+soname = "libcublas.so.13"
+new_soname = "libcuBL.so.13"
+library_id = "cublas"
+pip_path = "nvidia/cu13/lib"
+source_dir = "src/libcudart/cublas"
+# ⚠️ `cublas[!L]*` 排除 cublasLt*、`cublasL[!t]*` 补回 cublasLt 家族里
+#    **不是** cublasLt 的那部分（官方 libcublas 导出 756 个里 cublasLt* 为 0）
+export_patterns = ["cublas[!L]*", "cublasL[!t]*"]
+# ⚠️ 与 libcublasLt 的产物**不能**导出同名钩子 → 收窄成 opencuda_cublas_*
+hook_patterns = ["opencuda_cublas_*"]
+prefixes = ["cublas"]
+excludes = ["cublasLt"]
+headers = ["cublas_api.h"]
+header_include = "cuda"
+extra_includes = ["cublas_api.h"]
+strip_static_inline = true
+use_decltype = false
+differential = "cublas"
+kernels = true
+optional = false
+sibling_globs = []
+official_extra_paths = [
+  "/usr/local/cuda-13.0/targets/x86_64-linux/lib",
+  "/usr/local/cuda/lib64",
+]
+
+
+[carrier.cublasLt]
+soname = "libcublasLt.so.13"
+new_soname = "libcuBLt.so.13"
+library_id = "cublasLt"
+pip_path = "nvidia/cu13/lib"
+source_dir = "src/libcudart/cublaslt"
+export_patterns = ["cublasLt*"]
+hook_patterns = ["opencuda_*"]
+prefixes = ["cublasLt"]
+excludes = []
+headers = ["cublasLt.h"]
+header_include = "cuda"
+extra_includes = ["cublasLt.h"]
+strip_static_inline = true
+use_decltype = false
+differential = "cublas"
+kernels = true
+optional = false
+sibling_globs = []
+official_extra_paths = [
+  "/usr/local/cuda-13.0/targets/x86_64-linux/lib",
+  "/usr/local/cuda/lib64",
+]
+
+
+[carrier.cudnn]
+soname = "libcudnn.so.9"
+new_soname = "libcuDN.so.9"
+library_id = "cudnn"
+pip_path = "nvidia/cudnn/lib"
+source_dir = "src/libcudart/cudnn"
+export_patterns = ["cudnn*"]
+hook_patterns = ["opencuda_cudnn_*"]
+prefixes = ["cudnn"]
+excludes = []
+headers = [
+  "cudnn.h",
+  "cudnn_backend.h",
+  "cudnn_ops.h",
+  "cudnn_cnn.h",
+  "cudnn_adv.h",
+  "cudnn_graph.h",
+  "cudnn_subquadratic_ops.h",
+]
+header_include = "cudnn"
+# ⚠️ **顺序不能换**：必须先 <cuda_runtime_api.h> 再 <cudnn.h>。
+#    cuDNN 的伞形头把 `#include <cuda_runtime_api.h>` 放在**自己的 extern "C" 里**
+#    → 不先 include 的话，CUDA 的声明会被塞进 extern "C"（多数无害，但会改变
+#    头文件自己声明的链接属性 → 行为依赖实现）。
+extra_includes = ["cuda_runtime_api.h", "cudnn.h"]
+strip_static_inline = true
+use_decltype = true
+differential = "cudnn"
+kernels = true
+optional = true
+# ⚠️ 官方 libcudnn.so.9 只有 129 KB —— 是个 **dispatcher 壳**，
+#    真正实现在 9 个兄弟子库里，靠 **$ORIGIN** 找（实测 9 个）。
+sibling_globs = ["libcudnn_*.so*"]
+official_extra_paths = []

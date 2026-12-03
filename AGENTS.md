@@ -726,8 +726,20 @@ library,symbol,calls,priority,dtypes,shapes,status,owner,impl_path,test_path,tol
 | 阶段 | 目标 | 完成判据 |
 | --- | --- | --- |
 | **阶段 1** | 把**已经是强符号（T）**的函数做扎实：行为对齐官方、差分覆盖、边界路径正确 | 每个 T 符号都有单测 + 差分用例，无已知行为差异 |
-| **阶段 2** | **全部 `libcudart`（cuda runtime）函数**由我们实现（T）—— runtime 是基座，不能漏任何基座函数 | `libcudart` 官方导出集里 `T` 占比 = 100%，且 `missing` = 0 |
-| **阶段 3** | 补齐**剩余 CUDA-X**（cuBLAS 家族 / cuDNN / cuFFT / cuSPARSE / cuSOLVER / cuRAND / NCCL …） | 每个承载库的官方导出集里 `T` 占比 = 100%，且 `missing` = 0 |
+| **阶段 2** | **全部 `libcudart`（cuda runtime）函数**由我们实现（T）—— runtime 是基座，不能漏任何基座函数 | **硬指标**：`missing = 0`（覆盖完整，任何程序都不会因缺符号而起不来）· **软指标**：`T` 占比尽量高 |
+| **阶段 3** | 补齐**剩余 CUDA-X**（cuBLAS 家族 / cuDNN / cuFFT / cuSPARSE / cuSOLVER / cuRAND / NCCL …） | 每个承载库的官方导出集里 `missing = 0`，且能自研的符号 `T` 占比尽量高 |
+
+> **阶段 2 的判据（人类 2026-12-03 确认）**：**(a) 覆盖 = 硬指标**（`missing = 0`），
+> **(b) 全自研 = 尽力目标**（`T` 占比尽量高）。
+> 理由（具体，不空泛）：`__cudaRegisterHostVar` / `__cudaRegisterUnifiedTable` 是
+> runtime **内部记账**接口 —— 不复刻 runtime 的托管内存表就等于**静默改变行为**，
+> 那比转发**更糟**（转发至少是官方的正确行为）；`cudaVDPAU*` 依赖宿主的 libvdpau。
+> → 其余大部分 runtime 函数（memory / stream / event / device / error / texture …）
+> 是**薄封装**，按 (b) 做没有障碍。
+
+**新增承载库的成本**（[ADR-007](docs/adr/ADR-007-承载清单数据化.md)）：
+**加一段 `[carrier.*]` 清单 + 放实现**即可 —— 承载库的全部事实集中在
+`docs/versions/carriers.toml`（共享规范），构建脚本与工具链都从它读。
 
 **执行纪律**：
 
