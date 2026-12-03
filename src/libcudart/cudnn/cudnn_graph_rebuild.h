@@ -161,6 +161,18 @@ struct ConvDesc {
   std::vector<int64_t> post_padding;           // CUDNN_ATTR_CONVOLUTION_POST_PADDINGS
   std::vector<int64_t> dilation;               // CUDNN_ATTR_CONVOLUTION_DILATIONS
   std::vector<int64_t> filter_stride;          // CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES
+
+  // 分组卷积的组数（**默认 1**）。
+  //
+  // ⚠️ **实测（cuDNN 9.24）**：backend API 的卷积描述符**没有** group 属性
+  //    （CUDNN_ATTR_CONVOLUTION_* 只有 COMP_TYPE / CONV_MODE / DILATIONS /
+  //    FILTER_STRIDES / POST_PADDINGS / PRE_PADDINGS / SPATIAL_DIMS），
+  //    plan JSON 的字段表里也没有 group（实测 cuDNN 库里的 JSON 键集合）。
+  //    分组卷积在 backend API 里表达成「多个卷积算子」。
+  //    → 所以这个字段在当前版本**永远是 1**；它存在只是为了让
+  //    「group != 1 就转发」这条判据**显式存在**，而不是靠「现在没有 group」
+  //    这个事实来兜底。**不要**用「C 与 K 的整除关系」去猜 group。
+  int64_t group_count = 1;
 };
 
 // 一个 conv forward 算子。
@@ -819,6 +831,17 @@ inline bool ParseConvForward(const JsonValue& node, ConvForwardOp* out, std::str
   }
   out->alpha = static_cast<float>(alpha);
   out->beta = static_cast<float>(beta);
+
+  // group（**可选**）：当前版本的 JSON 里**没有**这个字段（实测），
+  // 所以缺省就是 1。若将来出现了，就按它读 —— **不猜**。
+  int64_t group = 1;
+  if (ReadInt(node, "group", &group) || ReadInt(node, "groupCount", &group)) {
+    if (group < 1) {
+      *why = "conv op has invalid group count";
+      return false;
+    }
+    out->conv.group_count = group;
+  }
   return true;
 }
 
@@ -1095,6 +1118,41 @@ struct ExecuteOutcome {
   RebuiltGraph graph;
 };
 
+// 「读 plan JSON → 重建」这一段（**不转发**）。
+//
+// 生产路径（S2 起）需要「能自己算就不转发」，所以把这段单独拆出来；
+// ExecuteWithRebuild（下面是它）保持 S1 的语义（**总是**转发），
+// 现有单元测试覆盖的行为**一个比特都不变**。
+//
+// 注意：本函数**不做任何加锁**、也**不写任何全局状态** —— 它是纯函数式的。
+inline RebuildResult RebuildGraphFromPlan(void* plan, PlanJsonSource* source,
+                                          RebuiltGraph* out) {
+  RebuildResult result;
+  if (out == nullptr) {
+    result.reason = "null output";
+    return result;
+  }
+  *out = RebuiltGraph();
+
+  // ⚠️ 重建段包在 try 里：它只是**观测**，任何异常（含 bad_alloc）都不许
+  //    拦住后面的转发 —— 否则「重建失败」会变成「框架行为改变」。
+  try {
+    std::string json;
+    if (source != nullptr && source->ReadPlanJson(plan, &json)) {
+      out->json_bytes = json.size();
+      result = RebuildFromPlanJson(json, out);
+    } else {
+      result.ok = false;
+      result.reason = "plan json unavailable";
+    }
+  } catch (...) {
+    *out = RebuiltGraph();
+    result.ok = false;
+    result.reason = "exception while rebuilding";
+  }
+  return result;
+}
+
 // 决策链：读 plan JSON → 重建 → **总是**转发官方。
 //
 // 注意：本函数**不做任何加锁**（生产侧自己在观测钩子的回调里加锁），
@@ -1102,22 +1160,7 @@ struct ExecuteOutcome {
 inline ExecuteOutcome ExecuteWithRebuild(void* handle, void* plan, void* variant_pack,
                                          PlanJsonSource* source, ForwardExecute forward) {
   ExecuteOutcome outcome;
-  // ⚠️ 重建段包在 try 里：它只是**观测**，任何异常（含 bad_alloc）都不许
-  //    拦住下面的转发 —— 否则「重建失败」会变成「框架行为改变」。
-  try {
-    std::string json;
-    if (source != nullptr && source->ReadPlanJson(plan, &json)) {
-      outcome.graph.json_bytes = json.size();
-      outcome.rebuild = RebuildFromPlanJson(json, &outcome.graph);
-    } else {
-      outcome.rebuild.ok = false;
-      outcome.rebuild.reason = "plan json unavailable";
-    }
-  } catch (...) {
-    outcome.graph = RebuiltGraph();
-    outcome.rebuild.ok = false;
-    outcome.rebuild.reason = "exception while rebuilding";
-  }
+  outcome.rebuild = RebuildGraphFromPlan(plan, source, &outcome.graph);
   outcome.status = (forward != nullptr) ? forward(handle, plan, variant_pack)
                                         : kStatusInternalError;
   return outcome;

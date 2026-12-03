@@ -882,3 +882,225 @@ S1 用 plan 的 JSON 表示（405）能把**卷积参数**完整读回来，但*
 F.4.3 当时的结论是「必须改成记录式捕获，属架构级变更，须 PM 裁决」。
 本附录就是该裁决落地后的**实现说明**：**记录确实发生了，但行为一个比特都没变**
 （转发、返回值、官方对象内容都不动）。
+
+---
+
+## 附录 H · S2「自己算卷积」（SA-0029）
+
+> **追加于 2026-12-03**（任务 `T-m3-cudnn-conv-own`）。
+> 本附录只记录**本轮新增**的结论；F / G 的实测表不重复、也不重测。
+
+### H.1 这一轮做了什么
+
+`cudnnBackendExecute` 在「图重建成功 + 指针表可用 + 落在受支持子集内」时
+**不再转发官方**，而是用 **im2col + 现有 Kahan GEMM** 把卷积算出来写进 Y，
+然后返回 `CUDNN_STATUS_SUCCESS`；否则**原样转发官方**（永不崩）。
+
+| 组件 | 位置 | 性质 |
+| --- | --- | --- |
+| 卷积规划 + 判据 + im2col 下标公式 | `src/libcudart/cudnn/cudnn_conv_plan.h` | **纯逻辑、header-only、可单测** |
+| 执行侧（流 / 缓冲区 / im2col / GEMM） | `src/libcudart/cudnn/cudnn_conv_exec.{h,cc}` | 驱动 API |
+| im2col 内核 | `src/kernels/im2col_kernel.cu` | 只有 `__global__`（编成 PTX） |
+| im2col 启动器 | `src/kernels/im2col_launcher.{h,cc}` | 与 `gemm_launcher.cc` 同套路 |
+| 分派 + 观测钩子 | `src/libcudart/cudnn/cudnn_backend_execute.cc` | 强符号（签名一行） |
+
+### H.2 受支持子集（**每一条都显式检查**，不满足就转发）
+
+| # | 判据 | 不满足时的 `last_reason` |
+| --- | --- | --- |
+| 1 | 恰好一个卷积算子 | `conv_ops=N` |
+| 2 | 没有其它算子（pointwise 等 → 留给 S3） | `other_ops=N` |
+| 3 | `mode == CROSS_CORRELATION` | `mode=N` |
+| 4 | `group == 1` | `group=N` |
+| 4b | `beta == 0`（官方卷积的 in-place 累加语义；见 H.8） | `beta_unsupported` |
+| 5 | `dilation == {1,1}` | `dilation=a,b` |
+| 6 | 空间维 = 2 | `spatial_dims=N` |
+| 7 | 计算类型 = fp32 | `compute_type=N` |
+| 8 | X/W/Y 都是 fp32 | `dtype_x/w/y=N` |
+| 9 | X/W/Y 都是 4 维 | `ndim_x/w/y=N` |
+| 10 | X/W/Y 内存连续（`stride[i] == Π_{j>i} dim[j]`） | `stride_not_contiguous` |
+| 11 | W 的 C 与 X 一致 | `channel_mismatch` |
+| 12 | batch / K 一致 | `batch_mismatch` / `shape_mismatch` |
+| 13 | 输出尺寸与官方公式一致 | `shape_mismatch` |
+| 14 | 指针表可用且 X/W/Y 都能查到 | `ptr_unavailable` / `ptr_missing` / `ptr_null` |
+| 15 | 环境变量 `OPENCUDA_CUDNN_CONV != forward` | `env=forward` |
+| 16 | 自己算的过程中**任何一步**没出错 | `exec_failed:<原因>` |
+
+**group 的处理**：cuDNN 的 backend API **没有** group 属性（实测：
+`CUDNN_ATTR_CONVOLUTION_*` 只有 COMP_TYPE / CONV_MODE / DILATIONS /
+FILTER_STRIDES / POST_PADDINGS / PRE_PADDINGS / SPATIAL_DIMS），
+分组卷积在 backend API 里表达成「多个卷积算子」→ 已被判据 1 挡住。
+判据 4 仍然**显式存在**（`ConvDesc::group_count`，默认 1，JSON 里若出现
+`group` / `groupCount` 就按它读）—— **不用「C 与 K 的整除关系」去猜 group**。
+
+### H.3 实测数据（本轮**自己**测到的）
+
+**环境**：cuDNN 9.24（pip）· CUDA 13.0 · RTX 4070 Laptop（sm_89）· 驱动 617.14 ·
+gcc（WSL2 Ubuntu-24.04）· 分支 `13_0`。
+
+#### H.3.1 单元测试
+
+| 项 | 结果 |
+| --- | --- |
+| 基线（S1.5 之后） | 通过 197 · 失败 0 · 跳过 1 |
+| S2 交付时 | 通过 234 · 失败 0 · 跳过 1（+37：`CudnnConvPlan` 24 个 + `CudnnConvGpu` 13 个） |
+| **验收修正后（本节）** | **通过 239 · 失败 0 · 跳过 1**（再 +5：beta 拒绝 1 个 + 流三态 4 个） |
+
+`CudnnConvGpu` 那 13 个用例**真跑 GPU**（驱动 API + 我们自己的内核，
+**不碰官方 cuDNN、不替换任何库**），覆盖：im2col 内核单独比对、
+「im2col + GEMM」整链比对（与 CPU 参考**和**朴素直接卷积**双向**互证）、
+`alpha`/`beta`、batch>1、ViT patch embedding 形状、ResNet-50 stem 形状、
+缓冲区「换块」路径、以及「无当前上下文 → `kIm2ColNoContext`」。
+
+#### H.3.2 真实形状上的耗时量级
+
+用临时基准（**不入库**）跑「im2col + GEMM」整链，20 次取平均（RTX 4070 Laptop）：
+
+| 形状 | P×Q | J | PQ | col 缓冲区 | 耗时/次 |
+| --- | --- | --- | --- | --- | --- |
+| ResNet-50 stem `Conv2d(3,64,7,s2,p3)` 224→112 | 112×112 | 147 | 12544 | 7.03 MB | **0.292 ms** |
+| ResNet-50 layer1 `Conv2d(64,64,3,s1,p1)` 56→56 | 56×56 | 576 | 3136 | 6.89 MB | **0.343 ms** |
+| ResNet-50 layer2 `Conv2d(128,128,3,s2,p1)` 56→28 | 28×28 | 1152 | 784 | 3.45 MB | **0.568 ms** |
+| ResNet-50 layer3 `Conv2d(256,256,3,s2,p1)` 28→14 | 28×28 | 2304 | 784 | 6.89 MB | **1.096 ms** |
+| ResNet-50 layer4 `Conv2d(512,512,3,s2,p1)` 14→7 | 14×14 | 4608 | 196 | 3.45 MB | **2.014 ms** |
+| ViT-B/16 patch `Conv2d(3,768,16,s16,p0)` 224→14 | 14×14 | 768 | 196 | 0.57 MB | **0.342 ms** |
+
+* **col 缓冲区最大 7.03 MB**（任务书预估 ~7.2 MB，实测吻合）；
+* 一个 ResNet-50 形状分布的模型，卷积总耗时在**十几毫秒量级**
+  （逐层耗时见上表）。⚠️ **官方侧的耗时本轮没有实测**（那要替换官方库，
+  是 PM 的排他权）—— 所以这里**不给「快几倍」的结论**。定性地说：
+  im2col 把输入展开成 J×PQ，内存流量与 GEMM 的 K 维长度都变差，
+  **性能不是 M3 的验收项**。
+
+#### H.3.3 **本轮没有测**的（留给 PM 验收）
+
+⚠️ **真实框架流量（PyTorch / TF / JAX）本轮没有跑** —— 那需要替换官方库，
+是 PM 的排他权（AGENTS.md §1.8）。因此下列结论**尚未验证**：
+
+* ResNet-50 稳态一次推理是否 `own_count == 53` / `forward_count == 0`；
+* ViT-B/16 的 patch embedding 是否**真的**走 own；
+* 单层 `Conv2d(3,64,7,stride=2,padding=3)` 与官方 fp32 的逐元素差；
+* `OPENCUDA_CUDNN_CONV=forward` 的 A/B 对照。
+
+### H.4 观测钩子（`libcudnn.so.9` 导出，`opencuda_cudnn_*`）
+
+| 钩子 | 含义 |
+| --- | --- |
+| `opencuda_cudnn_conv_own_count` | 自己算成功并返回 SUCCESS 的次数 |
+| `opencuda_cudnn_conv_forward_count` | **转发官方**的次数（= 没有自己算成的次数） |
+| `opencuda_cudnn_conv_fail_count` | 尝试自己算但失败（因而回退转发）的次数 |
+| `opencuda_cudnn_conv_last_reason` | 最近一次「**不自己算**」的原因（每个分支都有可读原因） |
+| `opencuda_cudnn_conv_last_shape` | 最近一次**自己算**的形状摘要（一行、字段顺序固定） |
+| `opencuda_cudnn_conv_reset_stats` | 清零上面这些计数与摘要 |
+| `opencuda_cudnn_conv_stream_fallback_count` | 走「**真兜底**（`cudnnGetStream` 失败）→ 默认流 + 返回前同步」的次数。正常应为 **0** |
+| `opencuda_cudnn_conv_stream_default_count` | 拿到的是 **legacy 默认流**（`cudnnGetStream` 返回 `nullptr`）的次数。正常 = 卷积次数 |
+
+> `forward_count` 与 `fail_count` 是**包含关系**：`fail ⊂ forward`
+> （自己算失败时既记 fail 也转发）。
+> 形状摘要形如
+> `N=1 C=3 H=224 W=224 K=64 R=7 S=7 P=112 Q=112 sh=2 sw=2 ph=3 pw=3 dil=1,1 J=147 PQ=12544 alpha=1 beta=0`。
+
+### H.5 与官方的行为差异
+
+| 差异 | 量级 | 来源 |
+| --- | --- | --- |
+| **数值** | 官方可能走 TF32（PyTorch 默认 `allow_tf32=True`）→ 与我们的精确 fp32 天然差 ~1e-3 | **官方精度低于我们**；容差须由 PM 按「官方 vs 官方」的抖动实测确定 |
+| **数值（fp32 vs fp32）** | Kahan 补偿求和 → 与官方的差异 ≤ 1 ulp 量级 | 我们的 GEMM 内核比官方的顺序累加**更准** |
+| **性能** | **慢于官方**（本轮只测了我们自己的耗时，见 H.3.2；官方耗时未实测，不给倍数） | im2col 展开 + 无算子融合 |
+| **异步语义** | 与官方**完全一致**（异步）：只有「真的拿不到流」那条兜底路径才会在返回前同步 | 见 H.8 |
+
+### H.6 已知限制
+
+1. **真兜底路径会同步**：只有 `cudnnGetStream` **解析不到符号 / 返回错误**时
+   才退回默认流并**在返回前 `cuStreamSynchronize`**（那时我们不知道框架用
+   哪条流 → 可能竞态）。
+   ⚠️ `cudnnGetStream` 返回 `nullptr` **不是**「拿不到」→ 那是 legacy 默认流
+   → **不**同步（判据见 H.8）。
+   → `opencuda_cudnn_conv_stream_fallback_count` 观测真兜底（正常应为 **0**），
+   `opencuda_cudnn_conv_stream_default_count` 观测「拿到默认流」。
+2. **非对称填充不支持**：schema 4 的 JSON 只有一个 `pad` 数组 → 前后填充相同。
+   非对称填充在重建阶段就判失败 → 转发。
+3. **dilation 固定为 1**（实测三大框架都是 1；受支持子集明确排除其它值）。
+4. **group 卷积不支持**（见 H.2 的说明）。
+5. **融合算子不支持**：`other_ops` 非空就转发（JAX 的 conv+pointwise 属 S3）。
+6. **beta != 0 不支持**（见 H.8）：`beta != 0` 一律转发官方 → 「算到一半失败
+   再回退会让官方把 `beta*Y_old` 再叠一次」这个污染路径**已被彻底关掉**。
+7. **内存不回收**：col 缓冲区按上下文缓存、**只增不减**（换块时旧块要等到
+   引用计数归零才释放）→ 进程生命周期内最多留一块当前块 + 少量退休块。
+8. **1D / 3D 卷积不支持**（受支持子集要求 4 维张量）。
+
+### H.7 对既有文件的**增量**修改（便于 review）
+
+| 文件 | 改动 | 为什么 |
+| --- | --- | --- |
+| `src/libcudart/cudnn/cudnn_graph_rebuild.h` | `ConvDesc` 增加 `group_count`（默认 1）；JSON 的 `group`/`groupCount` 可选读取；抽出 `RebuildGraphFromPlan()`（`ExecuteWithRebuild` 改为调用它，**行为不变**） | 让「group != 1 就转发」这条判据**显式存在**；生产路径需要「重建但不转发」 |
+| `src/libcudart/cudnn/cudnn_conv_plan.h` | 新增 | 纯逻辑（判据 + 下标公式） |
+| `src/libcudart/cudnn/cudnn_conv_stream.h` | 新增（验收修正 1） | 纯逻辑：流的三态判据（可单测） |
+| `src/libcudart/cudnn/cudnn_conv_exec.{h,cc}` | 新增 | 执行侧 |
+| `src/libcudart/cudnn/cudnn_backend_execute.cc` | 分派改为「能自己算就自己算」+ 8 个新钩子 | 本任务主体 |
+| `src/kernels/im2col_kernel.cu` / `im2col_launcher.{h,cc}` | 新增 | im2col 内核 + 启动器 |
+| `tests/unit/cudnn/cudnn_conv_reference.h` | 新增 | CPU 参考实现（两个测试文件共用） |
+| `tests/unit/cudnn/test_cudnn_conv_plan.cc` | 新增（**29** 个用例，含验收修正后的 5 个） | 纯逻辑 |
+| `tests/unit/cudnn/test_cudnn_conv_gpu.cc` | 新增（13 个用例） | 真跑 GPU |
+
+⚠️ **任务书 §4.1 的骨架有一处编译不过**：`ConvPlan` 里 `w` 同时是
+「输入宽度（int64）」与「权重指针（`const float*`）」。本实现把**设备指针**
+的成员改名为 `x_ptr` / `w_ptr` / `y_ptr`，**数学定义（下标、尺寸公式、
+GEMM 的 m/n/k 与主序）一字未改**。
+
+### H.8 验收修正（PM 2026-12-03 · 修正 1 与修正 2）
+
+> 本节记录 PM 验收后**追加的两条判据**。H.1–H.7 的其它结论不变；
+> 受影响的三处（H.2 的判据表、H.4 的钩子表、H.6 的限制 1 与 6）已同步更正。
+
+#### H.8.1 修正 1：`nullptr` 是 **legacy 默认流**，**不**同步
+
+原来的实现把「`cudnnGetStream` 返回 `nullptr`」当成「拿不到流」→ 退回默认流
+**并在返回前同步**。PM 指出这是**误判**：`nullptr` 就是 legacy 默认流，
+**不是**「拿不到」。判据改成**三态**：
+
+| `cudnnGetStream` 的结果 | 语义 | 动作 |
+| --- | --- | --- |
+| SUCCESS 且返回**非空**流 | handle 绑定了**具体流**（PyTorch side stream 场景） | 用该流，**不**同步 |
+| SUCCESS 且返回 **`nullptr`** | handle 绑的是 **legacy 默认流**（stream 0） | 用默认流（`GemmProblem.stream = nullptr`），**不**同步 |
+| 解析不到符号 / 返回错误 | **真的拿不到** | 用默认流 + **返回前同步**（否则可能在别的流上被读 → 竞态） |
+
+**为什么 `nullptr` 不用同步**：
+
+1. legacy 默认流与其它 **blocking** 流之间有**隐式同步语义**，而框架在这个
+   场景下用的就是默认流（PyTorch 的 `current_stream`）→ 我们在默认流上排队
+   天然有序；
+2. **官方 Execute 在同一个 handle 上也是异步的** → 不同步才与官方语义**一致**
+   （同步反而把异步管线打断：每层卷积都等一次）。
+
+**落到代码**：判据是**纯函数** `DecideStream(getter_ok, handle_stream)`
+（`src/libcudart/cudnn/cudnn_conv_stream.h`，header-only → 可单测）；
+执行侧只负责「问官方要流」，然后把结果交给它决定用哪条流 / 要不要同步。
+
+**两个观测钩子必须分开**（混在一起 PM 就无法判断流处理对不对）：
+
+| 钩子 | 含义 | 正常值 |
+| --- | --- | --- |
+| `opencuda_cudnn_conv_stream_fallback_count` | 只数**真兜底**（getter 失败） | **0** |
+| `opencuda_cudnn_conv_stream_default_count` | 数「拿到的是 legacy 默认流」 | = 卷积次数 |
+
+#### H.8.2 修正 2：`beta != 0` → **不自己算**，直接转发
+
+官方卷积的语义是 `Y = alpha*conv(X,W) + beta*Y_old`（**in-place 累加**）。
+原实现用 GEMM 的 `C == D` 实现了它，但留了个隐患：若**算到一半**失败
+（例如第 2 个 batch 的 `cuLaunchKernel` 报错）再回退转发官方，官方会把
+`beta*Y_old` **再叠一次** —— 我们已经写进 Y 的那部分**被当成了 Y_old**
+→ Y 被污染，且**无法察觉**。
+
+**修法**（最省事、最安全）：`MakeConvPlan` 的受支持子集**加一条** ——
+`beta != 0` → **不满足受支持子集** → 直接转发官方，
+`last_reason = "beta_unsupported"`。
+
+* 实测三大框架的卷积 **beta = 0** → 这条判据**不影响**它们的流量；
+* 另一条路（把 beta 归一化成 0）会**改变语义** → **不采纳**；
+* 加这条之后，「可能算错」的路径被**彻底关掉**：官方转发是正确的结果。
+
+**落到代码**：`src/libcudart/cudnn/cudnn_conv_plan.h` 的 `MakeConvPlan()`
+（判据 4b，紧跟 `group` 之后）。
+
+
