@@ -664,3 +664,134 @@
 * 「官方边界行为」一节由**独立程序**（不挂探针）逐条触发得到；其中
   `cudnnBackendCreateDescriptor(TENSOR, NULL)` 会让官方**直接段错误** —— 这是实测事实，
   不是探针引入的。
+
+---
+
+## 附录 F · S1「图重建」的输入可行性实测（SA-0027）
+
+> **追加于 2026-12-02**（任务 `T-m3-cudnn-graph-rebuild`）。
+> 本附录只记录**实测结论**；测量程序是临时探针，不入库。
+
+### F.1 问题
+
+`cudnnBackendExecute` 收到的 `executionPlan` / `variantPack` 都是官方的**不透明**对象
+（描述符层全部转发官方，见 ADR-005）。S2 要自己算卷积，第一步必须
+**用公开 getter 把卷积参数读回来**，重建成我们自己的结构体。
+
+本附录回答一个问题：**附录 C 里那 36 个 core 属性，哪些能从「已 finalize 的官方描述符」读回？**
+
+### F.2 方法
+
+* 自建一张完整图：`TENSOR ×3`（X/W/Y）+ `CONVOLUTION` + `OPERATION_CONVOLUTION_FORWARD`
+  + `POINTWISE` + `OPERATION_POINTWISE` + `OPERATIONGRAPH` + `VARIANT_PACK`，
+  逐个 `cudnnBackendFinalize`（全部返回 0），再逐条 `cudnnBackendGetAttribute`。
+* **两段式读法**（这一点本身是坑）：先
+  `requestedElementCount = 0, array = NULL` 问条数（`elementCount` 出参），
+  再按条数取。直接给一个猜测的容量会得到 `BAD_PARAM_SIZE_INSUFFICIENT(2006)`。
+* 环境：cuDNN **9.24.0**（`cudnnGetVersion() = 92400`）· RTX 4070 Laptop（sm_89）· CUDA 13.0 · 驱动 617.14。
+* 同样的读法在**框架真实创建的** plan 上复核过（`LD_PRELOAD` 拦 `cudnnBackendExecute`，PyTorch 2.x）。
+
+### F.3 结果（`getattr` 两段式，全部在 finalize 之后）
+
+| 描述符 | 属性 | id | 结果 |
+| --- | --- | --- | --- |
+| TENSOR | `DATA_TYPE` | 901 | ✅ 1 |
+| TENSOR | `DIMENSIONS` | 902 | ✅ 4 |
+| TENSOR | `STRIDES` | 903 | ✅ 4 |
+| TENSOR | `UNIQUE_ID` | 906 | ✅ 1 |
+| TENSOR | `IS_VIRTUAL` | 907 | ✅ 1 |
+| TENSOR | `BYTE_ALIGNMENT` | 900 | ❌ `NOT_SUPPORTED(3000)` |
+| CONVOLUTION | `COMP_TYPE` | 100 | ✅ |
+| CONVOLUTION | `CONV_MODE` | 101 | ⚠️ 只能用 `CUDNN_TYPE_DATA_TYPE` 读（见 F.4.4） |
+| CONVOLUTION | `DILATIONS` | 102 | ✅ |
+| CONVOLUTION | `FILTER_STRIDES` | 103 | ✅ |
+| CONVOLUTION | `POST_PADDINGS` | 104 | ✅ |
+| CONVOLUTION | `PRE_PADDINGS` | 105 | ✅ |
+| CONVOLUTION | `SPATIAL_DIMS` | 106 | ✅ |
+| OP_CONV_FORWARD | `ALPHA` / `BETA` | 700 / 701 | ✅ |
+| OP_CONV_FORWARD | `CONV_DESC` / `W` / `X` / `Y` | 702–705 | ❌ `NOT_INITIALIZED(1001)` |
+| OP_POINTWISE | 全部（750–755） | | ❌ `NOT_SUPPORTED(3000)` |
+| POINTWISE | 全部（0–5） | | ❌ `NOT_SUPPORTED(3000)` |
+| OPERATIONGRAPH | `HANDLE` / `OPS` | 800 / 801 | ❌ `NOT_SUPPORTED(3000)` |
+| VARIANT_PACK | `UNIQUE_IDS` / `DATA_POINTERS` | 1000 / 1001 | ❌ `NOT_SUPPORTED(3000)` |
+| VARIANT_PACK | `WORKSPACE` | 1003 | ✅（PyTorch 的真实 plan 里是 `NULL`） |
+
+合计：**可读 14 / 读不到 21**。
+
+### F.4 结论
+
+**F.4.1 「顺着描述符链往下走」这条路走不通。**
+所有**指向另一个描述符**的属性（702–705、801）与所有**指针数组**（1000/1001）都读不回来。
+plan → engcfg → engine → graph → ops → op → tensor 这条链在第一步就断。
+
+**F.4.2 但有一条官方公开的替代通道：`CUDNN_ATTR_EXECUTION_PLAN_JSON_REPRESENTATION`（405）。**
+头文件原文是「The JSON representation of the serialized execution plan；serialization and
+deserialization can be done by getting and setting this attribute」（since 9.0.0），
+`attributeType = CUDNN_TYPE_CHAR`。实测在**框架真实创建的 plan** 上可读，`count = 1725` 字符，
+内容是**完整**的卷积图。S1 因此改读 JSON（架构不变：仍在 Execute 处读官方描述符、识别不出就转发）。
+
+实测的 JSON 形状（`schemaVersion: 4`）：
+
+```text
+{
+  "cudnnVersion": 92400,
+  "schemaVersion": 4,
+  "operationGraph": {
+    "finalizeMode": "CONV_FORWARD",          // 注意：在 operationGraph 里，不在顶层
+    "tensors": [ { "name": "<uid>", "dataType": "CUDNN_DATA_FLOAT", "dim": [...],
+                   "stride": [...], "isVirtual": false, "isByValue": false,
+                   "vectCount": 1, "vectDim": -1, "ptrAlignment": 32,
+                   "reordering": "CUDNN_TENSOR_REORDERING_NONE" } ],
+    "nodes":   [ { "operation": "CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR",
+                   "mode": "CUDNN_CROSS_CORRELATION", "mathPrec": "CUDNN_DATA_FLOAT",
+                   "alpha": 1.0, "beta": 0.0,
+                   "pad": [3,3], "stride": [2,2], "dilation": [1,1],
+                   "X": "120", "W": "119", "Y": "121" } ]
+  },
+  "GPUProfile": { ... },                       // 我们不读
+  "engine": { "engineId": 28, "smVersion": 890,
+              "knobChoices": { "CUDNN_KNOB_TYPE_TILE_SIZE": 3, "CUDNN_KNOB_TYPE_USE_TEX": 0 } }
+}
+```
+
+要点：
+
+* 张量的 `name` 就是**唯一 id 的字符串形式**（`"119"`/`"120"`/`"121"`），X/W/Y 用它交叉引用；
+* `pad` **只有一个数组**（schema 4）→ 对称填充。非对称填充若用「pre+post 拼接」表达，
+  长度校验会与 `stride`/`dilation` 不一致 → 我们的解析器直接判失败并转发（**不猜**）；
+* 这张图**没有** variant pack 的任何信息（见 F.4.3）。
+
+**F.4.3 指针表读不回来 —— 这是 S2 唯一的硬缺口。**
+`UNIQUE_IDS(1000)` / `DATA_POINTERS(1001)` 在 finalize 后的 variant pack 上返回
+`NOT_SUPPORTED(3000)`（任何 `requestedElementCount` 都失败）。JSON 里也没有指针。
+→ **S1 只能重建参数，拿不到设备地址**；要自己算卷积必须改成
+**记录式捕获**（在我们的 `cudnnBackendCreateDescriptor` / `SetAttribute` 处把
+uid→指针表存下来）—— 那是**架构级变更**（描述符层不再纯转发），**须 PM 裁决**。
+
+**F.4.4 一个官方怪癖：`CONVOLUTION_CONV_MODE`(101) 只能用 `CUDNN_TYPE_DATA_TYPE` 读。**
+逐个 `attributeType` 试读的结果：
+
+| attributeType | 结果 |
+| --- | --- |
+| `CUDNN_TYPE_DATA_TYPE`(1) | ✅ `cnt=1`，值 `1`（= `CUDNN_CROSS_CORRELATION`） |
+| `CUDNN_TYPE_CONVOLUTION_MODE`(7)（**文档上「应该」用的那个**） | ❌ `BAD_PARAM_ATTRIBUTE_TYPE(2010)` |
+| 其余 0/2–9 | ❌ `2010` |
+
+推测是官方 getter 的类型校验写错了（该属性枚举上确实是 `cudnnConvolutionMode_t`）。
+**不要据此推断其它属性也一样** —— 其余属性都按文档的类型可读。
+S1 不需要它（`mode` 从 JSON 的 `mode` 字段拿），记录在此以免后来者重复踩。
+
+### F.5 复现
+
+测量程序未入库（临时探针，只在 `/tmp` 下跑过）。复现要点：
+
+1. 官方 cuDNN 只在 pip 落位：`$HOME/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/{include,lib}`；
+2. **没有 `libcudnn.so` 软链** → `-lcudnn` 链接失败，必须直接写 `"$CUDNN/lib/libcudnn.so.9"`；
+3. 自建图读不到 405 以外的结构属性；要看**真实** plan 的 JSON 必须用 `LD_PRELOAD` 拦
+   `cudnnBackendExecute`（`dlsym(RTLD_NEXT, ...)`，第一次调用时读 405 再转发）；
+4. 官方 heuristic 结果在**自建**图上取不到（`ENGINEHEUR_RESULTS`：count query 返回 16，
+   但按任意 `requestedElementCount` fetch 都是 `got=0`）→ 自建 plan 无法 finalize，
+   只能用框架真实 plan 做测量。
+
+> ⚠️ 与 §E.4 一致：官方 heuristic 本身非确定 → **不要**把「两次运行的 plan JSON 不同」
+> 当成缺陷，那可能只是选了不同 engine。
