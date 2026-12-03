@@ -1073,6 +1073,12 @@ OpenCuda/
 - **禁止**用 PowerShell 的文本管道（`Get-Content` / `Set-Content` / `Out-File` 等）改**仓库里的文件**：
   它们按 ANSI 处理 UTF-8 → **中文行尾被吃掉、内容损坏**（实测：一次改写损坏 111 行、语法错误）。
   → 改仓库文件用 `edit` 工具，或在 **WSL 内**的脚本里改（`python3` / `sed` / `cat`）。
+- **禁止**压缩 / 精简 / 裁剪 `docs/callgraph/*.json`（约 14 MB，占仓库字节的 80%）：
+  它们是覆盖率矩阵的**原始证据**（`calls` / `dtypes` / `shapes` 的唯一可回溯来源），
+  且 `.interposer.json` 与 `.interposer.pre.json` **成对**才构成「稳态单次推理」的口径。
+  人类 2026-12-03 明确：「本项目价值很大，json 文件更可以证明本项目的价值，
+  如果连 1 分钟都不愿意等的人，不配 clone 本项目。」
+  → 详见 [`docs/callgraph/README.md`](docs/callgraph/README.md) 的同名小节。
 
 ### 8.3 构建与测试环境约定
 
