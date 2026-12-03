@@ -576,6 +576,96 @@ def _occupancy_launch_config(block_x: int = 128) -> CudaLaunchConfig:
     return cfg
 
 
+def _memcpy2d_fn(api: Api):
+    return api.fn(
+        "cudaMemcpy2D",
+        [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int],
+        ctypes.c_int,
+    )
+
+
+def case_memcpy2d_h2h(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy2D：宿主→宿主，kind=H2H(=0) → rc=0，且**拷贝的字节**逐字节相同。
+
+    这是本族唯一能同时验证「返回值」与「数据」的差分用例 → 字节比对是
+    **数据级**检查（拷错一个字节就会 FAIL）。
+    """
+    api.clear_last_error()
+    fn = _memcpy2d_fn(api)
+    pattern = bytes((i * 31 + 7) & 0xFF for i in range(256))
+    src = ctypes.create_string_buffer(pattern, len(pattern))
+    dst = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    rc = fn(dst, 64, src, 64, 64, 4, 0)   # w=64 h=4 pitch=64 kind=H2H
+    return [err("rc", rc), byt("dst", dst.raw[:256])]
+
+
+def case_memcpy2d_default_kind(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy2D：kind=Default(=4) → 由指针推断方向 → rc=0。
+
+    ⚠️ Default 只在支持统一虚拟寻址的系统上允许（本机支持）。
+    """
+    api.clear_last_error()
+    fn = _memcpy2d_fn(api)
+    pattern = bytes((i * 17 + 3) & 0xFF for i in range(256))
+    src = ctypes.create_string_buffer(pattern, len(pattern))
+    dst = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    rc = fn(dst, 64, src, 64, 64, 4, 4)   # kind=Default
+    return [err("rc", rc)]
+
+
+def case_memcpy2d_pitch_invalid(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy2D：dpitch < width → 官方返回 **12**（cudaErrorInvalidPitchValue）。
+
+    ⚠️ runtime **自己先查 pitch**（不是靠驱动报错）→ 错误码与驱动不同（驱动给 1）。
+    """
+    api.clear_last_error()
+    fn = _memcpy2d_fn(api)
+    src = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    dst = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    rc = fn(dst, 16, src, 16, 64, 4, 0)   # pitch(16) < width(64)
+    return [err("rc", rc)]
+
+
+def case_memcpy2d_null_dst(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy2D：dst = NULL → 官方返回 **1**（cudaErrorInvalidValue）。"""
+    api.clear_last_error()
+    fn = _memcpy2d_fn(api)
+    src = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    rc = fn(None, 64, src, 64, 64, 4, 0)
+    return [err("rc", rc)]
+
+
+def case_memcpy2d_kind_invalid(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy2D：kind 越界（99）→ 官方返回 **21**（cudaErrorInvalidValue）。"""
+    api.clear_last_error()
+    fn = _memcpy2d_fn(api)
+    src = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    dst = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    rc = fn(dst, 64, src, 64, 64, 4, 99)
+    return [err("rc", rc)]
+
+
+def case_memcpy2d_async_legacy_stream(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy2DAsync：stream=0 → 官方把它当 **legacy 默认流**（实测）→ rc=0。
+
+    ⚠️ 这一条**测不出流语义**（只测返回值）：流语义要靠「排队顺序」才能测，
+    已由单元测试 DefaultStreamIsLegacyNotPerThread 覆盖（自旋内核标尺）。
+    """
+    api.clear_last_error()
+    fn = api.fn(
+        "cudaMemcpy2DAsync",
+        [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p],
+        ctypes.c_int,
+    )
+    pattern = bytes((i * 13 + 5) & 0xFF for i in range(256))
+    src = ctypes.create_string_buffer(pattern, len(pattern))
+    dst = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    rc = fn(dst, 64, src, 64, 64, 4, 0, None)
+    return [err("rc", rc)]
+
+
 def case_occupancy_max_active_blocks_with_flags(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags：func=NULL → 98。
 
@@ -732,6 +822,14 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     # 「占用率查询」这一族（SA-0031）：只测 func=NULL 的错误路径 ——
     # 探针是 ctypes，拿不到 host stub（正常路径由单元测试与官方并排比对覆盖）
     "runtime.occupancy_max_active_blocks_with_flags": case_occupancy_max_active_blocks_with_flags,
+    # 「2D/3D 拷贝」这一族（SA-0032）：只测 2D —— 3D 的 parms 结构体布局不好在 ctypes 里复刻，
+    # 且 BatchAsync 不接受默认流、Peer 需要多卡 → 那两条留给单元测试（与官方并排、逐字节）
+    "runtime.memcpy2d_h2h": case_memcpy2d_h2h,
+    "runtime.memcpy2d_default_kind": case_memcpy2d_default_kind,
+    "runtime.memcpy2d_pitch_invalid": case_memcpy2d_pitch_invalid,
+    "runtime.memcpy2d_null_dst": case_memcpy2d_null_dst,
+    "runtime.memcpy2d_kind_invalid": case_memcpy2d_kind_invalid,
+    "runtime.memcpy2d_async_legacy_stream": case_memcpy2d_async_legacy_stream,
     "runtime.occupancy_available_dynamic_smem": case_occupancy_available_dynamic_smem,
     "runtime.occupancy_max_active_clusters": case_occupancy_max_active_clusters,
     "runtime.occupancy_max_potential_cluster_size": case_occupancy_max_potential_cluster_size,

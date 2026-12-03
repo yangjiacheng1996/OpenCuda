@@ -350,6 +350,91 @@
       ]
     },
     {
+      "id": "runtime.memcpy2d_h2h",
+      "symbol": "cudaMemcpy2D",
+      "title": "2D 拷贝：宿主→宿主，kind=H2H(=0)",
+      "purpose": [
+        "SA-0032：这一族改成了**自研**（走驱动 API cuMemcpy2D_v2，与官方同一条代码路径）。",
+        "本用例同时验证**返回值**与**数据**：拷贝后的字节必须与源 pattern 逐字节相同 →",
+        "拷错一个字节就 FAIL（数据级检查，不是只看 rc）。",
+        "⚠️ kind 的真实取值（PM 编译验证）：**H2H=0, H2D=1, D2H=2, D2D=3, Default=4**。"
+      ],
+      "tags": ["numeric", "bytes"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "dst", "kind": "bytes" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy2d_default_kind",
+      "symbol": "cudaMemcpy2D",
+      "title": "2D 拷贝：kind=Default(=4)，方向由指针推断",
+      "purpose": "Default 只在支持统一虚拟寻址的系统上允许（本机支持）→ 期望 rc=0。",
+      "tags": ["numeric", "edge_case"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy2d_pitch_invalid",
+      "symbol": "cudaMemcpy2D",
+      "title": "2D 拷贝：pitch < width → 12",
+      "purpose": [
+        "**实测**：官方在 pitch < width 时返回 **12**（cudaErrorInvalidPitchValue）。",
+        "⚠️ runtime **自己先查 pitch**（不靠驱动报错）→ 与驱动的 1 不同 → 必须逐位对齐。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 12,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy2d_null_dst",
+      "symbol": "cudaMemcpy2D",
+      "title": "2D 拷贝：dst = NULL → 1",
+      "purpose": "**实测**：官方返回 **1**（cudaErrorInvalidValue）。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy2d_kind_invalid",
+      "symbol": "cudaMemcpy2D",
+      "title": "2D 拷贝：kind 越界（99）→ 21",
+      "purpose": "**实测**：官方对越界的 kind 返回 **21**（cudaErrorInvalidValue）。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 21,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy2d_async_legacy_stream",
+      "symbol": "cudaMemcpy2DAsync",
+      "title": "2D 拷贝（异步）：stream=0 → 官方按 **legacy 默认流**处理",
+      "purpose": [
+        "**实测**：官方把 stream=0 当作 **legacy 默认流**（不是 per-thread）→ 我们的实现也必须这样。",
+        "⚠️ 本用例只测返回值（测不出排队顺序）；流语义由单元测试",
+        "`DefaultStreamIsLegacyNotPerThread`（自旋内核标尺）覆盖。"
+      ],
+      "tags": ["numeric", "async"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
       "id": "runtime.occupancy_max_active_blocks_with_flags",
       "symbol": "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
       "title": "占用率：查询每 SM 的最大活动块数（func=NULL 的错误路径）",
