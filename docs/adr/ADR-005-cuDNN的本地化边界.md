@@ -1,7 +1,9 @@
 # ADR-005 · cuDNN 的本地化边界（描述符层转发 + 只在 Execute 截胡）
 
 > 状态：**已确认**（人类 2026-12-02 确认采纳；PM 认可；依据见 `docs/cudnn-profile.md` §5.2 的实测）
-> 确认记录：`.harness/weekly_reports/2026-W49.md` §45
+> **修订 R1（2026-12-03，人类确认）**：描述符层允许**只读记录**（`SetAttribute` 抄变体包指针表），
+> 行为零改变 —— 起因是公开 getter 读不回指针（附录 F.4.3），详见 §3.0；确认记录见周报 §49
+> 确认记录：`.harness/weekly_reports/2026-W49.md` §45 · §49
 > 适用范围：`src/libcudart/cudnn/**`
 > 关联：ADR-001（转发层机制）· ADR-003（本地 GEMM 的语义边界）
 > 前置：SA-0023（第四个产物）· SA-0025（差分的 cuDNN 拓扑）· SA-0026（图使用画像）
@@ -36,12 +38,41 @@ SA-0026 的实测画像把这个决定**推翻**了。
 ## 3. 决策
 
 **描述符层全部转发给官方，只在 `cudnnBackendExecute` 截胡。**
+**（2026-12-03 修订：描述符层允许「只读记录」，见 §3.0 —— 实测驱动，行为零改变）**
 
 ```text
 框架 ──Create/Set/Get/Finalize/Destroy──→ 官方 cuDNN   （对象始终是官方的）→ 转发
+     │                                      └─ Set(VARIANT_PACK 指针表) 时抄一笔（只读，§3.0）
      └──→ 我们的 cudnnBackendExecute ──识别得出？──是──→ 自己算卷积
                                     └──否──→ 转发给官方 Execute（兜底）
 ```
+
+### 3.0 边界修订：描述符层允许「只读记录」（2026-12-03）
+
+S1 的实测把「只在 Execute 处截胡」这条**字面**边界顶开了，原因是一处公开 getter 缺口：
+
+* 自己算卷积，必须要 **X / W / Y 的显存地址**；
+* 官方 `cudnnBackendGetAttribute` 对变体包的
+  `CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS(1000)` / `DATA_POINTERS(1001)`，
+  在 **finalize 之后一律返回 `NOT_SUPPORTED(3000)`**（任何 `requestedElementCount` 都是）；
+* plan 的 JSON 表示（`405`）里有**完整的卷积图**，但**没有任何指针**
+  （实测见 `docs/cudnn-profile.md` 附录 F.4.3）。
+
+唯一可行路径：**框架把地址交到我们手上的那一刻，顺手抄一笔** ——
+框架每次卷积前都会 `SetAttribute(variantPack, DATA_POINTERS, …)`
+（PyTorch 实测 53 次 / 一次稳态推理，与 conv 层数相等）。
+
+修订后的边界 —— **行为零改变**：
+
+| 层 | 允许做什么 | 禁止做什么 |
+| --- | --- | --- |
+| 描述符层 | **只读记录**：`cudnnBackendSetAttribute` 处抄下 `VARIANT_PACK` 的 `1000/1001/1003`；`cudnnBackendDestroyDescriptor` 处清表 | 创建 / 替换 / 修改官方对象；改变任何返回值；伪造任何属性（`Get` 仍原样转发官方） |
+| `cudnnBackendExecute` | 读 plan JSON、重建参数、自己算（S2）；识别不出就转发 | —— |
+
+**为什么这不破坏 §3.1 的「崩溃风险为零」**：记录的是**我们自己的旁路表**，
+官方对象一个字节都没动，官方也永远不会看到我们的结构体 ——
+崩不崩仍只取决于官方自己。
+
 
 ### 3.1 为什么这条路更安全
 
@@ -67,7 +98,8 @@ SA-0026 的实测画像把这个决定**推翻**了。
 | 阶段 | 做什么 | 完成判据 |
 | --- | --- | --- |
 | S0 | 实测画像 | ✅ `docs/cudnn-profile.md` |
-| **S1** | **图重建器**：从官方描述符读出卷积参数（conv desc + 张量 + variant pack 指针表） | 三个框架的 execute 都能重建出与官方一致的卷积参数 |
+| **S1** | **图重建器**：从官方 plan 的 JSON 表示（`405`）读出卷积参数（conv desc + 3 个张量） | ✅ 三个框架的 execute 都能重建出与官方一致的卷积参数（PyTorch 稳态 53/53） |
+| **S1.5** | **指针表只读记录**（§3.0）：`SetAttribute` 抄 `VARIANT_PACK` 的 uid→地址，`DestroyDescriptor` 清表 | 三个框架的 execute 都能拿到**非空**且正确的 X/W/Y 地址 |
 | **S2** | **直通卷积 kernel**（fp32，NCHW + NHWC，**stride 1/2/16 · pad 0/1/3 · dilation 1**，取自实测画像；路线 = **im2col + 复用现有 Kahan GEMM**） | 与官方 cuDNN 的输出在**约定容差**内一致 |
 | **S3** | 接上 JAX 的**融合**（conv + 3 个 pointwise） | 融合图也算对 |
 | **S4** | 收尾：workspace / stream / 多流 / 错误码透传 | 框架端到端跑通 |
