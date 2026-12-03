@@ -641,11 +641,20 @@ if(OPENCUDA_MODE STREQUAL "ours")
 "${OPENCUDA_CUDNN_SONAME} {
   global:
     cudnn*;
-    opencuda_*;
+    opencuda_cudnn_*;
   local:
     *;
 };
 ")
+
+  # ⚠️ **为什么这里的 `opencuda_*` 收窄成 `opencuda_cudnn_*`**（与 libcublas 同一理由）：
+  #   M3 · S2 起 libcudnn.so.9 也要装 `src/kernels/`（im2col + Kahan GEMM），
+  #   于是 `gemm_launcher.cc` 的文件作用域钩子 `opencuda_gemm_fp32_launch_count`
+  #   会同时出现在 libcublasLt.so.13 与 libcudnn.so.9 里 → 两个产物导出同名符号
+  #   → 体检「导出符号集两两交集」判 FAIL（实测就是这条先炸的）。
+  #   → 每个产物只放行自己那侧的钩子：cuDNN 侧全部是 `opencuda_cudnn_*`
+  #     （实测 8 个），共享的内核钩子不再从 cuDNN 导出。
+  #   cuDNN 自己的「自算卷积」观测用 §4.4 的 `opencuda_cudnn_conv_*` 钩子，够用。
 endif()
 
 # ── 共享库（本实现）───────────────────────────────────────────────────────────
@@ -724,14 +733,20 @@ if(OPENCUDA_MODE STREQUAL "ours")
     ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
 
   # ── 第四个产物：libcudnn.so.9 ─────────────────────────────────────────────
-  # ⚠️ **不装内核**：内核只进 cuBLAS 与 cuBLASLt 两个产物；cuDNN 侧的内核
-  #    是下一阶段的事（描述符模型 + 我们自己算卷积）。
+  # ⚠️ **装内核**（M3 · S2 起）：cuDNN 侧自己算卷积走「im2col + Kahan GEMM」，
+  #    两者都是 `src/kernels/` 里的内核 → 必须把 PTX 头与主机侧启动器一起链进来，
+  #    否则 libcudnn.so.9 里没有 `LaunchGemmFp32` / `LaunchIm2Col`。
+  #
+  #    代价与 cuBLAS 两个产物一样：`src/kernels/*.cu` 的 PTX 会**各嵌一份**
+  #    （三个 .so 各一份）。M3 之后若嫌大，再改成精确列表 —— 现在按「同一套内核
+  #    服务所有产物」处理，避免每个产物各维护一份文件清单。
   #
   # ⚠️ **可选产物**：cuDNN 的头文件 / 官方库找不到时**整体跳过**（见上面
   #    OPENCUDA_HAVE_CUDNN）—— 不影响另外三个产物。
   if(OPENCUDA_HAVE_CUDNN)
     opencuda_add_product(opencuda_cudnn "${OPENCUDA_CUDNN_SONAME}" "${_oc_version_script_cudnn}"
-      ${OPENCUDA_CUDNN_SOURCES} ${OPENCUDA_GENERATED_CUDNN_SOURCES})
+      ${OPENCUDA_CUDNN_SOURCES} ${OPENCUDA_GENERATED_CUDNN_SOURCES}
+      ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
     # cuDNN 的头文件目录**只给 cuDNN 产物**（它的兜底桩 include <cudnn.h>）。
     # cuDNN 的头不在 CUDA toolkit 里 → 必须单独加（否则 <cudnn.h> 找不到）。
     target_include_directories(opencuda_cudnn PUBLIC "${OPENCUDA_CUDNN_INCLUDE_DIR}")
