@@ -312,14 +312,14 @@
     {
       "id": "runtime.vdpau_get_device",
       "symbol": "cudaVDPAUGetDevice",
-      "title": "VDPAU：取设备（无 libvdpau 环境）",
+      "title": "（官方实测 rc=1 cudaErrorInvalidValue）VDPAU：取设备（无 libvdpau 环境）",
       "purpose": [
         "同上一条：**官方有、我们没有兜底**的符号。VDPAU 是已废弃的 Linux 显示 API，",
         "官方在无 libvdpau 环境下的行为必须**逐位一致**（错误码 exact）。"
       ],
       "tags": ["error_code", "edge_case"],
-      "expect": "success",
-      "expect_error_code": 0,
+      "expect": "error",
+      "expect_error_code": 1,
       "checks": [
         { "name": "rc", "kind": "error_code" },
         { "name": "device", "kind": "numeric" }
@@ -328,11 +328,11 @@
     {
       "id": "runtime.vdpau_set_device",
       "symbol": "cudaVDPAUSetVDPAUDevice",
-      "title": "VDPAU：设置设备（无 libvdpau 环境）",
+      "title": "（官方实测 rc=708 cudaErrorSetOnActiveProcess）VDPAU：设置设备（无 libvdpau 环境）",
       "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
       "tags": ["error_code", "edge_case"],
-      "expect": "success",
-      "expect_error_code": 0,
+      "expect": "error",
+      "expect_error_code": 708,
       "checks": [
         { "name": "rc", "kind": "error_code" }
       ]
@@ -340,11 +340,11 @@
     {
       "id": "runtime.vdpau_register_output_surface",
       "symbol": "cudaGraphicsVDPAURegisterOutputSurface",
-      "title": "VDPAU：登记输出 surface（无 libvdpau 环境）",
+      "title": "（官方实测 rc=201 cudaErrorDeviceUninitialized）VDPAU：登记输出 surface（无 libvdpau 环境）",
       "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
       "tags": ["error_code", "edge_case"],
-      "expect": "success",
-      "expect_error_code": 0,
+      "expect": "error",
+      "expect_error_code": 201,
       "checks": [
         { "name": "rc", "kind": "error_code" }
       ]
@@ -352,11 +352,11 @@
     {
       "id": "runtime.vdpau_register_video_surface",
       "symbol": "cudaGraphicsVDPAURegisterVideoSurface",
-      "title": "VDPAU：登记视频 surface（无 libvdpau 环境）",
+      "title": "（官方实测 rc=201 cudaErrorDeviceUninitialized）VDPAU：登记视频 surface（无 libvdpau 环境）",
       "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
       "tags": ["error_code", "edge_case"],
-      "expect": "success",
-      "expect_error_code": 0,
+      "expect": "error",
+      "expect_error_code": 201,
       "checks": [
         { "name": "rc", "kind": "error_code" }
       ]
