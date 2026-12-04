@@ -12,12 +12,12 @@
 
 | 指标 | 值 |
 | --- | --- |
-| libcudart | **T 110 / W 312 / missing 0**（官方导出 422） |
-| 四库合计 | T **124** · W 1114 · missing 356 |
-| 已实现率（官方导出里我们自己有实现的） | **7.8%** |
+| libcudart | **T 129 / W 293 / missing 0**（官方导出 422） |
+| 四库合计 | T **143** · W 1095 · missing 356 |
+| 已实现率（官方导出里我们自己有实现的） | **9.0%** |
 | 兜底覆盖率（含转发） | 77.7% |
-| 单元测试 | **342 / 0 / 2** |
-| 差分 | cudart **56 条用例（112/112）· 274/274** · cuBLAS 47/47·411 · cuDNN 14/14·185 |
+| 单元测试 | **352 / 0 / 2** |
+| 差分 | cudart **87 条用例（174/174）· 348/348** · cuBLAS 47/47·411 · cuDNN 14/14·185 |
 
 > ⚠️ **「T」只表示「我们有强定义」**，**不表示「我们自研了算法」**。
 > 少数 `T` 是「强定义 + 内部转发官方」（如 `__cudaRegisterHostVar`、10 个 `_ptds`）→
@@ -31,8 +31,9 @@
 | **A2** | PyTorch 导入但本次捕获路径未调用的 7 个 | 7 | ⏳ 待派 | — | — |
 | **B** | `_ptsz` / `_ptds` 默认流变体（第一批） | 26 | ✅ **done** | `docs/agents/taskbooks/SA-0034.md` | SA-0034 |
 | **B2** | 剩余 42 个变体（**基名未自研 → 等基名**） | 42 | ⏳ 等基名 | — | — |
-| **C** | stream / launch / dispatch / event | 19 | 🔄 **doing** | `docs/agents/taskbooks/SA-0036.md` | SA-0036 |
-| **D** | P2P + IPC（多卡 / 多进程部署刚需） | 9 | ⏳ 待派 | — | — |
+| **C** | stream / launch / dispatch / event | 19 | ✅ **done** | `docs/agents/taskbooks/SA-0036.md` | SA-0036 |
+| **D** | IPC（跨进程句柄）+ P2P（多卡对等访问） | 10 | 🔄 **doing** | `docs/agents/taskbooks/SA-0037.md` | SA-0037 |
+
 | **E** | mempool / array / 拷贝剩余 / device / 指针属性 / external / library | ≈100 | ⏳ 待派 | — | — |
 | **F** | logs / profiler（只转发） | 7 | ⏳ 待派 | — | — |
 | **永久转发** | `__cuda*`(10) + EGL/GL(29) + 纹理对象(8) | 47 | ⏳ **逐个记原因** | — | — |
@@ -46,6 +47,7 @@
 | A1 | `docs/reports/cuda-graph-analysis.md` §8「批次 A1」 |
 | B（26 个） | `docs/runtime-surface.md` §C8（**官方改名表** = 权威清单，PTDS 15 + PTSZ 53 = **68 个变体**） |
 | C（19 个） | `docs/reports/batch-c-driver-mapping.md`（**含驱动映射与三个已知陷阱**） |
+| D（10 个） | `docs/agents/taskbooks/SA-0037.md` §八（IPC 句柄宽度已用 nvcc 实测；**libcuda 里没有 `cuDeviceEnablePeerAccess`**） |
 
 ## 3. 已经踩过的坑（**别再踩**）
 
@@ -65,6 +67,13 @@
 | 10 | **差分的全部用例在同一个进程里跑** | 会改状态的用例**必须自清理** |
 | 11 | **`cudaGetLastError()` 不反映驱动直通的失败** | 框架**必须看返回值** |
 | 12 | **签名必须写在一行** | `gen_forwarders.py` 靠行扫描识别强定义 → 多行会被当成「没实现」→ 又生成一份弱桩 |
+| 13 | **联合体出参要「按 attr 挑成员」搬** | `cudaStreamAttrValue` 的所有成员都从偏移 0 开始 → "
+逐个赋值会**互相覆盖**；而且**官方只写 28 字节、驱动写 32** → 直接把调用方缓冲区交给驱动就**多写 4 字节** |
+| 14 | **驱动符号要查 `libcuda` 的**真实导出表** | `cuDeviceEnablePeerAccess` / `cuDeviceDisablePeerAccess` **根本没导出**（只有 context 级的 `cuCtxEnablePeerAccess`）→ "
+runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
+| 15 | **IPC 句柄内容是实现定义的** | 句柄是 64 字节不透明数组，但内容含 UUID / 随机量 → 官方 vs 我们的句柄字节**必然不同** → "
+只能比**行为**（能开/能关）与长度 |
+| 16 | **`cudaStreamAttachMemAsync` 只挂**托管内存** | 实测：托管内存 → 0；设备 / 固定页宿主 / 可分页宿主内存 → **1** |
 
 ## 4. 下一批的**事实底稿**在哪（省得从零查）
 
