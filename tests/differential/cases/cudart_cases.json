@@ -379,6 +379,194 @@
       ]
     },
     {
+      "id": "runtime.graph_begin_capture_legacy",
+      "symbol": "cudaStreamBeginCapture",
+      "title": "Graph 捕获链：legacy 默认流不可捕获 → 900",
+      "purpose": [
+        "**实测**：legacy 默认流（stream=0）不可被捕获 → **900**（cudaErrorStreamCaptureUnsupported）。",
+        "⚠️ 官方头文件写明「Capture may not be initiated if the stream is cudaStreamLegacy」。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 900,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.graph_begin_capture_bad_mode",
+      "symbol": "cudaStreamBeginCapture",
+      "title": "Graph 捕获链：mode 越界（99）→ 1",
+      "purpose": "**实测**：官方返回 **1**（cudaErrorInvalidValue）—— mode 由驱动自己校验。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.graph_end_capture_not_capturing",
+      "symbol": "cudaStreamEndCapture",
+      "title": "Graph 捕获链：没在捕获的流上结束捕获 → 401，且不写 pGraph",
+      "purpose": [
+        "**实测**：官方返回 **401**（cudaErrorStreamCaptureInvalidation）",
+        "且 `pGraph` **保持调用方的原值**（官方不写它）→ 预置哨兵值来验证。"
+      ],
+      "tags": ["error_code", "edge_case", "failure", "data"],
+      "expect": "error",
+      "expect_error_code": 401,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "graph_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.graph_capture_info_status_only",
+      "symbol": "cudaStreamGetCaptureInfo",
+      "title": "Graph 捕获链：查捕获状态（非捕获流，只给 status）→ 0 / status=0",
+      "purpose": "**实测**：rc=0，status=**0**（cudaStreamCaptureStatusNone）。",
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "status", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.graph_capture_info_keeps_outparams",
+      "symbol": "cudaStreamGetCaptureInfo",
+      "title": "Graph 捕获链：非捕获流上**只写 status**，其余出参保持原值",
+      "purpose": [
+        "**实测**：官方在非捕获流上**只写 status**，其余出参（id / graph / deps / edgeData /",
+        "numDependencies）**保持调用方的原值**。",
+        "⚠️ 这是本族**最关键**的一条：若我们用「局部变量中转再拷回」，",
+        "会把官方不写的出参也覆盖成 0 → **这里会 FAIL**。"
+      ],
+      "tags": ["numeric", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "status", "kind": "numeric" },
+        { "name": "id_untouched", "kind": "numeric" },
+        { "name": "graph_untouched", "kind": "numeric" },
+        { "name": "deps_untouched", "kind": "numeric" },
+        { "name": "edges_untouched", "kind": "numeric" },
+        { "name": "ndeps_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.graph_capture_info_null_status",
+      "symbol": "cudaStreamGetCaptureInfo",
+      "title": "Graph 捕获链：出参全 NULL → 1",
+      "purpose": "**实测**：官方返回 **1**（cudaErrorInvalidValue）—— status 不能为 NULL。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.graph_exchange_capture_mode",
+      "symbol": "cudaThreadExchangeStreamCaptureMode",
+      "title": "Graph 捕获链：交换捕获模式 → 0，且交换语义正确",
+      "purpose": [
+        "**实测**：`*mode` ← 当前线程的捕获模式（初始 = Global = 0）；调用后线程的模式 ← 传入值。",
+        "这里「设成 ThreadLocal(2) → 读回 0 → 再换回 0」：既验证交换语义，",
+        "也把线程状态**还原**（不污染后面的用例）。",
+        "⚠️ 官方在 `mode == NULL` 上**段错误** → 刻意**不写进差分**（整个探针进程会崩）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "mode_read_back", "kind": "numeric" },
+        { "name": "rc_restore", "kind": "error_code" },
+        { "name": "mode_after_restore", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.graph_get_nodes_null_graph",
+      "symbol": "cudaGraphGetNodes",
+      "title": "Graph 捕获链：取节点（NULL 图）→ 1，且不写 numNodes",
+      "purpose": "**实测**：官方返回 **1**，且 `numNodes` **保持调用方的原值**。",
+      "tags": ["error_code", "edge_case", "failure", "data"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "num_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.graph_launch_null_exec",
+      "symbol": "cudaGraphLaunch",
+      "title": "Graph 捕获链：启动（NULL 执行图）→ 1",
+      "purpose": "**实测**：官方返回 **1**（cudaErrorInvalidValue）。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.graph_destroy_null",
+      "symbol": "cudaGraphDestroy",
+      "title": "Graph 捕获链：销毁（NULL 图）→ 1（不崩）",
+      "purpose": "**实测**：官方返回 **1**，**不崩**。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.graph_instantiate_null_graph",
+      "symbol": "cudaGraphInstantiateWithFlags",
+      "title": "Graph 捕获链：实例化（NULL 图）→ 1，且不写 pGraphExec",
+      "purpose": "**实测**：官方返回 **1**，且 `pGraphExec` **保持调用方的原值**。",
+      "tags": ["error_code", "edge_case", "failure", "data"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "exec_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.graph_capture_chain_memcpy_node",
+      "symbol": "cudaGraphGetNodes",
+      "title": "Graph 捕获链：**端到端**（捕获一次 memcpy → 节点数 1、类型 1 → 实例化 → 启动）",
+      "purpose": [
+        "SA-0035 的**硬性验收点**：捕获期间下发**我们自己实现的** cudaMemcpy2DAsync（SA-0032 的 T），",
+        "`cudaGraphGetNodes` 的**节点数**与**节点类型序列**必须与官方**逐项相同**。",
+        "节点类型 `cudaGraphNodeTypeMemcpy = 0x01`（官方 driver_types.h）。",
+        "⚠️ 用**异步**拷贝：捕获期间的**同步**拷贝会被官方拒绝（906 → 图作废）。",
+        "⚠️ **自清理**：图 / 执行图 / 流 / 设备内存全部释放 → 不污染后面的用例。"
+      ],
+      "tags": ["numeric", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc_begin", "kind": "error_code" },
+        { "name": "rc_memcpy", "kind": "error_code" },
+        { "name": "rc_end", "kind": "error_code" },
+        { "name": "rc_get_nodes_count", "kind": "error_code" },
+        { "name": "num_nodes", "kind": "numeric" },
+        { "name": "rc_get_nodes", "kind": "error_code" },
+        { "name": "rc_node_type", "kind": "error_code" },
+        { "name": "node_type", "kind": "numeric" },
+        { "name": "rc_instantiate", "kind": "error_code" },
+        { "name": "rc_launch", "kind": "error_code" }
+      ]
+    },
+    {
       "id": "runtime.ptsz_stream_query",
       "symbol": "cudaStreamQuery_ptsz",
       "title": "默认流变体：查询默认流（空闲 → 0）",

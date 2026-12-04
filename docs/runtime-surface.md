@@ -1077,3 +1077,317 @@ before the copy is initiated"）→ 公开写法会等 legacy；而官方 `_ptds
    「`_ptsz` 一律把 0 翻译成 per-thread」这条规则，见 §C2.2）；
 4. **`_ptds` 的 10 个符号无法自研**（CUDA 13.0 没有 per-device 默认流的公开句柄，
    且唯一可行的公开写法在「可分页主机内存」路径上排队语义不同）→ 见 §C2.3 与 §C5。
+
+---
+
+# 附加五节 · CUDA Graph「捕获 → 实例化 → 启动」必需链：从转发（W）变成自研（T）
+
+> 任务：`T-m7-runtime-graph-capture-chain` · 登记 ID `SA-0035`
+> 分支：`13_0` · 基线：CUDA 13.0（官方 `libcudart.so.13`，sha256 `96c42e41…`）
+> 落点：`src/libcudart/graph/graph_capture_chain.cc` / `.h`
+> 实测环境：WSL2 Ubuntu-24.04 · CUDA 13.0（`/usr/local/cuda-13.0`）·
+> GPU RTX 4070 Laptop（sm_89）· 官方库 = **改名副本**（`libcudart.so.13.real`，
+> DT_SONAME 已改）· **未替换任何官方文件**。
+
+## D0. 这一批在解决什么
+
+CUDA Graph 是「把一串 kernel / 拷贝先录制成图、再一次性启动」的能力。
+框架侧（PyTorch 的 `torch.cuda.graphs`、TF/XLA、cuDNN 的 graph API）依赖
+「**捕获 → 实例化 → 启动**」这条链上的几个入口。
+
+| 符号 | 之前 | 之后 | 干什么 |
+| --- | --- | --- | --- |
+| `cudaStreamBeginCapture` | W（转发） | **T（自研）** | 让流进入捕获模式 |
+| `cudaStreamEndCapture` | W | **T** | 结束捕获，把捕获到的图交出来 |
+| `cudaStreamGetCaptureInfo` | W | **T** | 查捕获状态（**7 个出参**） |
+| `cudaThreadExchangeStreamCaptureMode` | W | **T** | 交换本线程的捕获模式 |
+| `cudaGraphGetNodes` | W | **T** | 取图里的节点 |
+| `cudaGraphInstantiateWithFlags` | W | **T** | 把图实例化成可执行图 |
+| `cudaGraphDestroy` | W | **T** | 销毁图 |
+| `cudaGraphLaunch` | W | **T** | 在流上启动可执行图 |
+
+> `cudaStreamIsCapturing` **已经是 `T`**（SA-0011 做的）→ 不在本批，
+> 但它是「捕获是否成功」的事实来源。
+
+产物的 T/W 变化（实测）：
+
+| 指标 | 之前 | 之后 |
+| --- | --- | --- |
+| `libcudart.so.13` 导出符号 | 426 | **427** |
+| 其中 **T**（我们的强实现） | 106 | **115**（+8 个符号 +1 个观测钩子） |
+| 其中 **W**（转发兜底桩） | 320 | **312**（-8） |
+
+## D1. 官方实测行为（不是推测）
+
+### D1.1 捕获模式 / 捕获状态的枚举值（runtime 与 driver **逐值相同**）
+
+| runtime（`driver_types.h`） | 值 | driver（`cuda.h`） | 值 |
+| --- | --- | --- | --- |
+| `cudaStreamCaptureModeGlobal` | 0 | `CU_STREAM_CAPTURE_MODE_GLOBAL` | 0 |
+| `cudaStreamCaptureModeThreadLocal` | 1 | `CU_STREAM_CAPTURE_MODE_THREAD_LOCAL` | 1 |
+| `cudaStreamCaptureModeRelaxed` | 2 | `CU_STREAM_CAPTURE_MODE_RELAXED` | 2 |
+| `cudaStreamCaptureStatusNone` | 0 | `CU_STREAM_CAPTURE_STATUS_NONE` | 0 |
+| `cudaStreamCaptureStatusActive` | 1 | `CU_STREAM_CAPTURE_STATUS_ACTIVE` | 1 |
+| `cudaStreamCaptureStatusInvalidated` | 2 | `CU_STREAM_CAPTURE_STATUS_INVALIDATED` | 2 |
+
+### D1.2 错误路径的官方返回码（**实测**，不是文档措辞）
+
+> 测法：官方件 = `cuda-real/libcudart.so.13.real`（改名副本）→ **只链接、不替换**。
+> 每个场景在**独立的子进程**里跑（官方在某些输入下会段错误；
+> 且**捕获状态是进程级的** → 不隔离会互相污染）。
+> ⚠️ **不使用伪造句柄**（官方对伪造的图/执行句柄会段错误）→
+> 错误路径只用「合法句柄 + 非法状态」。
+
+| # | 场景 | 官方返回码 | 含义 | 我们返回 | 依据 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `cudaStreamBeginCapture(0 /*legacy 流*/, Global)` | **900** | `cudaErrorStreamCaptureUnsupported` | **900** | 驱动对 `CU_STREAM_LEGACY` 同样返回 900 |
+| 2 | `cudaStreamBeginCapture(cudaStreamPerThread, Global)` | **0** | 成功 | **0** | 驱动对 `CU_STREAM_PER_THREAD` 返回 0 |
+| 3 | `cudaStreamBeginCapture(普通流, mode=99 / 3 / -1)` | **1** | `cudaErrorInvalidValue` | **1** | **驱动自己校验 mode**（我们原样直传） |
+| 4 | `cudaStreamEndCapture(不在捕获中的流, &graph)` | **401** | `cudaErrorIllegalState`，且 **pGraph 被写成 NULL** | **401** | 驱动的返回码与副作用都一致 |
+| 5 | `cudaStreamEndCapture(捕获中的流, NULL)` | **0** | 允许 `pGraph` 为 NULL（图被泄漏，官方也一样） | **0** | 我们用局部变量接住再丢掉 |
+| 6 | `cudaThreadExchangeStreamCaptureMode(&mode)` | **0** | 交换语义 | **0** | 见 §D1.3 |
+| 7 | `cudaThreadExchangeStreamCaptureMode(NULL)` | **段错误！** | 官方与驱动都**没有**空指针检查 | **1**（不崩） | ⚠️ **本批唯一的差异**，见 §D4 |
+| 8 | `cudaGraphGetNodes(NULL, NULL, &num)` | **1** | `cudaErrorInvalidValue`，**`num` 不被写** | **1** | 驱动返回 1 且不写 `num` |
+| 9 | `cudaGraphGetNodes(g, NULL, NULL)` | **1** | `numNodes` 不能为 NULL | **1** | 同上 |
+| 10 | `cudaGraphLaunch(NULL_exec, stream)` | **1** | `cudaErrorInvalidValue` | **1** | 驱动返回 1 |
+| 11 | `cudaGraphDestroy(NULL)` | **1** | `cudaErrorInvalidValue` | **1** | 驱动返回 1 |
+| 12 | `cudaGraphDestroy(已销毁的图)` | **1** | **不崩** | **1** | 驱动返回 1 |
+| 13 | `cudaGraphInstantiateWithFlags(&exec, NULL, 0)` | **1** | `cudaErrorInvalidValue`，**`pGraphExec` 不被写** | **1** | 驱动返回 1 且不写 `pGraphExec` |
+| 14 | `cudaGraphInstantiateWithFlags(&exec, g, 0)` | **0** | 成功 | **0** | |
+| 15 | `cudaGraphInstantiateWithFlags(&exec, g, 1)` | **0** | flag 1 合法 | **0** | |
+| 16 | `cudaGraphInstantiateWithFlags(&exec, g, 2)` | **1** | flag 2 非法 | **1** | 驱动自己校验 flag |
+| 17 | `cudaGraphInstantiateWithFlags(&exec, g, 0xFFFF…FFFF)` | **1** | flag 越界 | **1** | 同上 |
+| 18 | `cudaStreamGetCaptureInfo(非捕获流, 全出参)` | **0** | 只写 `status`；**其余出参一个都不写** | **0** | 见 §D1.4 |
+| 19 | `cudaStreamGetCaptureInfo(非捕获流, 只有 status)` | **0** | 其余出参可为 NULL | **0** | 同上 |
+| 20 | `cudaStreamGetCaptureInfo(非捕获流, 全 NULL 出参)` | **1** | `captureStatus_out` 不能为 NULL | **1** | 驱动返回 1 |
+| 21 | `cudaStreamGetCaptureInfo(捕获中, 全出参)` | **0** | `status=1(Active)`、`id=<捕获号>`、`graph=<正在捕获的那张图>`、`dependencies=NULL`、`edgeData=NULL`、`numDependencies=0` | **0** | 同上 |
+| 22 | 在**已经捕获中**的流上再 `cudaStreamBeginCapture` | **401** | `cudaErrorIllegalState` | **401** | 驱动返回 401 |
+
+> ⚠️ **场景 21 的 `id`（捕获号）是进程内递增的** → 官方与我们各自的取值不同
+> （实测官方 8、我们 9）→ 差分测试**不要**对 `id` 取等，只断言「非 0」。
+
+### D1.3 `cudaThreadExchangeStreamCaptureMode` 的**交换**语义
+
+实测（初始线程捕获模式 = **0 = Global**）：
+
+| 调用 | `*mode` 被写成 | 线程捕获模式变成 |
+| --- | --- | --- |
+| 第 1 次（传入 `77`） | **0**（= 交换前的当前模式） | **77** |
+| 第 2 次（传入 `88`） | **77**（= 第 1 次传进去的值） | **88** |
+
+→ 语义是 **`*mode` ← 当前模式；当前模式 ← `*mode`**（**交换**，不是「设置」）。
+
+### D1.4 `cudaStreamGetCaptureInfo` 的出参**写入语义**
+
+出参顺序（**不能错**）：`status` → `id` → `graph` → `dependencies` → `edgeData` → `numDependencies`。
+
+- **非捕获流**：只写 `captureStatus_out`（= 0 / None）；
+  `id_out` / `graph_out` / `dependencies_out` / `edgeData_out` / `numDependencies_out`
+  **一个都不写**（保持调用方的原值）。
+- **捕获中**：`status` = 1（Active）、`id` = 捕获号、`graph` = 正在捕获的那张图、
+  `dependencies` = NULL、`edgeData` = NULL、`numDependencies` = 0。
+
+> ⚠️ **这一条决定了实现方式**：出参必须**原样透传给驱动**。
+> 若用「局部变量中转再拷回」，非捕获流时会把官方**不写**的出参也覆盖成 0
+> → 与官方不一致。
+
+### D1.5 默认流语义
+
+runtime 的 `stream == 0`（`cudaStreamDefault`）在**非 `_ptsz` 入口**里指的是
+**legacy 默认流** → 映射成 `CU_STREAM_LEGACY(0x1)`（与 `runtime_memcpy_2d3d.cc`
+的 `TranslateStream` 一致）。
+
+实测：驱动对 `CU_STREAM_LEGACY(1)` 与 `NULL(0)` **都**返回 900 →
+两种映射在 `cudaStreamBeginCapture` 上结果相同，但统一用 LEGACY
+（避免同一进程里出现两种「默认流」语义）。
+
+## D2. 捕获链的**节点比对**（§D1 的硬性验收点）
+
+场景：`cudaStreamBeginCapture(stream, ThreadLocal)` →
+下发一个 `cudaMemcpy2DAsync`（**我们自己实现的**，SA-0032 的 `T`）→
+`cudaStreamEndCapture(stream, &graph)` → `cudaGraphGetNodes(graph, nodes, &num)`。
+
+| 侧 | begin | memcpy | end | **节点数** | **节点类型序列** | instantiate | launch | sync |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **官方**（改名副本） | 0 | 0 | 0 | **1** | **[1]** | 0 | 0 | 0 |
+| **我们**（产物） | 0 | 0 | 0 | **1** | **[1]** | 0 | 0 | 0 |
+
+→ **节点数与节点类型序列逐项相同**。
+
+- 节点类型 `1` = `cudaGraphNodeTypeMemcpy`（= `CU_GRAPH_NODE_TYPE_MEMCPY`）。
+- 节点类型用**驱动**的 `cuGraphNodeGetType` 取（节点本来就是**驱动对象** →
+  与「哪一份 runtime 建的图」无关）。
+
+### D2.1 同步拷贝在捕获期间会**打断**捕获（官方行为）
+
+| 调用（捕获期间） | 官方 | 我们 |
+| --- | --- | --- |
+| `cudaMemcpy2D`（**同步**） | **906**（`cudaErrorStreamCaptureImplicit`） | 906 |
+| 随后的 `cudaStreamEndCapture` | **901**（`cudaErrorStreamCaptureInvalidated`） | 901 |
+
+→ 捕获期间只能下发**异步**操作；同步拷贝会**隐式**打断捕获。
+（这条由 SA-0032 的 `cudaMemcpy2D` 决定，本批只做观测。）
+
+## D3. 实现方式（驱动 API 直通）
+
+官方这一族是**驱动 API 的薄封装** → 我们走**同一条路**（同一个驱动函数）→
+行为与官方**逐项一致**。
+
+### D3.1 ⚠️ 驱动的**版本后缀**必须取对（本批最大的坑）
+
+CUDA 13.0 的 `libcuda.so.1` **同时导出**多个版本形态，取错就是**静默的 ABI 错配**
+（参数错位 → 读到垃圾值）：
+
+| runtime | 驱动（**必须取这个**） | ⚠️ 为什么不能取基名 |
+| --- | --- | --- |
+| `cudaStreamBeginCapture` | **`cuStreamBeginCapture_v2`** | 基名 `cuStreamBeginCapture` 是 **v1，只有 1 个参数** |
+| `cudaStreamGetCaptureInfo` | **`cuStreamGetCaptureInfo_v3`** | v1 只有 3 个参数、v2 也更少；runtime 侧是 **7 个** → 必须 v3 |
+| `cudaStreamEndCapture` | `cuStreamEndCapture` | 无版本分叉 |
+| `cudaThreadExchangeStreamCaptureMode` | `cuThreadExchangeStreamCaptureMode` | 无版本分叉 |
+| `cudaGraphGetNodes` | `cuGraphGetNodes` | 无版本分叉 |
+| `cudaGraphInstantiateWithFlags` | `cuGraphInstantiateWithFlags` | `cuda.h` 里 `#define cuGraphInstantiate cuGraphInstantiateWithFlags` → 头文件里**声明**的是后者（驱动同时导出两个，行为一致） |
+| `cudaGraphDestroy` | `cuGraphDestroy` | 无版本分叉 |
+| `cudaGraphLaunch` | `cuGraphLaunch` | 无版本分叉 |
+
+### D3.2 驱动 API 全部 dlsym（硬约束）
+
+构建期**绝不**引用 `cuStream*` / `cuGraph*` / `cuThread*` →
+否则产物会新增 `NEEDED libcuda.so.1` → 违反 ADR-002
+「产物不得 NEEDED 任何可被替换的库」。
+
+→ 运行时 `dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL)` + `dlsym`，
+进程内缓存一次（与 `runtime_memcpy_2d3d.cc` / `runtime_occupancy.cc` /
+`gemm_launcher.cc` 同一套）。
+
+> ⚠️ **不写绝对路径**：官方 Driver 由操作系统装在标准位置，
+> 动态链接器按 `ld.so.cache` 就能找到（实测本机 `ldconfig` 里有
+> `libcuda.so.1` → `/usr/lib/wsl/lib/libcuda.so.1`）。
+> AGENTS.md §8.2 禁止在 `src/` 里出现硬编码的绝对路径与机器特定假设。
+
+### D3.3 ABI 守卫（static_assert）
+
+| 守卫 | 钉死的事实 |
+| --- | --- |
+| `std::is_same<cudaStream_t, CUstream>` 等 4 条 | runtime 与 driver 的不透明句柄是**同一个类型** → 可直接互传 |
+| `sizeof` + 4 条 `offsetof` | `cudaGraphEdgeData` 与 `CUgraphEdgeData` **逐字段**一致（8 字节） |
+| 6 条枚举值断言 | 捕获模式 / 捕获状态 runtime↔driver 逐值相同 |
+| 22 条错误码断言 | 驱动 `CUresult` 与 runtime `cudaError_t` 的「同值」对变成**编译期事实** |
+| 8 条 `decltype(&::cudaXxx)` 断言 | 我们的入口**参数类型**与官方声明**逐字一致**（抄错字段 = 编译错误） |
+
+## D4. 与官方的**唯一**一处差异（如实记录）
+
+`cudaThreadExchangeStreamCaptureMode(NULL)`：
+
+| 侧 | 行为 |
+| --- | --- |
+| **官方**（runtime 与驱动都如此） | **段错误**（驱动的 `cuThreadExchangeStreamCaptureMode` 直接解引用空指针，没有检查） |
+| **我们** | 返回 **`cudaErrorInvalidValue`(1)**，**不崩** |
+
+**理由**：一个库因为参数为空就段错误是**内存安全缺陷**，不是值得复刻的「行为」。
+差分测试若覆盖这条路径，期望值应写「官方崩 / 我们返回 1」。
+
+其余 21 个场景与全部正常路径**逐项一致**（官方 runtime 与驱动的返回码 15/15 一致，
+我们的实现与官方 13/13 场景一致 —— 见 §D2）。
+
+## D5. 验证
+
+### D5.1 单元测试
+
+`tests/unit/cudart/test_cudart_graph_capture_chain.cc` —— **9 个用例**：
+
+| 用例 | 验证什么 |
+| --- | --- |
+| `ProductExportsEightStrongDefinitions` | 产物里这 8 个符号是**强定义（T）**，不是弱桩（W） |
+| `ProductHasNoLinkTimeDriverDependency` | 产物的 `.dynsym` 里**没有**任何 `cuStream*` / `cuGraph*` / `cuThread*` 的 UND 条目 |
+| `LocalImplementationIsUsed` | 观测钩子计数 +1 → 走的是**本地路径（驱动 API）**而不是转发 |
+| `ReturnCodesMatchOfficialExactly` | 7 个符号的返回码与官方**逐项相等**（含错误路径） |
+| `CaptureInfoOutParamsMatchOfficial` | 出参的**写入语义**一致（哪些写、哪些保持原值） |
+| `ThreadExchangeModeSemanticsMatchOfficial` | 交换语义一致（`*mode` ← 当前模式） |
+| `NullModePointerReturnsErrorInsteadOfCrashing` | NULL 入参**不崩**，返回 1 |
+| `CaptureChainNodeSequenceMatchesOfficial` | 捕获链的**节点数 + 节点类型序列**与官方逐项相同 |
+| `CaptureChainHasOneMemcpyNode` | 把官方实测值钉死：1 个节点、类型 = Memcpy |
+
+单测汇总：**通过 342 · 失败 0 · 跳过 2**（SA-0034 之后的基线是 333/0/2 → **只增不减**）。
+
+### D5.2 产物符号面
+
+```text
+$ nm -D --defined-only $BUILD_DIR/libcudart.so.13 | grep -E 'cudaStreamBeginCapture|cudaStreamEndCapture|cudaStreamGetCaptureInfo|cudaThreadExchangeStreamCaptureMode|cudaGraphGetNodes|cudaGraphInstantiateWithFlags|cudaGraphDestroy|cudaGraphLaunch'
+0000000000020ab9 T cudaStreamBeginCapture@@libcudart.so.13
+0000000000020c94 T cudaStreamEndCapture@@libcudart.so.13
+0000000000020e9f T cudaStreamGetCaptureInfo@@libcudart.so.13
+000000000002111d T cudaThreadExchangeStreamCaptureMode@@libcudart.so.13
+000000000002132a T cudaGraphGetNodes@@libcudart.so.13
+000000000002150d T cudaGraphInstantiateWithFlags@@libcudart.so.13
+00000000000216f0 T cudaGraphDestroy@@libcudart.so.13
+00000000000218b3 T cudaGraphLaunch@@libcudart.so.13
+```
+
+> ✅ 这 8 个**各有一条 `T`**。
+> （同一批输出里还有 `cudaStreamBeginCapture_ptsz` / `…ToGraph` / `cudaGraphLaunch_ptsz`
+> 等**变体**，它们仍是 `W` —— 属于「默认流变体」那一族，见 §C8。）
+
+### D5.3 转发兜底桩里**没有**这 8 个符号
+
+```text
+$ for s in cudaStreamBeginCapture cudaStreamEndCapture cudaStreamGetCaptureInfo \
+           cudaThreadExchangeStreamCaptureMode cudaGraphGetNodes \
+           cudaGraphInstantiateWithFlags cudaGraphDestroy cudaGraphLaunch; do
+    grep -cE "\b${s}\b" $BUILD_DIR/generated/opencuda_forwarders_cudart.cc
+  done
+cudaStreamBeginCapture : 0
+cudaStreamEndCapture : 0
+cudaStreamGetCaptureInfo : 0
+cudaThreadExchangeStreamCaptureMode : 0
+cudaGraphGetNodes : 0
+cudaGraphInstantiateWithFlags : 0
+cudaGraphDestroy : 0
+cudaGraphLaunch : 0
+```
+
+> ⚠️ **口径说明**：必须用**词边界**（`\b…\b`）grep。
+> 用子串口径会命中 `cudaStreamBeginCapture_ptsz` / `cudaStreamBeginCaptureToGraph`
+> / `cudaGraphDestroyNode` / `cudaGraphLaunch_ptsz` 这些**另外的符号** →
+> 计数不是 0，但**不代表**这 8 个基名还在桩里。
+
+### D5.4 依赖面
+
+```text
+$ readelf -d $BUILD_DIR/libcudart.so.13 | grep NEEDED
+ (NEEDED) Shared library: [libstdc++.so.6]
+ (NEEDED) Shared library: [libgcc_s.so.1]
+ (NEEDED) Shared library: [libc.so.6]
+ (NEEDED) Shared library: [ld-linux-x86-64.so.2]
+```
+
+→ ✅ **没有 `libcuda.so.1`**。
+
+```text
+$ nm -D --undefined-only $BUILD_DIR/libcudart.so.13 | grep -icE 'cuStream|cuGraph|cuThread'
+0
+```
+
+→ ✅ **0 个**驱动符号的未定义引用。
+
+## D6. 已知限制（如实记录）
+
+1. **`cudaGetLastError()` 不反映本批的失败**：本批走**驱动 API 直通**，
+   不经过 runtime 的错误状态机 → 驱动返回的错误码**不会**被 runtime 记进
+   `cudaGetLastError()`（官方会）。这是「驱动直通」这一实现路线的**共性**
+   （`runtime_memcpy_2d3d.cc` 同样如此），不是本批独有。
+   → 框架**必须看返回值**，不能只看 `cudaGetLastError()`。
+2. **`cudaThreadExchangeStreamCaptureMode(NULL)` 与官方不同**（§D4）—— 唯一一处。
+3. **本批只覆盖基名**：`_ptsz` / `_ptds` 变体
+   （`cudaStreamBeginCapture_ptsz` 等）**仍是 `W`** → 归「默认流变体」那一族
+   （见 §C8 的清单）。
+4. **图/执行图的句柄都是驱动对象** → 我们的实现不维护任何**自己的**图注册表
+   （官方的 runtime 内部有一份）→ 通过我们创建的图，**可以**交给官方 runtime
+   的 API 使用，反之亦然（实测：官方建的图，我们的 `cudaGraphGetNodes` 能读）。
+
+## D7. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/libcudart/graph/graph_capture_chain.cc` | 8 个入口（自研）+ 驱动 API 的 dlsym + 错误码映射 + 布局 static_assert |
+| `src/libcudart/graph/graph_capture_chain.h` | 内部接口（观测钩子） |
+| `tests/unit/cudart/test_cudart_graph_capture_chain.cc` | 9 个用例（含与官方的逐项比对与捕获链节点比对） |

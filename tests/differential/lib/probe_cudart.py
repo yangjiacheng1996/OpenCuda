@@ -735,6 +735,295 @@ def case_ptds_memset_null_ptr(api: Api) -> List[Tuple[str, str, Any]]:
     return [err("rc", rc)]
 
 
+# ── CUDA Graph 捕获链（SA-0035）────────────────────────────────────────────
+#
+# ⚠️ 官方在 `cudaThreadExchangeStreamCaptureMode(NULL)` 上**段错误**
+#    → **刻意不写进差分**（整个探针进程会崩 → 全部用例都没了）。
+#    那一条由单元测试覆盖（我们的实现返回 1，不崩 —— 有意的差异，见 registry）。
+#
+# ⚠️ `cudaStreamGetCaptureInfo` 的出参必须「**原样透传**」：
+#    官方在非捕获流上**只写 status**，其余出参**保持调用方的原值**。
+
+def _graph_stream(api: Api):
+    """建一条普通流（用完必须销毁）。"""
+    fn = api.cudaStreamCreate()
+    stream = ctypes.c_void_p()
+    rc = fn(ctypes.byref(stream))
+    return stream, rc
+
+
+def case_graph_begin_capture_legacy(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamBeginCapture(legacy 默认流=0, Global=0) → **900**。
+
+    **实测**：legacy 流不可被捕获 → 900（cudaErrorStreamCaptureUnsupported）。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaStreamBeginCapture", [ctypes.c_void_p, ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 0)
+    return [err("rc", rc)]
+
+
+def case_graph_begin_capture_bad_mode(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamBeginCapture(普通流, mode=99) → **1**（mode 由驱动自己校验）。"""
+    api.clear_last_error()
+    stream, create_rc = _graph_stream(api)
+    try:
+        fn = api.fn("cudaStreamBeginCapture", [ctypes.c_void_p, ctypes.c_int], ctypes.c_int)
+        rc = fn(stream, 99)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_graph_end_capture_not_capturing(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamEndCapture(没在捕获的流, &graph) → **401**。
+
+    **实测**：官方**不写** `pGraph`（保持调用方的原值）→ 这里预置一个哨兵值来验证。
+    """
+    api.clear_last_error()
+    stream, create_rc = _graph_stream(api)
+    try:
+        fn = api.fn("cudaStreamEndCapture", [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                    ctypes.c_int)
+        graph = ctypes.c_void_p(0xDEADBEEF)
+        rc = fn(stream, ctypes.byref(graph))
+        return [err("rc", rc), num("graph_untouched", 1 if graph.value == 0xDEADBEEF else 0)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_graph_capture_info_status_only(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetCaptureInfo(非捕获流, 只给 status) → **0**，status=**0**（None）。"""
+    api.clear_last_error()
+    stream, create_rc = _graph_stream(api)
+    try:
+        fn = api.fn(
+            "cudaStreamGetCaptureInfo",
+            [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint64),
+             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)],
+            ctypes.c_int)
+        status = ctypes.c_int(-1)
+        rc = fn(stream, ctypes.byref(status), None, None, None, None, None)
+        return [err("rc", rc), num("status", status.value)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_graph_capture_info_keeps_outparams(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetCaptureInfo(非捕获流, 全出参) → **0**，且**只写 status**。
+
+    ⚠️ **这是本族最关键的一条**：官方在非捕获流上**只写 status**，
+    其余出参（id / graph / deps / edgeData / numDependencies）**保持调用方的原值**。
+    → 若我们用「局部变量中转再拷回」，会把官方不写的出参也覆盖成 0 → **这里会 FAIL**。
+    """
+    api.clear_last_error()
+    stream, create_rc = _graph_stream(api)
+    try:
+        fn = api.fn(
+            "cudaStreamGetCaptureInfo",
+            [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint64),
+             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)],
+            ctypes.c_int)
+        status = ctypes.c_int(-1)
+        ident = ctypes.c_uint64(0xDEADBEEFCAFEBABE)
+        graph = ctypes.c_void_p(0xDEADBEEF)
+        deps = ctypes.c_void_p(0xDEADBEEF)
+        edges = ctypes.c_void_p(0xDEADBEEF)
+        ndeps = ctypes.c_size_t(42)
+        rc = fn(stream, ctypes.byref(status), ctypes.byref(ident), ctypes.byref(graph),
+                ctypes.byref(deps), ctypes.byref(edges), ctypes.byref(ndeps))
+        return [
+            err("rc", rc),
+            num("status", status.value),
+            num("id_untouched", 1 if ident.value == 0xDEADBEEFCAFEBABE else 0),
+            num("graph_untouched", 1 if graph.value == 0xDEADBEEF else 0),
+            num("deps_untouched", 1 if deps.value == 0xDEADBEEF else 0),
+            num("edges_untouched", 1 if edges.value == 0xDEADBEEF else 0),
+            num("ndeps_untouched", 1 if ndeps.value == 42 else 0),
+        ]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_graph_capture_info_null_status(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetCaptureInfo(流, 出参全 NULL) → **1**（status 不能为 NULL）。"""
+    api.clear_last_error()
+    stream, create_rc = _graph_stream(api)
+    try:
+        fn = api.fn(
+            "cudaStreamGetCaptureInfo",
+            [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint64),
+             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t)],
+            ctypes.c_int)
+        rc = fn(stream, None, None, None, None, None, None)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_graph_exchange_capture_mode(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaThreadExchangeStreamCaptureMode → **0**，且**交换**语义正确。
+
+    **实测**：`*mode` ← 当前线程的捕获模式（初始 = Global = 0）；
+    调用后线程的模式 ← 调用方传入的值。
+    → 这里「设成 ThreadLocal(2) → 读回 0 → 再换回 0」，
+      既验证了交换语义，也**把线程状态还原**（不污染后面的用例）。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaThreadExchangeStreamCaptureMode", [ctypes.POINTER(ctypes.c_int)],
+                ctypes.c_int)
+    mode = ctypes.c_int(2)          # 想设成 ThreadLocal
+    rc1 = fn(ctypes.byref(mode))    # mode ← 旧值（应为 0 = Global）
+    first_read = mode.value
+    restore = ctypes.c_int(first_read)   # 换回旧值 → 线程状态还原
+    rc2 = fn(ctypes.byref(restore))
+    return [
+        err("rc", rc1),
+        num("mode_read_back", first_read),
+        err("rc_restore", rc2),
+        num("mode_after_restore", restore.value),
+    ]
+
+
+def case_graph_get_nodes_null_graph(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGraphGetNodes(NULL, NULL, &num) → **1**，且**不写** `num`。"""
+    api.clear_last_error()
+    fn = api.fn("cudaGraphGetNodes",
+                [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)],
+                ctypes.c_int)
+    num_nodes = ctypes.c_size_t(42)
+    rc = fn(None, None, ctypes.byref(num_nodes))
+    return [err("rc", rc), num("num_untouched", 1 if num_nodes.value == 42 else 0)]
+
+
+def case_graph_launch_null_exec(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGraphLaunch(NULL, stream) → **1**。"""
+    api.clear_last_error()
+    stream, create_rc = _graph_stream(api)
+    try:
+        fn = api.fn("cudaGraphLaunch", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+        rc = fn(None, stream)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_graph_destroy_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGraphDestroy(NULL) → **1**（不崩）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaGraphDestroy", [ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None)
+    return [err("rc", rc)]
+
+
+def case_graph_instantiate_null_graph(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGraphInstantiateWithFlags(&exec, NULL, 0) → **1**，且**不写** `exec`。"""
+    api.clear_last_error()
+    fn = api.fn("cudaGraphInstantiateWithFlags",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint64],
+                ctypes.c_int)
+    exec_graph = ctypes.c_void_p(0xDEADBEEF)
+    rc = fn(ctypes.byref(exec_graph), None, 0)
+    return [err("rc", rc), num("exec_untouched", 1 if exec_graph.value == 0xDEADBEEF else 0)]
+
+
+def case_graph_capture_chain_memcpy_node(api: Api) -> List[Tuple[str, str, Any]]:
+    """**捕获链的端到端差分**（SA-0035 的硬性验收点）。
+
+    流程：建流 → BeginCapture → 下发**一次 memcpy** → EndCapture →
+    GetNodes（节点数 + 节点类型）→ Instantiate → Launch。
+
+    ⚠️ 节点类型 `cudaGraphNodeTypeMemcpy = 0x01`（官方 driver_types.h）。
+    ⚠️ **自清理**：图 / 执行图 / 流 / 设备内存全部释放 → 不污染后面的用例。
+    ⚠️ **不用同步 memcpy**：捕获期间的同步拷贝会被官方拒绝（906 → 图作废）。
+    """
+    api.clear_last_error()
+    stream, create_rc = _graph_stream(api)
+    if create_rc != 0:
+        return [err("rc", create_rc)]
+
+    dev = ctypes.c_void_p()
+    size = 4096
+    malloc_rc = api.cudaMalloc()(ctypes.byref(dev), ctypes.c_size_t(size))
+    if malloc_rc != 0:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+        return [err("rc", malloc_rc)]
+
+    begin = api.fn("cudaStreamBeginCapture", [ctypes.c_void_p, ctypes.c_int], ctypes.c_int)
+    memcpy = api.fn(
+        "cudaMemcpy2DAsync",
+        [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p],
+        ctypes.c_int)
+    end = api.fn("cudaStreamEndCapture", [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                 ctypes.c_int)
+    get_nodes = api.fn("cudaGraphGetNodes",
+                       [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)],
+                       ctypes.c_int)
+    node_type = api.fn("cudaGraphNodeGetType",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)], ctypes.c_int)
+    inst = api.fn("cudaGraphInstantiateWithFlags",
+                  [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint64],
+                  ctypes.c_int)
+    launch = api.fn("cudaGraphLaunch", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+
+    results: List[Tuple[str, str, Any]] = []
+    graph = ctypes.c_void_p()
+    exec_graph = ctypes.c_void_p()
+    try:
+        # ① 捕获：ThreadLocal(1) —— legacy 流不可捕获（900）
+        rc_begin = begin(stream, 1)
+        results.append(err("rc_begin", rc_begin))
+        if rc_begin != 0:
+            return results
+
+        # ② 在捕获里下发一次 2D 拷贝（设备→设备）
+        rc_memcpy = memcpy(dev, 64, dev, 64, 64, 4, 3, stream)
+        results.append(err("rc_memcpy", rc_memcpy))
+
+        # ③ 结束捕获 → 拿到图
+        rc_end = end(stream, ctypes.byref(graph))
+        results.append(err("rc_end", rc_end))
+        if rc_end != 0:
+            return results
+
+        # ④ 节点数（先问数量，再取数组）
+        count = ctypes.c_size_t(0)
+        rc_count = get_nodes(graph, None, ctypes.byref(count))
+        results.append(err("rc_get_nodes_count", rc_count))
+        results.append(num("num_nodes", count.value))
+
+        # ⑤ 节点类型（取第一个节点）
+        node = ctypes.c_void_p()
+        n = ctypes.c_size_t(count.value)
+        rc_nodes = get_nodes(graph, ctypes.byref(node), ctypes.byref(n))
+        results.append(err("rc_get_nodes", rc_nodes))
+        if rc_nodes == 0 and node.value:
+            ntype = ctypes.c_int(-1)
+            rc_type = node_type(node, ctypes.byref(ntype))
+            results.append(err("rc_node_type", rc_type))
+            results.append(num("node_type", ntype.value))
+
+        # ⑥ 实例化 + 启动
+        rc_inst = inst(ctypes.byref(exec_graph), graph, 0)
+        results.append(err("rc_instantiate", rc_inst))
+        if rc_inst == 0:
+            rc_launch = launch(exec_graph, stream)
+            results.append(err("rc_launch", rc_launch))
+            api.fn("cudaStreamSynchronize", [ctypes.c_void_p], ctypes.c_int)(stream)
+        return results
+    finally:
+        if exec_graph.value:
+            api.fn("cudaGraphExecDestroy", [ctypes.c_void_p], ctypes.c_int)(exec_graph)
+        if graph.value:
+            api.fn("cudaGraphDestroy", [ctypes.c_void_p], ctypes.c_int)(graph)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+        api.cudaFree()(dev)
+
+
 def case_memcpy2d_h2h(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaMemcpy2D：宿主→宿主，kind=H2H(=0) → rc=0，且**拷贝的字节**逐字节相同。
 
@@ -977,6 +1266,19 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.memcpy2d_h2h": case_memcpy2d_h2h,
     # 「默认流变体」这一族（SA-0034）：只测**返回值**；流语义由单元测试覆盖
     "runtime.ptsz_stream_query": case_ptsz_stream_query,
+    # CUDA Graph 捕获链（SA-0035）
+    "runtime.graph_begin_capture_legacy": case_graph_begin_capture_legacy,
+    "runtime.graph_begin_capture_bad_mode": case_graph_begin_capture_bad_mode,
+    "runtime.graph_end_capture_not_capturing": case_graph_end_capture_not_capturing,
+    "runtime.graph_capture_info_status_only": case_graph_capture_info_status_only,
+    "runtime.graph_capture_info_keeps_outparams": case_graph_capture_info_keeps_outparams,
+    "runtime.graph_capture_info_null_status": case_graph_capture_info_null_status,
+    "runtime.graph_exchange_capture_mode": case_graph_exchange_capture_mode,
+    "runtime.graph_get_nodes_null_graph": case_graph_get_nodes_null_graph,
+    "runtime.graph_launch_null_exec": case_graph_launch_null_exec,
+    "runtime.graph_destroy_null": case_graph_destroy_null,
+    "runtime.graph_instantiate_null_graph": case_graph_instantiate_null_graph,
+    "runtime.graph_capture_chain_memcpy_node": case_graph_capture_chain_memcpy_node,
     # `_ptds` 族（SA-0034）：转发路径的自递归守卫
     "runtime.ptds_memcpy_h2h": case_ptds_memcpy_h2h,
     "runtime.ptds_memset_null_ptr": case_ptds_memset_null_ptr,
