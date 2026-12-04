@@ -77,8 +77,10 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 
 ## 4. 剩余的 `W` 按族分布（批次 E/F 排期用）
 
-> 口径：`libcudart` 官方导出 422 个里还剩的 `W`（SA-0036 之后 = 293）：
+> 口径：`libcudart` 官方导出 422 个里还剩的 `W`（SA-0036 之后 = 293；**SA-0040 之后 = 254**）：
 > **默认流变体 42**（等基名落地）· **图族 102**（批次 A）· **其它 157**（下面这张表）。
+> ⚠️ 下表是 **SA-0036 之后**的快照，**没有**扣掉 E1/E2a 已做掉的（显存池 20 与 mem 族的 9 个）→
+> **以 §4.1 的台账为准**。
 
 | 族 | 个数 | 说明 |
 | --- | --- | --- |
@@ -99,6 +101,36 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 > **E1** 显存池 20 → **E2** mem/拷贝 29（拆 2 批）→ **E3** device 22（拆 2 批）→
 > **E4** 外部内存/信号量 8 + 指针属性 4 + host 2 → **E5** library 8 + array 7 →
 > **F** logs 5 + profiler 2（只转发）→ **永久** EGL/GL 18 + `__cuda*`（只转发，逐个记原因）。
+
+### 4.1 实际执行台账（**这一张才是当前事实**）
+
+| 批次 | 任务书 | 符号数 | 状态 | 结果 |
+| --- | --- | --- | --- | --- |
+| **E1** 显存池 | `SA-0038` | 20 | ✅ 验收 | 全部自研；libcudart **T 148→159** |
+| **E2a** 2D/3D memset + array 拷贝 | `SA-0040` | 9 | ✅ 验收 | 全部自研（3D memset 与 array 拷贝**自己拼**）；**T 159→168** |
+| **E2b** array / mipmapped 对象 | `SA-0041` | 13 | 🟡 **在途** | `cudaMallocArray` `cudaMalloc3DArray` `cudaFreeArray` `cudaMalloc{,3D}Array` 的 mipmapped 版 · `cudaGetChannelDesc` `cudaArrayGetInfo` `cudaArrayGetPlane` `cuda{,Mipmapped}ArrayGet{MemoryRequirements,SparseProperties}` `cudaGetMipmappedArrayLevel` |
+| **E2c** UVM / 批量 | `SA-0042` | 13 | 🟡 **在途** | `cudaMemAdvise` `cudaMemPrefetch{,Batch}Async` `cudaMemDiscard{,AndPrefetch}BatchAsync` `cudaMemRangeGetAttribute(s)` `cudaMemcpyBatchAsync` + 5 个 `_ptsz` |
+| **E2d** `_ptsz` 收口 + 符号拷贝 + peer | `SA-0043` | 15 | 🟡 **在途** | mempool / memset / array 拷贝的 `_ptsz` · `cudaMemcpy{To,From}SymbolAsync(+_ptsz)` · `cudaMemcpyPeer(Async)` |
+| **E2e** 修 `ISSUE-0002`（校验顺序） | `SA-0044` | 5（已 `T`） | ⚪ **待发** | 只改 5 个入口的校验顺序（官方 **21** / 我们 **400**） |
+| **E3** device 22 | 待发 | 22 | ⚪ | 拆两批 |
+| **E4** 外部内存/信号量 8 + 指针属性 4 + host 2 | 待发 | 14 | ⚪ | — |
+| **E5** library 8 + array/纹理 7 | 待发 | 15 | ⚪ | — |
+| **A** 图族 102 | 待发 | 102 | ⚪ | 拆 A1/A2/A3 |
+| **F** logs 5 + profiler 2 | 待发 | 7 | ⚪ | 只转发（原因逐个记） |
+
+> **E2b/E2c/E2d 是本项目第一次三个 Agent 同时在途**（AGENTS.md §0.5 / R14 的上限）。
+> 隔离手段：① 文件白名单互不重叠；② 实测表各写 `docs/reports/surface/SA-00XX.md`
+> （**不共用** `docs/runtime-surface.md`，否则三个 Agent 改同一个文件必冲突）；
+> ③ GPU 单测用 `flock /tmp/opencuda-gpu.lock` 串行化 —— **不靠 Agent 之间通信**（守住 R2），
+> 也**不**替换官方库（守住 R5/R7/R8）。
+
+### 4.2 供应商与闸门（2026-12-04 起）
+
+人类已把模型从 **MiniMax** 切到 **`strata/iq3_s`** → **§0.4 的额度闸门不适用**
+（该节自己写明「仅当模型来自 MiniMax 供应商时适用」）。
+**仍然生效的是 §0.5 / R14 的并发闸门**：同时在途 Sub Agent **≤ 3**。
+→ 派单前不再跑 `tools/quota/minimax_quota.py`；**改派单前数在途会话**。
+
 
 ---
 
