@@ -1570,40 +1570,58 @@ def case_event_create_from_egl_sync_null(api: Api) -> List[Tuple[str, str, Any]]
 #    官方 vs 我们的句柄字节**必然不同** → **只比返回码**，不比字节。
 
 
+# IPC 句柄 = `struct { char reserved[64]; }`（CUDA_IPC_HANDLE_SIZE == CU_IPC_HANDLE_SIZE == 64，已实测）。
+# ⚠️ **按值传**时 argtype 必须是数组类型本身；**按指针传**时是 POINTER(数组)。
+IPC_HANDLE = ctypes.c_byte * 64
+
+
 def _zero_handle():
     """一个全零的 IPC 句柄（官方对全零句柄返回错误码，不崩）。"""
-    return (ctypes.c_byte * 64)()
+    return IPC_HANDLE()
+
+
+def _sentinel_handle(byte=0xAB):
+    """一个填满哨兵值的句柄（用来断言「出参没有被改写」）。"""
+    return IPC_HANDLE(*([byte] * 64))
+
+
+def _handle_untouched(h, byte=0xAB):
+    """句柄是否仍是清一色的哨兵值（没被官方改写）。"""
+    return 1 if all(b == byte for b in bytes(h)) else 0
 
 
 def case_ipc_get_mem_handle_null_ptr(api: Api) -> List[Tuple[str, str, Any]]:
-    """cudaIpcGetMemHandle(&h, NULL) → **1**。"""
+    """cudaIpcGetMemHandle(&h, NULL) → **1**，且**不写** `h`（哨兵值不变）。"""
     api.clear_last_error()
     fn = api.fn("cudaIpcGetMemHandle",
-                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
-    h = ctypes.c_void_p()
+                [ctypes.POINTER(IPC_HANDLE), ctypes.c_void_p], ctypes.c_int)
+    h = _sentinel_handle()
     rc = fn(ctypes.byref(h), None)
-    return [err("rc", rc)]
+    return [err("rc", rc), num("handle_untouched", _handle_untouched(h))]
 
 
 def case_ipc_get_mem_handle_host_ptr(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaIpcGetMemHandle(&h, 主机指针) → **1**（主机内存不可导出）。"""
     api.clear_last_error()
     fn = api.fn("cudaIpcGetMemHandle",
-                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+                [ctypes.POINTER(IPC_HANDLE), ctypes.c_void_p], ctypes.c_int)
     buf = ctypes.create_string_buffer(64)
-    h = ctypes.c_void_p()
+    h = _sentinel_handle()
     rc = fn(ctypes.byref(h), ctypes.cast(buf, ctypes.c_void_p))
     return [err("rc", rc)]
 
 
 def case_ipc_open_mem_handle_zero(api: Api) -> List[Tuple[str, str, Any]]:
-    """cudaIpcOpenMemHandle(&p, 全零句柄, 0) → **1**，且**不写** `p`。"""
+    """cudaIpcOpenMemHandle(&p, 全零句柄, 0) → **1**，且**不写** `p`。
+
+    ⚠️ 句柄是**按值传**的 64 字节结构体 → argtype 用数组类型本身。
+    """
     api.clear_last_error()
     fn = api.fn("cudaIpcOpenMemHandle",
-                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+                [ctypes.POINTER(ctypes.c_void_p), IPC_HANDLE, ctypes.c_uint], ctypes.c_int)
     h = _zero_handle()
     p = ctypes.c_void_p(0xDEADBEEF)
-    rc = fn(ctypes.byref(p), ctypes.byref(h), 0)
+    rc = fn(ctypes.byref(p), h, 0)
     return [err("rc", rc), num("ptr_untouched", 1 if p.value == 0xDEADBEEF else 0)]
 
 
@@ -1619,10 +1637,10 @@ def case_ipc_get_event_handle_null_event(api: Api) -> List[Tuple[str, str, Any]]
     """cudaIpcGetEventHandle(&h, NULL) → **1**（空事件句柄），且**不写** `h`。"""
     api.clear_last_error()
     fn = api.fn("cudaIpcGetEventHandle",
-                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
-    h = ctypes.c_void_p(0xDEADBEEF)
+                [ctypes.POINTER(IPC_HANDLE), ctypes.c_void_p], ctypes.c_int)
+    h = _sentinel_handle()
     rc = fn(ctypes.byref(h), None)
-    return [err("rc", rc), num("handle_untouched", 1 if h.value == 0xDEADBEEF else 0)]
+    return [err("rc", rc), num("handle_untouched", _handle_untouched(h))]
 
 
 def case_ipc_get_event_handle_non_ipc_event(api: Api) -> List[Tuple[str, str, Any]]:
@@ -1631,8 +1649,8 @@ def case_ipc_get_event_handle_non_ipc_event(api: Api) -> List[Tuple[str, str, An
     ev, create_rc = _mk_event(api)
     try:
         fn = api.fn("cudaIpcGetEventHandle",
-                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
-        h = ctypes.c_void_p()
+                    [ctypes.POINTER(IPC_HANDLE), ctypes.c_void_p], ctypes.c_int)
+        h = _sentinel_handle()
         rc = fn(ctypes.byref(h), ev)
         return [err("rc", rc)]
     finally:
@@ -1649,7 +1667,7 @@ def case_ipc_get_event_handle_null_outparam(api: Api) -> List[Tuple[str, str, An
     ev, create_rc = _mk_event(api)
     try:
         fn = api.fn("cudaIpcGetEventHandle",
-                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+                    [ctypes.POINTER(IPC_HANDLE), ctypes.c_void_p], ctypes.c_int)
         rc = fn(None, ev)
         return [err("rc", rc)]
     finally:
@@ -1657,13 +1675,16 @@ def case_ipc_get_event_handle_null_outparam(api: Api) -> List[Tuple[str, str, An
 
 
 def case_ipc_open_event_handle_zero(api: Api) -> List[Tuple[str, str, Any]]:
-    """cudaIpcOpenEventHandle(&e, 全零句柄) → **205**，且**不写** `e`。"""
+    """cudaIpcOpenEventHandle(&e, 全零句柄) → **205**，且**不写** `e`。
+
+    ⚠️ 句柄是**按值传**的 64 字节结构体。
+    """
     api.clear_last_error()
     fn = api.fn("cudaIpcOpenEventHandle",
-                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+                [ctypes.POINTER(ctypes.c_void_p), IPC_HANDLE], ctypes.c_int)
     h = _zero_handle()
     e = ctypes.c_void_p(0xDEADBEEF)
-    rc = fn(ctypes.byref(e), ctypes.byref(h))
+    rc = fn(ctypes.byref(e), h)
     return [err("rc", rc), num("event_untouched", 1 if e.value == 0xDEADBEEF else 0)]
 
 
