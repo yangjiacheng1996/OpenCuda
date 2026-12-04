@@ -835,6 +835,348 @@
       ]
     },
     {
+      "id": "runtime.ipc_get_mem_handle_null_ptr",
+      "symbol": "cudaIpcGetMemHandle",
+      "title": "IPC：取显存句柄（指针为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**（cudaErrorInvalidValue）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ipc_get_mem_handle_host_ptr",
+      "symbol": "cudaIpcGetMemHandle",
+      "title": "IPC：取显存句柄（主机指针）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1** —— 主机内存**不可导出**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ipc_open_mem_handle_zero",
+      "symbol": "cudaIpcOpenMemHandle",
+      "title": "IPC：打开显存句柄（全零句柄）→ 1，且不写出参",
+      "purpose": [
+        "**实测**：官方返回 **1**，且 `devPtr` **保持调用方的原值**。",
+        "⚠️ 句柄内容含 UUID / 随机量 → 官方 vs 我们的句柄字节**必然不同** → **只比返回码**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "ptr_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.ipc_close_mem_handle_null",
+      "symbol": "cudaIpcCloseMemHandle",
+      "title": "IPC：关闭显存句柄（空指针）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ipc_get_event_handle_null_event",
+      "symbol": "cudaIpcGetEventHandle",
+      "title": "IPC：取事件句柄（事件为空）→ 1，且不写出参",
+      "purpose": [
+        "**实测**：官方返回 **1**，且句柄**保持调用方的原值**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "handle_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.ipc_get_event_handle_non_ipc_event",
+      "symbol": "cudaIpcGetEventHandle",
+      "title": "IPC：取事件句柄（**非 IPC 事件**）→ 400",
+      "purpose": [
+        "**实测**：官方返回 **400** —— 普通事件不能导出成 IPC 句柄。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 400,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ipc_get_event_handle_null_outparam",
+      "symbol": "cudaIpcGetEventHandle",
+      "title": "IPC：取事件句柄（出参为空 + 非 IPC 事件）→ **400**",
+      "purpose": [
+        "⚠️ **校验顺序陷阱**：官方**先**校验事件（不是 IPC 事件 → 400），**再**碰出参",
+        "（出参为 NULL 才崩）→ 这里返回 **400**，不是 1。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 400,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ipc_open_event_handle_zero",
+      "symbol": "cudaIpcOpenEventHandle",
+      "title": "IPC：打开事件句柄（全零句柄）→ 205，且不写出参",
+      "purpose": [
+        "**实测**：官方返回 **205**（cudaErrorNotReady 一类），且 `event` **保持原值**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 205,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "event_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_can_access_peer_same_device",
+      "symbol": "cudaDeviceCanAccessPeer",
+      "title": "P2P：自己与自己能不能对等访问 → 0，can_access=0",
+      "purpose": [
+        "**实测**：官方返回 0，`canAccessPeer`=**0**（自己与自己不能 P2P）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "can_access", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_can_access_peer_bad_device",
+      "symbol": "cudaDeviceCanAccessPeer",
+      "title": "P2P：对等访问（设备 1 不存在）→ 101，且不写出参",
+      "purpose": [
+        "**实测**：官方返回 **101**（cudaErrorInvalidDevice），且 `canAccessPeer` **保持原值**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "x_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_can_access_peer_null_outparam",
+      "symbol": "cudaDeviceCanAccessPeer",
+      "title": "P2P：对等访问（出参为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_can_access_peer_null_outparam_bad_device",
+      "symbol": "cudaDeviceCanAccessPeer",
+      "title": "P2P：对等访问（出参为空 **且** 设备不存在）→ **101**",
+      "purpose": [
+        "⚠️ **校验顺序陷阱**：官方**先**校验设备（不存在 → 101），**再**碰出参",
+        "→ 这里返回 **101**，不是 1（驱动返回的是 1 → 我们必须还原官方的顺序）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_enable_peer_access_same_device",
+      "symbol": "cudaDeviceEnablePeerAccess",
+      "title": "P2P：对自己启用对等访问 → 217",
+      "purpose": [
+        "**实测**：官方返回 **217**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 217,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_enable_peer_access_bad_device",
+      "symbol": "cudaDeviceEnablePeerAccess",
+      "title": "P2P：启用对等访问（设备 1 不存在）→ 101",
+      "purpose": [
+        "**实测**：官方返回 **101**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_enable_peer_access_bad_flags",
+      "symbol": "cudaDeviceEnablePeerAccess",
+      "title": "P2P：启用对等访问（flags 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_enable_peer_access_bad_device_and_flags",
+      "symbol": "cudaDeviceEnablePeerAccess",
+      "title": "P2P：启用对等访问（设备不存在 **且** flags 非法）→ **101**",
+      "purpose": [
+        "⚠️ **校验顺序陷阱**：**设备先于 flags** → 返回 101，不是 1。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_disable_peer_access_same_device",
+      "symbol": "cudaDeviceDisablePeerAccess",
+      "title": "P2P：关闭对等访问（没有启用过）→ 705",
+      "purpose": [
+        "**实测**：官方返回 **705**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 705,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_disable_peer_access_bad_device",
+      "symbol": "cudaDeviceDisablePeerAccess",
+      "title": "P2P：关闭对等访问（设备 1 不存在）→ 101",
+      "purpose": [
+        "**实测**：官方返回 **101**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_get_attribute_same_device",
+      "symbol": "cudaDeviceGetP2PAttribute",
+      "title": "P2P：取对等属性（attr 1..5，自己与自己）→ 101，且不写出参",
+      "purpose": [
+        "**实测**：attr 1..5 **全部**返回 **101**（单卡：自己与自己不是 P2P 对），且 `value` **保持调用方的原值**。",
+        "⚠️ 逐个 attr 都断言「rc=101」+「value 没被改写」。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc_attr1", "kind": "error_code" },
+        { "name": "untouched_attr1", "kind": "numeric" },
+        { "name": "rc_attr2", "kind": "error_code" },
+        { "name": "untouched_attr2", "kind": "numeric" },
+        { "name": "rc_attr3", "kind": "error_code" },
+        { "name": "untouched_attr3", "kind": "numeric" },
+        { "name": "rc_attr4", "kind": "error_code" },
+        { "name": "untouched_attr4", "kind": "numeric" },
+        { "name": "rc_attr5", "kind": "error_code" },
+        { "name": "untouched_attr5", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_get_attribute_null_outparam",
+      "symbol": "cudaDeviceGetP2PAttribute",
+      "title": "P2P：取对等属性（出参为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_atomic_capabilities_same_device",
+      "symbol": "cudaDeviceGetP2PAtomicCapabilities",
+      "title": "P2P：取原子能力（自己与自己）→ 101，且不写出参",
+      "purpose": [
+        "**实测**：官方返回 **101**，且 `capabilities` **保持原值**。",
+        "⚠️ `operations` 是**数组** → 传一个元素的数组。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "caps_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_atomic_capabilities_null_outparam",
+      "symbol": "cudaDeviceGetP2PAtomicCapabilities",
+      "title": "P2P：取原子能力（出参为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.p2p_atomic_capabilities_zero_count",
+      "symbol": "cudaDeviceGetP2PAtomicCapabilities",
+      "title": "P2P：取原子能力（count=0）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
       "id": "runtime.graph_begin_capture_legacy",
       "symbol": "cudaStreamBeginCapture",
       "title": "Graph 捕获链：legacy 默认流不可捕获 → 900",

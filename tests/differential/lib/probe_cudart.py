@@ -1555,6 +1555,277 @@ def case_event_create_from_egl_sync_null(api: Api) -> List[Tuple[str, str, Any]]
     return [err("rc", rc)]
 
 
+# ── IPC / P2P（SA-0037）────────────────────────────────────────────────────
+#
+# ⚠️ 官方**段错误**的路径（刻意不进差分）：
+#   `cudaIpcGetMemHandle(NULL, 合法地址)`、`cudaIpcGetEventHandle(NULL, IPC 事件)`
+#   → 我们返回 1，不崩（**有意的差异**，见 registry）。
+#
+# ⚠️ **校验顺序陷阱**（官方与驱动不同 → 差分最容易踩）：
+#   `cudaDeviceCanAccessPeer(NULL, 0, 1)` → **101**（设备先于出参），不是 1
+#   `cudaIpcGetEventHandle(NULL, 非IPC事件)` → **400**（事件先于出参），不是 1
+#   `cudaDeviceEnablePeerAccess(1, 1)` → **101**（设备先于 flags）
+#
+# ⚠️ IPC 句柄是 64 字节不透明数组，**内容含 UUID / 随机量** →
+#    官方 vs 我们的句柄字节**必然不同** → **只比返回码**，不比字节。
+
+
+def _zero_handle():
+    """一个全零的 IPC 句柄（官方对全零句柄返回错误码，不崩）。"""
+    return (ctypes.c_byte * 64)()
+
+
+def case_ipc_get_mem_handle_null_ptr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaIpcGetMemHandle(&h, NULL) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaIpcGetMemHandle",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+    h = ctypes.c_void_p()
+    rc = fn(ctypes.byref(h), None)
+    return [err("rc", rc)]
+
+
+def case_ipc_get_mem_handle_host_ptr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaIpcGetMemHandle(&h, 主机指针) → **1**（主机内存不可导出）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaIpcGetMemHandle",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+    buf = ctypes.create_string_buffer(64)
+    h = ctypes.c_void_p()
+    rc = fn(ctypes.byref(h), ctypes.cast(buf, ctypes.c_void_p))
+    return [err("rc", rc)]
+
+
+def case_ipc_open_mem_handle_zero(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaIpcOpenMemHandle(&p, 全零句柄, 0) → **1**，且**不写** `p`。"""
+    api.clear_last_error()
+    fn = api.fn("cudaIpcOpenMemHandle",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+    h = _zero_handle()
+    p = ctypes.c_void_p(0xDEADBEEF)
+    rc = fn(ctypes.byref(p), ctypes.byref(h), 0)
+    return [err("rc", rc), num("ptr_untouched", 1 if p.value == 0xDEADBEEF else 0)]
+
+
+def case_ipc_close_mem_handle_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaIpcCloseMemHandle(NULL) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaIpcCloseMemHandle", [ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None)
+    return [err("rc", rc)]
+
+
+def case_ipc_get_event_handle_null_event(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaIpcGetEventHandle(&h, NULL) → **1**（空事件句柄），且**不写** `h`。"""
+    api.clear_last_error()
+    fn = api.fn("cudaIpcGetEventHandle",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+    h = ctypes.c_void_p(0xDEADBEEF)
+    rc = fn(ctypes.byref(h), None)
+    return [err("rc", rc), num("handle_untouched", 1 if h.value == 0xDEADBEEF else 0)]
+
+
+def case_ipc_get_event_handle_non_ipc_event(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaIpcGetEventHandle(&h, 非 IPC 事件) → **400**（事件不是 IPC 事件）。"""
+    api.clear_last_error()
+    ev, create_rc = _mk_event(api)
+    try:
+        fn = api.fn("cudaIpcGetEventHandle",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+        h = ctypes.c_void_p()
+        rc = fn(ctypes.byref(h), ev)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaEventDestroy", [ctypes.c_void_p], ctypes.c_int)(ev)
+
+
+def case_ipc_get_event_handle_null_outparam(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaIpcGetEventHandle(NULL, 非 IPC 事件) → **400**。
+
+    ⚠️ **校验顺序陷阱**：官方**先**校验事件（不是 IPC 事件 → 400），**再**碰出参
+    （出参为 NULL 才崩）→ 所以这里返回 **400**，不是 1。
+    """
+    api.clear_last_error()
+    ev, create_rc = _mk_event(api)
+    try:
+        fn = api.fn("cudaIpcGetEventHandle",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+        rc = fn(None, ev)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaEventDestroy", [ctypes.c_void_p], ctypes.c_int)(ev)
+
+
+def case_ipc_open_event_handle_zero(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaIpcOpenEventHandle(&e, 全零句柄) → **205**，且**不写** `e`。"""
+    api.clear_last_error()
+    fn = api.fn("cudaIpcOpenEventHandle",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+    h = _zero_handle()
+    e = ctypes.c_void_p(0xDEADBEEF)
+    rc = fn(ctypes.byref(e), ctypes.byref(h))
+    return [err("rc", rc), num("event_untouched", 1 if e.value == 0xDEADBEEF else 0)]
+
+
+def case_p2p_can_access_peer_same_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceCanAccessPeer(&x, 0, 0) → **0**，x=**0**（自己与自己不能 P2P）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceCanAccessPeer",
+                [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    x = ctypes.c_int(-1)
+    rc = fn(ctypes.byref(x), 0, 0)
+    return [err("rc", rc), num("can_access", x.value)]
+
+
+def case_p2p_can_access_peer_bad_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceCanAccessPeer(&x, 0, 1) → **101**（设备 1 不存在），且**不写** `x`。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceCanAccessPeer",
+                [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    x = ctypes.c_int(42)
+    rc = fn(ctypes.byref(x), 0, 1)
+    return [err("rc", rc), num("x_untouched", 1 if x.value == 42 else 0)]
+
+
+def case_p2p_can_access_peer_null_outparam(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceCanAccessPeer(NULL, 0, 0) → **1**（出参为空）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceCanAccessPeer",
+                [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 0, 0)
+    return [err("rc", rc)]
+
+
+def case_p2p_can_access_peer_null_outparam_bad_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceCanAccessPeer(NULL, 0, 1) → **101**。
+
+    ⚠️ **校验顺序陷阱**：官方**先**校验设备（不存在 → 101），**再**碰出参
+    → 这里返回 **101**，不是 1（驱动返回的是 1 → 我们必须还原官方的顺序）。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceCanAccessPeer",
+                [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 0, 1)
+    return [err("rc", rc)]
+
+
+def case_p2p_enable_peer_access_same_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceEnablePeerAccess(0, 0) → **217**（不能对自己启用）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceEnablePeerAccess", [ctypes.c_int, ctypes.c_uint], ctypes.c_int)
+    rc = fn(0, 0)
+    return [err("rc", rc)]
+
+
+def case_p2p_enable_peer_access_bad_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceEnablePeerAccess(1, 0) → **101**（设备 1 不存在）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceEnablePeerAccess", [ctypes.c_int, ctypes.c_uint], ctypes.c_int)
+    rc = fn(1, 0)
+    return [err("rc", rc)]
+
+
+def case_p2p_enable_peer_access_bad_flags(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceEnablePeerAccess(0, 1) → **1**（flags 非法）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceEnablePeerAccess", [ctypes.c_int, ctypes.c_uint], ctypes.c_int)
+    rc = fn(0, 1)
+    return [err("rc", rc)]
+
+
+def case_p2p_enable_peer_access_bad_device_and_flags(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceEnablePeerAccess(1, 1) → **101**。
+
+    ⚠️ **校验顺序陷阱**：**设备先于 flags** → 返回 101，不是 1。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceEnablePeerAccess", [ctypes.c_int, ctypes.c_uint], ctypes.c_int)
+    rc = fn(1, 1)
+    return [err("rc", rc)]
+
+
+def case_p2p_disable_peer_access_same_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceDisablePeerAccess(0) → **705**（没有启用过）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceDisablePeerAccess", [ctypes.c_int], ctypes.c_int)
+    rc = fn(0)
+    return [err("rc", rc)]
+
+
+def case_p2p_disable_peer_access_bad_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceDisablePeerAccess(1) → **101**（设备 1 不存在）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceDisablePeerAccess", [ctypes.c_int], ctypes.c_int)
+    rc = fn(1)
+    return [err("rc", rc)]
+
+
+def case_p2p_get_attribute_same_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceGetP2PAttribute(&v, attr, 0, 0) → **101**（单卡：自己与自己不是 P2P 对）。
+
+    ⚠️ attr 逐个试 1..5（官方实测全部 101，且**不写** `v`）。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceGetP2PAttribute",
+                [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int, ctypes.c_int],
+                ctypes.c_int)
+    out = []
+    for attr in (1, 2, 3, 4, 5):
+        v = ctypes.c_int(42)
+        rc = fn(ctypes.byref(v), attr, 0, 0)
+        out.append(err("rc_attr%d" % attr, rc))
+        out.append(num("untouched_attr%d" % attr, 1 if v.value == 42 else 0))
+    return out
+
+
+def case_p2p_get_attribute_null_outparam(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceGetP2PAttribute(NULL, 1, 0, 0) → **1**（出参为空）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceGetP2PAttribute",
+                [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int, ctypes.c_int],
+                ctypes.c_int)
+    rc = fn(None, 1, 0, 0)
+    return [err("rc", rc)]
+
+
+def case_p2p_atomic_capabilities_same_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceGetP2PAtomicCapabilities(&c, ops, 1, 0, 0) → **101**（单卡）。
+
+    ⚠️ `operations` 是**数组** → 传一个元素的数组。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceGetP2PAtomicCapabilities",
+                [ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int),
+                 ctypes.c_uint, ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    ops = (ctypes.c_int * 1)(0)   # cudaAtomicOperationIntegerAdd = 0
+    caps = ctypes.c_uint(0xDEADBEEF)
+    rc = fn(ctypes.byref(caps), ops, 1, 0, 0)
+    return [err("rc", rc), num("caps_untouched", 1 if caps.value == 0xDEADBEEF else 0)]
+
+
+def case_p2p_atomic_capabilities_null_outparam(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceGetP2PAtomicCapabilities(NULL, ops, 1, 0, 0) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceGetP2PAtomicCapabilities",
+                [ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int),
+                 ctypes.c_uint, ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    ops = (ctypes.c_int * 1)(0)
+    rc = fn(None, ops, 1, 0, 0)
+    return [err("rc", rc)]
+
+
+def case_p2p_atomic_capabilities_zero_count(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceGetP2PAtomicCapabilities(&c, ops, 0, 0, 0) → **1**（count 为 0）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceGetP2PAtomicCapabilities",
+                [ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int),
+                 ctypes.c_uint, ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    ops = (ctypes.c_int * 1)(0)
+    caps = ctypes.c_uint(0)
+    rc = fn(ctypes.byref(caps), ops, 0, 0, 0)
+    return [err("rc", rc)]
+
+
 def case_memcpy2d_h2h(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaMemcpy2D：宿主→宿主，kind=H2H(=0) → rc=0，且**拷贝的字节**逐字节相同。
 
@@ -1801,6 +2072,30 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.graph_begin_capture_legacy": case_graph_begin_capture_legacy,
     # stream / launch / dispatch / event（SA-0036）
     "runtime.stream_create_with_flags_ok": case_stream_create_with_flags_ok,
+    # IPC / P2P（SA-0037）
+    "runtime.ipc_get_mem_handle_null_ptr": case_ipc_get_mem_handle_null_ptr,
+    "runtime.ipc_get_mem_handle_host_ptr": case_ipc_get_mem_handle_host_ptr,
+    "runtime.ipc_open_mem_handle_zero": case_ipc_open_mem_handle_zero,
+    "runtime.ipc_close_mem_handle_null": case_ipc_close_mem_handle_null,
+    "runtime.ipc_get_event_handle_null_event": case_ipc_get_event_handle_null_event,
+    "runtime.ipc_get_event_handle_non_ipc_event": case_ipc_get_event_handle_non_ipc_event,
+    "runtime.ipc_get_event_handle_null_outparam": case_ipc_get_event_handle_null_outparam,
+    "runtime.ipc_open_event_handle_zero": case_ipc_open_event_handle_zero,
+    "runtime.p2p_can_access_peer_same_device": case_p2p_can_access_peer_same_device,
+    "runtime.p2p_can_access_peer_bad_device": case_p2p_can_access_peer_bad_device,
+    "runtime.p2p_can_access_peer_null_outparam": case_p2p_can_access_peer_null_outparam,
+    "runtime.p2p_can_access_peer_null_outparam_bad_device": case_p2p_can_access_peer_null_outparam_bad_device,
+    "runtime.p2p_enable_peer_access_same_device": case_p2p_enable_peer_access_same_device,
+    "runtime.p2p_enable_peer_access_bad_device": case_p2p_enable_peer_access_bad_device,
+    "runtime.p2p_enable_peer_access_bad_flags": case_p2p_enable_peer_access_bad_flags,
+    "runtime.p2p_enable_peer_access_bad_device_and_flags": case_p2p_enable_peer_access_bad_device_and_flags,
+    "runtime.p2p_disable_peer_access_same_device": case_p2p_disable_peer_access_same_device,
+    "runtime.p2p_disable_peer_access_bad_device": case_p2p_disable_peer_access_bad_device,
+    "runtime.p2p_get_attribute_same_device": case_p2p_get_attribute_same_device,
+    "runtime.p2p_get_attribute_null_outparam": case_p2p_get_attribute_null_outparam,
+    "runtime.p2p_atomic_capabilities_same_device": case_p2p_atomic_capabilities_same_device,
+    "runtime.p2p_atomic_capabilities_null_outparam": case_p2p_atomic_capabilities_null_outparam,
+    "runtime.p2p_atomic_capabilities_zero_count": case_p2p_atomic_capabilities_zero_count,
     "runtime.stream_create_with_flags_bad": case_stream_create_with_flags_bad,
     "runtime.stream_create_with_priority_clamped": case_stream_create_with_priority_clamped,
     "runtime.stream_get_attribute_ok": case_stream_get_attribute_ok,
