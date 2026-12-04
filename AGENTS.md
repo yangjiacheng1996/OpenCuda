@@ -41,6 +41,7 @@
 - [ ] `full_surface.csv` 已重新生成（`T`/`W`/`missing` 变化已体现；**`missing` 不为零 = 缺陷，不许带病提交**）
 - [ ] 新增依赖、目录布局变化已回写 §8
 - [ ] 提交信息符合 [§10.3](#103-提交信息规范)（含中文用 `-F <UTF-8 文件>`，**不用 PowerShell `-m`**）
+- [ ] **提交没让目录树骤降**：`python tools/repo/tree_gate.py` 通过（一次提交的完整树 = 你往索引里放了什么，`git status` 看不出来，周报 §79）
 - [ ] **仓库根干净**：无 `CMakeCache.txt`、无畸形命名构建残留（`git status` 干净 ≠ 干净，见 [§8.2](#82-代码约定)）
 - [ ] 未触碰 `LICENSE`；未引入 NVIDIA 源码或二进制；**Sub Agent 未 `git push`**（PM 已获长期授权，§10.5）
 
@@ -695,16 +696,26 @@ origin/main      # 共享规范主线：AGENTS.md / BASELINE.md 模板 / VERSION
 > **正确做法：用 git plumbing 把改动提到 `main`**（只动 refs 与对象库，**完全不碰工作区**）：
 >
 > ```bash
-> BLOB=$(git hash-object -w <file>)                      # -w 必须，否则 write-tree 报 invalid object
-> export GIT_INDEX_FILE=$(mktemp); rm -f "$GIT_INDEX_FILE"
-> git read-tree main
-> git update-index --add --cacheinfo "100644,$BLOB,<file>"
-> TREE=$(git write-tree); TIP=$(git rev-parse main)
-> COMMIT=$(git commit-tree "$TREE" -p "$TIP" -F - <<<"$MSG")
-> git update-ref refs/heads/main "$COMMIT" "$TIP"
-> # WSL 侧 git 没有 user.name/email → 从现有提交里读身份，不新增全局配置：
-> export GIT_AUTHOR_NAME="$(git log -1 --format=%an 13_0)"
+> # ⚠️ 整段放进**子 shell**：`GIT_INDEX_FILE` 泄漏到后面的常规 `git commit`，
+> #    等于把「只装了几个文件的索引」当完整目录树提交（周报 §79 的真实事故：tip 只剩 1 个文件）。
+> (
+>   BLOB=$(git hash-object -w <file>)          # -w 必须，否则 write-tree 报 invalid object
+>   TMP=$(mktemp); rm -f "$TMP"
+>   export GIT_INDEX_FILE="$TMP"
+>   git read-tree main
+>   git update-index --add --cacheinfo "100644,$BLOB,<file>"
+>   TREE=$(git write-tree); TIP=$(git rev-parse main)
+>   # WSL 侧 git 没有 user.name/email → 从现有提交里读身份，不新增全局配置：
+>   export GIT_AUTHOR_NAME="$(git log -1 --format=%an 13_0)"
+>   export GIT_AUTHOR_EMAIL="$(git log -1 --format=%ae 13_0)"
+>   COMMIT=$(git commit-tree "$TREE" -p "$TIP" -F "$MSG_FILE")   # 含中文用 -F <UTF-8 文件>，见 §10.3
+>   git update-ref refs/heads/main "$COMMIT" "$TIP"
+> )
+> # 提交后必查目录树文件数（骤降 = 事故）：
+> #   git ls-tree -r --name-only main | wc -l      或   python tools/repo/tree_gate.py
 > ```
+>
+> **plumbing 与常规 `git commit` 不得共用一个进程**；用完 `unset GIT_INDEX_FILE`。
 
 ### 10.2 提交前检查
 
@@ -735,12 +746,12 @@ origin/main      # 共享规范主线：AGENTS.md / BASELINE.md 模板 / VERSION
 > 人类原话：「你有个规律，你喜欢在 5 小时额度用尽后 push 一下，这是个好习惯，那么本项目不再限制你 push，你可以自由地 push 代码。」
 
 - **PM 可自由 `git push`** 到 `main` 与当前版本分支，无每日批次上限（旧上限作废）；
-- **仍禁止**：合并分支、创建 PR、改 tag、删远端分支、`--force` / `--force-with-lease`、改 `LICENSE`、删 README 免责声明；
+- **仍禁止**：合并分支、创建 PR、改 tag、删远端分支、`--force` / `--force-with-lease`、改 `LICENSE`、删 README 免责声明（**改写已推送历史**属同类动作，只在人类当次明确授权时可执行，且必须在周报里记录，实例见周报 §79-§80）；
 - **Sub Agent 仍不得自行 `git commit` / `git push`**。
 
 **「额度窗口用尽」是天然检查点**（值得保留的节奏）：那一刻没有 Agent 在写代码 → 工作树自洽；预检可跑完整；provider 中断随时可能发生（实测 SA-0027 就这样被切断）→ 推上去不怕丢；对齐刷新点就是「继续干活」的起点。
 
-**推送前必做**：`scripts/prepush_check.sh --branches` **全绿才推**（① 敏感信息扫描 ② 共享规范文件在 `main` 与版本分支逐字节一致 ③ 提交信息合规 ④ 产物体检：soname / 导出符号 / 依赖面）。
+**推送前必做**：`scripts/prepush_check.sh --branches` **全绿才推**（① 敏感信息扫描 ② 共享规范文件在 `main` 与版本分支逐字节一致 ③ 提交信息合规 ④ 产物体检：soname / 导出符号 / 依赖面 ⑤ **目录树体检**：`python tools/repo/tree_gate.py`，提交里文件数骤降即失败；纯 Python + 只读 git，**WSL 与 Windows PowerShell 都能跑**）。
 
 **推送纪律**：`main` 与版本分支**同一批推**；**不推还会被 amend 的提交**（先定稿：测试全绿、验收完成）；推送不碰工作树（与并行 Agent 不冲突）；推完在周报记一笔（哪些分支、哪些提交）。
 
