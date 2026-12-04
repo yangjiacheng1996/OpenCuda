@@ -1622,6 +1622,241 @@
       ]
     },
     {
+      "id": "runtime.memset2d_ok",
+      "symbol": "cudaMemset2D",
+      "title": "memset 2D：正常置位 → 0，行内置位、**padding 不动**",
+      "purpose": [
+        "**实测**：官方返回 0；行内 256 字节被置成 0x5A，**pitch padding 保持哨兵 0xCD**。",
+        "→ 差分**逐字节**比整块（pitch=96 × height=4）。"
+      ],
+      "tags": ["numeric", "bytes", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "data", "kind": "bytes" }
+      ]
+    },
+    {
+      "id": "runtime.memset2d_value_truncation",
+      "symbol": "cudaMemset2D",
+      "title": "memset 2D：`value=0x1234` → 0，实际置的是 **0x34**（截断低 8 位）",
+      "purpose": [
+        "**实测**：官方把 `int value` **截断到低 8 位**且**不报错**：",
+        "`0x1234` → **0x34**；`-1` → **0xFF**；`256` → **0x00**；`0x1FF` → **0xFF**。",
+        "→ 差分逐字节比数据。"
+      ],
+      "tags": ["numeric", "bytes", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "data", "kind": "bytes" }
+      ]
+    },
+    {
+      "id": "runtime.memset2d_null_ptr",
+      "symbol": "cudaMemset2D",
+      "title": "memset 2D：指针为空 → 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memset2d_pitch_lt_width",
+      "symbol": "cudaMemset2D",
+      "title": "memset 2D：pitch < width → 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memset2d_zero_width",
+      "symbol": "cudaMemset2D",
+      "title": "memset 2D：`width == 0`（指针也为空）→ **0**",
+      "purpose": [
+        "⚠️ **校验顺序**：`width == 0` **短路在 devPtr / pitch 之前** → 即使指针为空也返回 0。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memset2d_zero_height",
+      "symbol": "cudaMemset2D",
+      "title": "memset 2D：`height == 0`（指针也为空）→ **0**",
+      "purpose": [
+        "**实测**：官方返回 **0**（同样短路）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memset2d_async_ok",
+      "symbol": "cudaMemset2DAsync",
+      "title": "memset 2D 异步：正常置位 → 0，同步后数据正确",
+      "purpose": [
+        "**实测**：官方返回 0；同步流后数据与同步版一致。"
+      ],
+      "tags": ["numeric", "bytes", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "data", "kind": "bytes" }
+      ]
+    },
+    {
+      "id": "runtime.memset3d_null_ptr",
+      "symbol": "cudaMemset3D",
+      "title": "memset 3D：指针为空 → 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy_to_array_ok",
+      "symbol": "cudaMemcpyToArray",
+      "title": "array 拷贝：ToArray（0,0,64,H2D）→ 0，array 的 64 字节被写入",
+      "purpose": [
+        "**实测**：官方返回 0。",
+        "⚠️ array **先清零**再拷（array 内存不保证是零且驱动会复用）→ 差分逐字节比整块 array。"
+      ],
+      "tags": ["numeric", "bytes", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "array", "kind": "bytes" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy_to_array_zero_count",
+      "symbol": "cudaMemcpyToArray",
+      "title": "array 拷贝：`count == 0` → 0",
+      "purpose": [
+        "**实测**：官方返回 **0**（什么都不拷）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy_to_array_unknown_kind",
+      "symbol": "cudaMemcpyToArray",
+      "title": "array 拷贝：ToArray 的 **未知 kind(99)** → **0（静默 no-op）**",
+      "purpose": [
+        "⚠️ **最容易写错的一条**：未知 `kind` 在 **ToArray / FromArray** 上是 **0（no-op）**，",
+        "在 **ArrayToArray** 上才是 **21**（与 SA-0032 记录的「kind 越界 → 21」**不一致**）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy_to_array_null_dst_kind_h2h",
+      "symbol": "cudaMemcpyToArray",
+      "title": "array 拷贝：ToArray（dst 为空 + kind=H2H）→ **21**",
+      "purpose": [
+        "⚠️ **校验顺序**：`kind` 在 `dst` 之前（H2H 对 array 永远非法 → 21）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 21,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy_to_array_null_dst_kind_d2d",
+      "symbol": "cudaMemcpyToArray",
+      "title": "array 拷贝：ToArray（dst 为空 + kind=D2D）→ **400**",
+      "purpose": [
+        "**实测**：官方返回 **400**（空 array 句柄）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 400,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy_to_array_woffset_eq_rowbytes",
+      "symbol": "cudaMemcpyToArray",
+      "title": "array 拷贝：`wOffset == rowBytes`(64) → **0**（等价下一行第 0 列）",
+      "purpose": [
+        "⚠️ **`wOffset == rowBytes` 允许**，而 `wOffset > rowBytes` → **1**；",
+        "**`hOffset == height` 不允许** → 两侧上界**不对称**（`>` vs `>=`）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy_from_array_ok",
+      "symbol": "cudaMemcpyFromArray",
+      "title": "array 拷贝：FromArray（0,0,64,D2H）→ 0，读回 64 字节",
+      "purpose": [
+        "**实测**：官方返回 0，读回的数据与写入的一致。"
+      ],
+      "tags": ["numeric", "bytes", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "dst", "kind": "bytes" }
+      ]
+    },
+    {
+      "id": "runtime.memcpy_array_to_array_unknown_kind",
+      "symbol": "cudaMemcpyArrayToArray",
+      "title": "array 拷贝：ArrayToArray 的 **未知 kind(99)** → **21**",
+      "purpose": [
+        "⚠️ 与 ToArray / FromArray **不同**：未知 kind 在这里是 **21**（不是 0）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 21,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
       "id": "runtime.graph_begin_capture_legacy",
       "symbol": "cudaStreamBeginCapture",
       "title": "Graph 捕获链：legacy 默认流不可捕获 → 900",

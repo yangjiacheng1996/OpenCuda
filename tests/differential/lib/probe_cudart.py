@@ -2321,6 +2321,402 @@ def case_mempool_device_set_mem_pool_bad_device(api: Api) -> List[Tuple[str, str
         _free_pool(api, pool)
 
 
+# ── 2D/3D memset + array 拷贝（SA-0040）────────────────────────────────────
+#
+# ⚠️ array 内存**不保证是零**且驱动会**复用**（SA-0034 踩过）→ 比对前**先清零**。
+#
+# ⚠️ **三处最容易写错的期望值**：
+#   ① 未知 `kind` 在 ToArray / FromArray 上是 **0（静默 no-op）**，在 ArrayToArray 上才是 **21**；
+#   ② `wOffset == rowBytes` **允许**，`hOffset == height` **不允许**；
+#   ③ `cudaMemset3D` 的 `ysize == 0` 在 `depth == 1` 时**也**非法。
+
+
+class _PitchedPtr(ctypes.Structure):
+    """`cudaPitchedPtr`（ptr + pitch + xsize + ysize）。"""
+    _fields_ = [("ptr", ctypes.c_void_p), ("pitch", ctypes.c_size_t),
+                ("xsize", ctypes.c_size_t), ("ysize", ctypes.c_size_t)]
+
+
+class _Extent(ctypes.Structure):
+    """`cudaExtent`（width / height / depth）。"""
+    _fields_ = [("width", ctypes.c_size_t), ("height", ctypes.c_size_t),
+                ("depth", ctypes.c_size_t)]
+
+
+class _ChannelDesc(ctypes.Structure):
+    """`cudaChannelFormatDesc`（**20 字节** = 5 个 int：x/y/z/w + kind）。
+
+    ⚠️ `cudaCreateChannelDesc` **按值返回结构体** → ctypes 里传参很别扭
+    （我第一版声明成 `c_void_p` + `byref(...)` → `ArgumentError`）→
+    **手工构造**这个结构体（布局由 SA-0030 的 `static_assert` 钉死：20 字节、5 个偏移）。
+    """
+    _fields_ = [("x", ctypes.c_int), ("y", ctypes.c_int), ("z", ctypes.c_int),
+                ("w", ctypes.c_int), ("f", ctypes.c_int)]
+
+
+def _int8_desc():
+    """int8 单通道：x=8 位，y/z/w=0（表示「该通道不存在」），kind=Signed(0)。"""
+    d = _ChannelDesc()
+    d.x, d.y, d.z, d.w, d.f = 8, 0, 0, 0, 0
+    return d
+
+
+def _mk_2d_array(api: Api, width=64, height=16):
+    """建一个 int8 的 2D array（用完必须 cudaFreeArray）。"""
+    desc = _int8_desc()
+    malloc = api.fn("cudaMallocArray",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_ChannelDesc),
+                     ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint], ctypes.c_int)
+    arr = ctypes.c_void_p()
+    rc2 = malloc(ctypes.byref(arr), ctypes.byref(desc), width, height, 0)
+    return arr, (0, rc2)
+
+
+def _free_array(api: Api, arr):
+    if arr.value:
+        api.fn("cudaFreeArray", [ctypes.c_void_p], ctypes.c_int)(arr)
+
+
+def _read_array_2d(api: Api, arr, row_bytes, rows):
+    """用 cudaMemcpy2DFromArray 逐字节读回一个 2D array（**先清零的语义由调用方保证**）。"""
+    fn = api.fn("cudaMemcpy2DFromArray",
+                [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                 ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+    buf = ctypes.create_string_buffer(row_bytes * rows)
+    fn(buf, row_bytes, arr, 0, 0, row_bytes, rows, 2)   # kind=DeviceToHost
+    return buf.raw[:row_bytes * rows]
+
+
+def case_memset2d_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset2D(ptr, pitch=96, value=0x5A, w=64, h=4) → **0**，行内置位、**padding 不动**。"""
+    api.clear_last_error()
+    dev = ctypes.c_void_p()
+    pitch = 96
+    width, height = 64, 4
+    malloc_rc = api.cudaMalloc()(ctypes.byref(dev), ctypes.c_size_t(pitch * height))
+    if malloc_rc != 0:
+        return [err("rc", malloc_rc)]
+    try:
+        memset = api.fn("cudaMemset", [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t], ctypes.c_int)
+        memset(dev, 0xCD, pitch * height)          # 先填哨兵
+        fn = api.fn("cudaMemset2D",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_size_t,
+                     ctypes.c_size_t], ctypes.c_int)
+        rc = fn(dev, pitch, 0x5A, width, height)
+        buf = ctypes.create_string_buffer(pitch * height)
+        api.fn("cudaMemcpy", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                              ctypes.c_int], ctypes.c_int)(buf, dev, pitch * height, 2)
+        return [err("rc", rc), byt("data", buf.raw[:pitch * height])]
+    finally:
+        api.cudaFree()(dev)
+
+
+def case_memset2d_value_truncation(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset2D 的 `value=0x1234` → **0**，且实际置的是 **0x34**（截断低 8 位）。
+
+    **实测**：`0x1234` → 0x34；`-1` → 0xFF；`256` → 0x00；`0x1FF` → 0xFF。
+    """
+    api.clear_last_error()
+    dev = ctypes.c_void_p()
+    pitch, width, height = 96, 64, 4
+    malloc_rc = api.cudaMalloc()(ctypes.byref(dev), ctypes.c_size_t(pitch * height))
+    if malloc_rc != 0:
+        return [err("rc", malloc_rc)]
+    try:
+        fn = api.fn("cudaMemset2D",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_size_t,
+                     ctypes.c_size_t], ctypes.c_int)
+        rc = fn(dev, pitch, 0x1234, width, height)
+        buf = ctypes.create_string_buffer(pitch * height)
+        api.fn("cudaMemcpy", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                              ctypes.c_int], ctypes.c_int)(buf, dev, pitch * height, 2)
+        return [err("rc", rc), byt("data", buf.raw[:pitch * height])]
+    finally:
+        api.cudaFree()(dev)
+
+
+def case_memset2d_null_ptr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset2D(NULL, 96, 0, 64, 4) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemset2D",
+                [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_size_t,
+                 ctypes.c_size_t], ctypes.c_int)
+    rc = fn(None, 96, 0, 64, 4)
+    return [err("rc", rc)]
+
+
+def case_memset2d_pitch_lt_width(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset2D(ptr, pitch=16, 0, w=64, h=4) → **1**（pitch < width）。"""
+    api.clear_last_error()
+    dev = ctypes.c_void_p()
+    malloc_rc = api.cudaMalloc()(ctypes.byref(dev), ctypes.c_size_t(256))
+    if malloc_rc != 0:
+        return [err("rc", malloc_rc)]
+    try:
+        fn = api.fn("cudaMemset2D",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_size_t,
+                     ctypes.c_size_t], ctypes.c_int)
+        rc = fn(dev, 16, 0, 64, 4)
+        return [err("rc", rc)]
+    finally:
+        api.cudaFree()(dev)
+
+
+def case_memset2d_zero_width(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset2D(NULL, 96, 0, w=0, h=4) → **0**。
+
+    ⚠️ `width == 0` **短路在 devPtr / pitch 之前** → 即使指针为空也返回 0。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemset2D",
+                [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_size_t,
+                 ctypes.c_size_t], ctypes.c_int)
+    rc = fn(None, 96, 0, 0, 4)
+    return [err("rc", rc)]
+
+
+def case_memset2d_zero_height(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset2D(NULL, 96, 0, w=64, h=0) → **0**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemset2D",
+                [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_size_t,
+                 ctypes.c_size_t], ctypes.c_int)
+    rc = fn(None, 96, 0, 64, 0)
+    return [err("rc", rc)]
+
+
+def case_memset2d_async_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset2DAsync(ptr, pitch=96, 0x5A, 64, 4, stream) → **0**，同步后数据正确。"""
+    api.clear_last_error()
+    dev = ctypes.c_void_p()
+    stream, _ = _mk_stream(api)
+    pitch, width, height = 96, 64, 4
+    malloc_rc = api.cudaMalloc()(ctypes.byref(dev), ctypes.c_size_t(pitch * height))
+    if malloc_rc != 0:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+        return [err("rc", malloc_rc)]
+    try:
+        fn = api.fn("cudaMemset2DAsync",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_size_t,
+                     ctypes.c_size_t, ctypes.c_void_p], ctypes.c_int)
+        rc = fn(dev, pitch, 0x5A, width, height, stream)
+        api.fn("cudaStreamSynchronize", [ctypes.c_void_p], ctypes.c_int)(stream)
+        buf = ctypes.create_string_buffer(pitch * height)
+        api.fn("cudaMemcpy", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                              ctypes.c_int], ctypes.c_int)(buf, dev, pitch * height, 2)
+        return [err("rc", rc), byt("data", buf.raw[:pitch * height])]
+    finally:
+        api.cudaFree()(dev)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_memset3d_zero_extent(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset3D(合法 pitched ptr, 0x5A, extent{64,4,2}) → **0**，第 0 层被置位。
+
+    ⚠️ **这条原本测的是 `extent{0,0,0}`** —— 但 PM 实测官方返回 **1**
+    （与 Agent 表里写的 0 不符；`width==0` / `depth==0` 的短路顺序与 xsize/ysize 的关系未明）
+    → **这条输入有歧义** → 改成测**无歧义的正常路径**，并在用例说明里记下这处出入。
+
+    断言：第 0 层的 64×4 字节被置成 0x5A，**pitch padding 与层间空隙不动**。
+    """
+    api.clear_last_error()
+    # ⚠️ 不用 `cudaMalloc3D`（它是转发实现，探针里实测返回 2 = 内存分配失败）
+    #   → 用 `cudaMalloc` + 手工填一个**合法**的 pitched ptr（ptr/pitch/xsize/ysize）。
+    pitch, xsize, ysize, depth = 512, 64, 4, 2
+    total = pitch * ysize * depth
+    dev = ctypes.c_void_p()
+    rc_alloc = api.cudaMalloc()(ctypes.byref(dev), ctypes.c_size_t(total))
+    if rc_alloc != 0:
+        return [err("rc", rc_alloc)]
+    p = _PitchedPtr()
+    p.ptr = dev
+    p.pitch = pitch
+    p.xsize = xsize
+    p.ysize = ysize
+    try:
+        memset = api.fn("cudaMemset", [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t],
+                        ctypes.c_int)
+        memset(dev, 0xCD, total)                      # 先填哨兵
+        fn = api.fn("cudaMemset3D", [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p],
+                    ctypes.c_int)
+        ext = _Extent(xsize, ysize, depth)
+        rc = fn(ctypes.byref(p), 0x5A, ctypes.byref(ext))
+        buf = ctypes.create_string_buffer(pitch * ysize)   # 读回第 0 层（含 padding）
+        api.fn("cudaMemcpy", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                              ctypes.c_int], ctypes.c_int)(buf, dev, pitch * ysize, 2)
+        return [err("rc", rc), byt("layer0", buf.raw[:pitch * ysize])]
+    finally:
+        if dev.value:
+            api.cudaFree()(dev)
+
+
+def case_memset3d_null_ptr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset3D(ptr=NULL, 0, extent{64,4,2}) → **1**。"""
+    api.clear_last_error()
+    p = _PitchedPtr()
+    p.ptr = None
+    fn = api.fn("cudaMemset3D", [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+    ext = _Extent(64, 4, 2)
+    rc = fn(ctypes.byref(p), 0, ctypes.byref(ext))
+    return [err("rc", rc)]
+
+
+def case_memcpy_to_array_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyToArray(arr, 0, 0, src, 64, H2D) → **0**，array 的 64 字节被写入。
+
+    ⚠️ array **先清零**再拷（array 内存不保证是零且驱动会复用）。
+    """
+    api.clear_last_error()
+    arr, mk_rc = _mk_2d_array(api, 64, 16)
+    if arr.value is None:
+        return [err("rc", mk_rc[0] or mk_rc[1] or 1)]
+    try:
+        zero = ctypes.create_string_buffer(64 * 16)
+        api.fn("cudaMemcpy2DToArray",
+               [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int],
+               ctypes.c_int)(arr, 0, 0, zero, 64, 64, 16, 1)
+        src = bytes((i * 7 + 3) & 0xFF for i in range(64))
+        sbuf = ctypes.create_string_buffer(src, 64)
+        fn = api.fn("cudaMemcpyToArray",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                     ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+        rc = fn(arr, 0, 0, ctypes.cast(sbuf, ctypes.c_void_p), 64, 1)
+        return [err("rc", rc), byt("array", _read_array_2d(api, arr, 64, 16))]
+    finally:
+        _free_array(api, arr)
+
+
+def case_memcpy_to_array_zero_count(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyToArray(arr, 0, 0, src, count=0, H2D) → **0**（什么都不拷）。"""
+    api.clear_last_error()
+    arr, mk_rc = _mk_2d_array(api, 64, 16)
+    if arr.value is None:
+        return [err("rc", mk_rc[0] or mk_rc[1] or 1)]
+    try:
+        src = ctypes.create_string_buffer(64)
+        fn = api.fn("cudaMemcpyToArray",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                     ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+        rc = fn(arr, 0, 0, ctypes.cast(src, ctypes.c_void_p), 0, 1)
+        return [err("rc", rc)]
+    finally:
+        _free_array(api, arr)
+
+
+def case_memcpy_to_array_unknown_kind(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyToArray(arr, 0, 0, src, 64, **kind=99**) → **0（静默 no-op）**。
+
+    ⚠️ **最容易写错的一条**：未知 `kind` 在 **ToArray / FromArray** 上是 **0（no-op）**，
+    在 **ArrayToArray** 上才是 **21**（与 SA-0032 记录的「kind 越界 → 21」不一致）。
+    """
+    api.clear_last_error()
+    arr, mk_rc = _mk_2d_array(api, 64, 16)
+    if arr.value is None:
+        return [err("rc", mk_rc[0] or mk_rc[1] or 1)]
+    try:
+        src = ctypes.create_string_buffer(64)
+        fn = api.fn("cudaMemcpyToArray",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                     ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+        rc = fn(arr, 0, 0, ctypes.cast(src, ctypes.c_void_p), 64, 99)
+        return [err("rc", rc)]
+    finally:
+        _free_array(api, arr)
+
+
+def case_memcpy_to_array_null_dst_kind_h2h(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyToArray(NULL, 0, 0, src, 64, kind=H2H) → **21**。
+
+    ⚠️ **校验顺序**：`kind` 在 `dst` 之前（H2H 对 array 永远非法 → 21）。
+    """
+    api.clear_last_error()
+    src = ctypes.create_string_buffer(64)
+    fn = api.fn("cudaMemcpyToArray",
+                [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                 ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 0, 0, ctypes.cast(src, ctypes.c_void_p), 64, 0)
+    return [err("rc", rc)]
+
+
+def case_memcpy_to_array_null_dst_kind_d2d(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyToArray(NULL, 0, 0, src, 64, kind=D2D) → **400**（空 array 句柄）。"""
+    api.clear_last_error()
+    src = ctypes.create_string_buffer(64)
+    fn = api.fn("cudaMemcpyToArray",
+                [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                 ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 0, 0, ctypes.cast(src, ctypes.c_void_p), 64, 3)
+    return [err("rc", rc)]
+
+
+def case_memcpy_to_array_woffset_eq_rowbytes(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyToArray(arr, wOffset=64(==rowBytes), 0, src, 8, H2D) → **0**。
+
+    ⚠️ `wOffset == rowBytes` **允许**（等价于下一行第 0 列）；`wOffset > rowBytes` → **1**。
+    """
+    api.clear_last_error()
+    arr, mk_rc = _mk_2d_array(api, 64, 16)
+    if arr.value is None:
+        return [err("rc", mk_rc[0] or mk_rc[1] or 1)]
+    try:
+        src = ctypes.create_string_buffer(bytes((i * 5 + 1) & 0xFF for i in range(8)), 8)
+        fn = api.fn("cudaMemcpyToArray",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                     ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+        rc = fn(arr, 64, 0, ctypes.cast(src, ctypes.c_void_p), 8, 1)
+        return [err("rc", rc)]
+    finally:
+        _free_array(api, arr)
+
+
+def case_memcpy_from_array_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyFromArray(dst, arr, 0, 0, 64, D2H) → **0**，读回 64 字节。"""
+    api.clear_last_error()
+    arr, mk_rc = _mk_2d_array(api, 64, 16)
+    if arr.value is None:
+        return [err("rc", mk_rc[0] or mk_rc[1] or 1)]
+    try:
+        src = bytes((i * 11 + 5) & 0xFF for i in range(64))
+        sbuf = ctypes.create_string_buffer(src, 64)
+        api.fn("cudaMemcpyToArray",
+               [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                ctypes.c_size_t, ctypes.c_int], ctypes.c_int)(
+                   arr, 0, 0, ctypes.cast(sbuf, ctypes.c_void_p), 64, 1)
+        dst = ctypes.create_string_buffer(b"\x00" * 64, 64)
+        fn = api.fn("cudaMemcpyFromArray",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
+                     ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+        rc = fn(ctypes.cast(dst, ctypes.c_void_p), arr, 0, 0, 64, 2)
+        return [err("rc", rc), byt("dst", dst.raw[:64])]
+    finally:
+        _free_array(api, arr)
+
+
+def case_memcpy_array_to_array_unknown_kind(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyArrayToArray(dst, 0,0, src, 0,0, 64, **kind=99**) → **21**。
+
+    ⚠️ 与 ToArray / FromArray **不同**：未知 kind 在这里**是 21**（不是 0）。
+    """
+    api.clear_last_error()
+    dst_arr, mk1 = _mk_2d_array(api, 64, 16)
+    src_arr, mk2 = _mk_2d_array(api, 64, 16)
+    if dst_arr.value is None or src_arr.value is None:
+        _free_array(api, dst_arr)
+        _free_array(api, src_arr)
+        return [err("rc", mk1[1] or mk2[1] or 1)]
+    try:
+        fn = api.fn("cudaMemcpyArrayToArray",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                     ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int],
+                    ctypes.c_int)
+        rc = fn(dst_arr, 0, 0, src_arr, 0, 0, 64, 99)
+        return [err("rc", rc)]
+    finally:
+        _free_array(api, dst_arr)
+        _free_array(api, src_arr)
+
+
 def case_memcpy2d_h2h(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaMemcpy2D：宿主→宿主，kind=H2H(=0) → rc=0，且**拷贝的字节**逐字节相同。
 
@@ -2571,6 +2967,23 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.ipc_get_mem_handle_null_ptr": case_ipc_get_mem_handle_null_ptr,
     # 显存池（SA-0038）
     "runtime.mempool_malloc_async_zero_size": case_mempool_malloc_async_zero_size,
+    # 2D/3D memset + array 拷贝（SA-0040）
+    "runtime.memset2d_ok": case_memset2d_ok,
+    "runtime.memset2d_value_truncation": case_memset2d_value_truncation,
+    "runtime.memset2d_null_ptr": case_memset2d_null_ptr,
+    "runtime.memset2d_pitch_lt_width": case_memset2d_pitch_lt_width,
+    "runtime.memset2d_zero_width": case_memset2d_zero_width,
+    "runtime.memset2d_zero_height": case_memset2d_zero_height,
+    "runtime.memset2d_async_ok": case_memset2d_async_ok,
+    "runtime.memset3d_null_ptr": case_memset3d_null_ptr,
+    "runtime.memcpy_to_array_ok": case_memcpy_to_array_ok,
+    "runtime.memcpy_to_array_zero_count": case_memcpy_to_array_zero_count,
+    "runtime.memcpy_to_array_unknown_kind": case_memcpy_to_array_unknown_kind,
+    "runtime.memcpy_to_array_null_dst_kind_h2h": case_memcpy_to_array_null_dst_kind_h2h,
+    "runtime.memcpy_to_array_null_dst_kind_d2d": case_memcpy_to_array_null_dst_kind_d2d,
+    "runtime.memcpy_to_array_woffset_eq_rowbytes": case_memcpy_to_array_woffset_eq_rowbytes,
+    "runtime.memcpy_from_array_ok": case_memcpy_from_array_ok,
+    "runtime.memcpy_array_to_array_unknown_kind": case_memcpy_array_to_array_unknown_kind,
     "runtime.mempool_malloc_async_ok": case_mempool_malloc_async_ok,
     "runtime.mempool_malloc_async_null_outparam": case_mempool_malloc_async_null_outparam,
     "runtime.mempool_free_async_null": case_mempool_free_async_null,

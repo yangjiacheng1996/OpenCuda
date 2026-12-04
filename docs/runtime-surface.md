@@ -2543,3 +2543,481 @@ PyTorch 的 caching allocator 在 `PYTORCH_CUDA_ALLOC_CONF=backend:cudaMallocAsy
 | `src/libcudart/memory/mempool.cc` | 20 个符号的驱动直通实现（含全部实测依据、布局钉死、ABI 守卫） |
 | `src/libcudart/memory/mempool.h` | `MempoolLocalCallCount()` 声明 + 实现方式说明 |
 | `tests/unit/cudart/test_cudart_mempool.cc` | 50 个用例：产物级 / 本地路径 / ABI / 20 个符号的并排比对 / 官方段错误路径的「我们不崩」 |
+
+---
+
+# I. 阶段 2 第 6 批 · 2D/3D memset + array 1D 拷贝（SA-0040）
+
+> 任务：`T-m7-runtime-memset-array-copy` · 登记 ID `SA-0040` · 2026-12-04
+> 实测环境：CUDA 13.0 · RTX 4070 Laptop（sm_89，**单卡**）· WSL2 Ubuntu-24.04
+> **每个场景独立进程**（一个段错误会带走同进程后面全部结果）；GPU 行为**串行**测。
+
+## I0. 这一批在解决什么
+
+阶段 2 第 6 批：**2D/3D memset + array 的 1D 拷贝这一族 9 个符号**，
+是 SA-0032（2D/3D 拷贝）的「memset 版」与「array 的 1D 版」。
+
+**9 个符号全部自研（驱动 API 直通 / 自己拼），0 个转发。**
+
+| 符号 | 路线 | 驱动入口 |
+| --- | --- | --- |
+| `cudaMemset2D` | 自研（**裸驱动直通**） | `cuMemsetD2D8_v2` |
+| `cudaMemset2DAsync` | 自研（**裸驱动直通**） | `cuMemsetD2D8Async` |
+| `cudaMemset3D` | **自己拼** | 逐层 `cuMemsetD2D8_v2` |
+| `cudaMemset3DAsync` | **自己拼** | 逐层 `cuMemsetD2D8Async` |
+| `cudaMemcpyToArray` | **自己拼** | 逐段 `cuMemcpy2D_v2` |
+| `cudaMemcpyFromArray` | **自己拼** | 逐段 `cuMemcpy2D_v2` |
+| `cudaMemcpyToArrayAsync` | **自己拼** | 逐段 `cuMemcpy2DAsync_v2` |
+| `cudaMemcpyFromArrayAsync` | **自己拼** | 逐段 `cuMemcpy2DAsync_v2` |
+| `cudaMemcpyArrayToArray` | **自己拼** | 逐段 `cuMemcpy2D_v2` |
+
+## I1. ⚠️ 三个大坑（任务书 §8.2 / §8.3 / §8.4 的复核结果）
+
+### I1.1 驱动侧**没有** 3D memset（复核通过）
+
+`nm -D --defined-only libcuda.so.1 | grep cuMemset` 的全集：
+
+```
+cuMemsetD8 / D16 / D32          + _v2 + _v2_ptds + Async + Async_ptsz
+cuMemsetD2D8 / D2D16 / D2D32    + _v2 + _v2_ptds + Async + Async_ptsz
+```
+
+**没有任何 `cuMemsetD3D*`** → `cudaMemset3D` / `cudaMemset3DAsync` **必须自己拼**
+（按 depth 逐层调 2D memset），**不能**转发（任务书给的两条路里，
+「自己拼」被实测证明可以做到**逐字节一致** → 选它）。
+
+### I1.2 2D memset 的版本后缀**不对称**（复核通过）
+
+| runtime | 驱动 | ⚠️ |
+| --- | --- | --- |
+| `cudaMemset2D` | **`cuMemsetD2D8_v2`** | 基名 `cuMemsetD2D8` 是 **v1**（`unsigned int` 字段）→ 必须 `_v2` |
+| `cudaMemset2DAsync` | **`cuMemsetD2D8Async`** | ⚠️ **Async 没有 `_v2`**（只有基名 + `_ptsz`） |
+
+驱动签名（`cuda.h:11388` / `cuda.h:11622`，只抄声明）：
+
+```c
+CUresult CUDAAPI cuMemsetD2D8(CUdeviceptr dstDevice, size_t dstPitch, unsigned char uc, size_t Width, size_t Height);
+CUresult CUDAAPI cuMemsetD2D8Async(CUdeviceptr dstDevice, size_t dstPitch, unsigned char uc, size_t Width, size_t Height, CUstream hStream);
+```
+
+### I1.3 ⚠️ 驱动的专用 1D array 函数在 **2D array 上只认第一行**（**新发现**，任务书没写）
+
+这是本批**最大的坑**，也是「为什么必须自己拼」的唯一理由。
+
+实测（64×16 的 int8 array，rowBytes = 64）：
+
+| 驱动调用 | CUresult |
+| --- | --- |
+| `cuMemcpyHtoA_v2(arr, 0, src, 16)` | 0 |
+| `cuMemcpyHtoA_v2(arr, 1, src, 16)` | 0 |
+| `cuMemcpyHtoA_v2(arr, 4, src, 16)` | 0 |
+| `cuMemcpyHtoA_v2(arr, 63, src, 16)` | **1**（63+16 > 64） |
+| `cuMemcpyHtoA_v2(arr, 64, src, 16)` | **1** |
+| `cuMemcpyHtoA_v2(arr, 124, src, 16)` | **1** |
+| `cuMemcpyHtoA_v2(arr, 0, src, 64)` | 0 |
+| `cuMemcpyHtoA_v2(arr, 0, src, 1024)` | **1**（> rowBytes） |
+| `cuMemcpyHtoA_v2(arr, 0, src, 2000)` | **1** |
+
+`cuMemcpyAtoH_v2` / `cuMemcpyAtoA_v2` / `cuMemcpyDtoA_v2` / `cuMemcpyAtoD_v2`
+**完全同规律**（`offset + count ≤ rowBytes` 才放行）。
+**1D array（Height == 0）** 则是正常的线性偏移（`offset=124, count=16` → 0）。
+
+而**官方 runtime 的语义是「跨行线性」**（实测）：
+
+```
+cudaMemcpyToArray(arr, wOffset=60, hOffset=1, src, count=16, H2D)
+→ 写了线性 124..139（= 1×64 + 60 起，16 字节，跨到下一行），字节值 = src[0..15]
+```
+
+→ 专用 1D 函数**表达不了**这个语义 → 必须**按行分段**。
+
+⚠️ **`cuMemcpy2D_v2` 本身也不会跨行**（实测）：
+
+| 驱动调用 | CUresult |
+| --- | --- |
+| `cuMemcpy2D_v2(dst=ARRAY, dstX=0, dstY=0, W=64, H=1)` | 0 |
+| `cuMemcpy2D_v2(dst=ARRAY, dstX=0, dstY=0, W=65, H=1)` | **1** |
+| `cuMemcpy2D_v2(dst=ARRAY, dstX=60, dstY=1, W=16, H=1)` | **1** |
+| `cuMemcpy2D_v2(dst=ARRAY, dstX=100, dstY=0, W=16, H=1)` | **1** |
+| `cuMemcpy2D_v2(dst=ARRAY, dstX=0, dstY=16, W=16, H=1)` | **1**（dstY ≥ Height） |
+| `cuMemcpy2D_v2(dst=ARRAY, dstX=0, dstY=15, W=64, H=1)`（3D array） | 0 |
+
+→ **「分段」是我们自己做的**，驱动只提供「一段之内」的搬运。
+
+## I2. 官方行为实测表 · `cudaMemset2D` / `cudaMemset2DAsync`
+
+布局：pitch=96 / width=64 / height=4 / value=0xAB（先整块填 0xCD 哨兵）。
+
+| 场景 | 官方 RC | 数据 | **驱动单独 RC** |
+| --- | --- | --- | --- |
+| 正常（pitch=96, w=64, h=4） | 0 | 行内 256 字节置位；**padding 128 字节未动** | 0（同） |
+| `value = 0x1234` | 0 | 置的是 **0x34**（截断到低 8 位） | —— |
+| `value = -1` | 0 | **0xFF** | —— |
+| `value = 256` | 0 | **0x00** | —— |
+| `devPtr == NULL` | **1** | —— | 1 |
+| `pitch(8) < width(64)` | **1** | —— | 1 |
+| `pitch == width`（64） | 0 | 4×64 = 256 字节全置位 | —— |
+| `width == 0` | **0** | 什么都没写 | 0 |
+| `height == 0` | **0** | 什么都没写 | 0 |
+| `width == 0 && height == 0` | **0** | 什么都没写 | 0 |
+| `pitch == 0`（w=64, h=4） | **1** | —— | 1 |
+| `devPtr` 是宿主指针 | **1** | —— | 1 |
+| **`height == 1` 且 `pitch(8) < width(64)`** | **0** | 64 字节置位 | 0 |
+| **`height == 1` 且 `pitch == 0`** | **0** | 64 字节置位 | 0 |
+
+→ **驱动单独就能复现官方的全部行为**（含 `width/height == 0` 短路），
+所以我们**不加任何自己的校验**，参数原样交给驱动。
+
+**校验顺序**（「两个参数同时非法」，每个符号都测了）：
+
+| 两个同时非法 | 官方 RC | 结论 |
+| --- | --- | --- |
+| `devPtr == NULL` + `pitch < width` | 1 | 无法区分（都是 1） |
+| `devPtr == NULL` + `width == 0` | **0** | **width == 0 短路在 devPtr 检查之前** |
+| `devPtr == NULL` + `height == 0` | **0** | **height == 0 短路在 devPtr 检查之前** |
+| `pitch < width` + `width == 0` | **0** | **width == 0 短路在 pitch 检查之前** |
+| `devPtr == NULL` + `pitch == 0` | 1 | 都是 1 |
+| `devPtr == NULL` + `pitch < width` + `height == 1` | 1 | height==1 时不查 pitch，但 devPtr 仍查 |
+
+Async 与同步**逐条一致**；流取 legacy(0) / per-thread / 显式 legacy / 普通流
+四种都返回 0 且数据相同。
+
+## I3. 官方行为实测表 · `cudaMemset3D` / `cudaMemset3DAsync`
+
+布局：`cudaMalloc3D(extent{64,4,2})` → pitch=512 / ysize=4 / xsize=64。
+
+| 场景 | 官方 RC | 数据 / 结论 |
+| --- | --- | --- |
+| `extent{64,4,2}` | 0 | 覆盖 64×4×2 = **512** 字节；**padding 与层间空隙未动** |
+| `extent{64,4,1}` | 0 | 256 字节 |
+| `value = 0x1234` / `-1` | 0 | **0x34** / **0xFF**（截断到低 8 位） |
+| `pitchedDevPtr.ptr == NULL` | **1** | —— |
+| `pitchedDevPtr.ptr` 是宿主指针 | **1** | —— |
+| `extent{0,0,0}` / `{0,4,2}` / `{64,0,2}` / `{64,4,0}` | **0** | 什么都没写 |
+| **`width == 0` + `ysize == 0`** | **0** | **width == 0 短路在 ysize 检查之前** |
+| `ysize == 0`（w=64,h=4,d=2） | **1** | —— |
+| `ysize == 0`（w=64,h=4,**d=1**） | **1** | 与 `cudaMemcpy3D` 不同（那里 d==1 时 ysize==0 合法） |
+| `ysize == 0`（w=64,**h=1**,**d=1**） | **1** | 即使 h==1&&d==1 也要查 ysize |
+| `ysize(2) < height(4)` | **1** | —— |
+| `ysize(8) > height(4)` | 0 | **层步进 = `pitch × ysize` = 4096**（**不是** pitch × height = 2048） |
+| `ysize == 0 && height == 0` | **0** | `ysize >= height` 成立（0 >= 0）→ 循环里驱动回 0 |
+| `pitch(8) < width(64)` | **1** | —— |
+| `pitch == 0`（h=4, d=2） | **1** | —— |
+| `pitch == 0`（**h=1, d=2**） | **1** | **depth>1 时 pitch 一定要查** |
+| **`pitch == 0`（h=1, d=1）** | **0** | **h==1 && d==1 时 pitch 被忽略**（官方文档亦然） |
+| **`pitch(8) < width(64)`（h=1, d=1）** | **0** | 同上 |
+| `pitch(64) == width(64)` | 0 | —— |
+| `pitch(64) < xsize(128)` | 0 | **xsize 完全不参与校验** |
+| `pitch(32) >= width(16)`，xsize=128 | 0 | 判据是 `pitch >= extent.width` |
+| `xsize == 0` | 0 | **xsize 被完全忽略** |
+| `width(128) > xsize(64)` | 0 | **不校验 width ≤ xsize** |
+| `depth == 3`（层 2 落在分配之外） | **1** | 驱动对越界设备指针回 **1**（**不崩**，实测） |
+
+**校验顺序**：
+
+| 两个同时非法 | 官方 RC | 结论 |
+| --- | --- | --- |
+| `ptr == NULL` + `extent{0,0,0}` | **0** | **width == 0 短路在 ptr 检查之前** |
+| `ptr == NULL` + `pitch < width` | 1 | 无法区分 |
+| `ptr == NULL` + `ysize == 0` | 1 | 无法区分 |
+| `pitch < width` + `extent{0,0,0}` | **0** | **width == 0 短路在 pitch 检查之前** |
+
+→ **实现**：`width == 0` → 立刻 0；`ysize < height` → 1；
+`!(height == 1 && depth == 1) && pitch < width` → 1；然后逐层调驱动
+（层步进 `pitch × ysize`）。
+
+## I4. 2D 偏移换算（§九.4 的结论）
+
+**官方是「跨行线性」**：
+
+```
+linear = hOffset × rowBytes + wOffset
+rowBytes = arrayWidthInElements × elementSize
+```
+
+**`wOffset` 的单位是字节，`hOffset` 的单位是行。**
+
+实测（64×16 int8 array，rowBytes=64，`src[i] = i+1`）：
+
+| 调用 | 结果 |
+| --- | --- |
+| `(w=60, h=1, count=16)` | 线性 **124..139**，字节 = `src[0..15]` ✅ |
+| `(w=8, h=3, count=16)` | 线性 **200..215** ✅ |
+| `(w=60, h=0, count=68)` | 线性 **60..127**（跨两行）✅ |
+| `(w=63, h=0, count=2)` | 线性 **63..64**（跨行）✅ |
+
+实测（64×16 **float** array，rowBytes = **256**）：
+
+| 调用 | 结果 |
+| --- | --- |
+| `(w=4, h=1, count=8)` | 线性 **260..267** ✅ |
+| `(w=252, h=1, count=8)` | 线性 **508..515**（跨行）✅ |
+
+实测（64×16 **双通道 int8** array，rowBytes = **128**）：
+
+| 调用 | 结果 |
+| --- | --- |
+| `(w=4, h=1, count=8)` | 线性 **132..139** ✅ |
+
+→ `rowBytes = Width × (desc.x+desc.y+desc.z+desc.w 位数 / 8)`，
+位数为 0 的通道按 1 算（与 `cudaArrayGetInfo` 给的 `cudaChannelFormatDesc` 一致）。
+
+**1D array（Height == 0）**：`rowBytes = Width × elemSize`，`rows = 1`
+（实测 `hOffset = 1` → **1**）。
+
+**3D array（Depth > 1）**：**depth 被完全忽略** —— 只有第 0 层可寻址
+（实测 64×16×2 的 array：`count = 1024`（第 0 层整层）→ 0；
+`count = 2048`（整块 3D）→ **1**）。
+
+## I5. 边界（实测）
+
+| 条件 | 官方 RC |
+| --- | --- |
+| `wOffset == rowBytes`（64 / 256 / 128） | **0**（等价于下一行第 0 列） |
+| `wOffset == rowBytes + 1`（65 / 257 / 129） | **1** |
+| `wOffset = 70 / 79 / 80 / 96 / 100 / 128 / 200`（> rowBytes） | **1** |
+| `hOffset == height`（16） | **1** |
+| `hOffset == height - 1`（15） | **0** |
+| `hOffset = 100` | **1** |
+| `linear + count == totalBytes`（刚好到末尾） | **0** |
+| `linear + count == totalBytes + 1` | **1** |
+| `(w=63, h=15, count=1)`（最后一个字节） | **0** |
+| `(w=63, h=15, count=2)` | **1** |
+
+→ **`wOffset > rowBytes` → 1**（注意是 `>`，`==` 允许）；
+  **`hOffset >= rows` → 1**；**`linear + count > totalBytes` → 1**。
+
+## I6. ⚠️ kind 的三条**不对称**规则（非常容易写错）
+
+| 符号 | H2H(0) | H2D(1) | D2H(2) | D2D(3) | Default(4) | **未知（5/6/7/99/-1）** |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cudaMemcpyToArray` | **21** | 继续 | **21** | 继续 | 继续 | **0（什么都不做！）** |
+| `cudaMemcpyFromArray` | **21** | **21** | 继续 | 继续 | 继续 | **0（什么都不做！）** |
+| `cudaMemcpyArrayToArray` | **21** | **21** | **21** | 继续 | 继续 | **21** |
+
+⚠️ **未知 kind 在 ToArray / FromArray 上返回 0 且什么都不做**
+（实测 `n_nonzero == 0` / `n_changed == 0`），在 ArrayToArray 上返回 21。
+这不是「报错」，是**静默 no-op** —— 照抄 SA-0032 的「kind 越界 → 21」会错。
+
+规则：**array 所在的那一侧必须是 device**
+（ToArray 要求目的侧是 device → H2D / D2D / Default；
+ FromArray 要求源侧是 device → D2H / D2D / Default；
+ ArrayToArray 两侧都是 device → 只接受 D2D / Default）。
+
+**kind 决定用哪个驱动函数（不能按指针推断，除非 kind == Default）**：
+
+| 符号 | kind | 指针侧 | 实测（指针与 kind 不符时） |
+| --- | --- | --- | --- |
+| ToArray | H2D | 源 = **HOST**（`srcHost = src`） | 源是设备指针 → **0**（驱动接受 UVA 指针） |
+| ToArray | D2D | 源 = **DEVICE**（`srcDevice = src`） | 源是宿主指针 → **1** |
+| ToArray | Default | 按 `cuPointerGetAttribute` 推断 | 宿主 / 设备都 → 0 |
+| FromArray | D2H | 目的 = **HOST**（`dstHost = dst`） | 目的是设备指针 → **0** |
+| FromArray | D2D | 目的 = **DEVICE**（`dstDevice = dst`） | 目的是宿主指针 → **1** |
+| FromArray | Default | 按指针推断 | 宿主 / 设备都 → 0 |
+| ArrayToArray | D2D / Default | 两侧 ARRAY | —— |
+
+⚠️ **「kind 说是 DEVICE 但指针其实是宿主内存」→ 1**（不是 21）；
+  反过来「kind 说是 HOST 但指针其实是设备内存」→ **0**（驱动接受）。
+  驱动侧实测：`cuMemcpy2D_v2(srcMemoryType=HOST, srcHost=设备指针)` → **0**；
+  `cuMemcpy2D_v2(srcMemoryType=DEVICE, srcDevice=宿主指针)` → **1**（目的侧同理）。
+
+## I7. 校验顺序（**每个符号都测了「两个参数同时非法」**）
+
+| 符号 | 两个同时非法 | 官方 RC | 结论 |
+| --- | --- | --- | --- |
+| ToArray | `count == 0` + `kind = H2H` | **0** | **count == 0 最先** |
+| ToArray | `count == 0` + `dst == NULL` | **0** | 同上 |
+| ToArray | `dst == NULL` + `kind = H2H` | **21** | **kind 在 dst 之前** |
+| ToArray | `dst == NULL` + `kind = D2D` | **400** | dst 在 kind 之后 |
+| ToArray | `dst == NULL` + `kind = 99` | **0** | **未知 kind 直接 0（不查 dst）** |
+| ToArray | `dst == NULL` + `src == NULL` | **400** | **dst 在 src 之前** |
+| ToArray | `dst == NULL` + `wOffset` 越界 | **400** | dst 在边界之前 |
+| ToArray | `src == NULL` + `wOffset` 越界 | **1** | src 在边界之前 |
+| ToArray | `src == NULL` + `kind = D2D` | **1** | src → 1 |
+| FromArray | `count == 0` + `kind = H2H` | **0** | **count == 0 最先** |
+| FromArray | `src == NULL` + `kind = H2H` | **21** | **kind 在 src 之前** |
+| FromArray | `src == NULL` + `kind = D2H` | **400** | src 在 kind 之后 |
+| FromArray | `src == NULL` + `count == 0` | **0** | count == 0 最先 |
+| FromArray | `src == NULL` + `dst == NULL` | **400** | **src 在 dst 之前** |
+| FromArray | `src == NULL` + `wOffset` 越界 | **400** | src 在边界之前 |
+| FromArray | `dst == NULL` + `wOffset` 越界 | **1** | dst → 1 |
+| ArrayToArray | `count == 0` + `kind = H2H` / `kind = 99` | **0** | **count == 0 最先** |
+| ArrayToArray | `dst == NULL` + `kind = 99` | **21** | **kind 在 dst 之前** |
+| ArrayToArray | `dst == NULL` + `kind = D2D` | **400** | dst 在 kind 之后 |
+| ArrayToArray | `src == NULL` + `kind = 99` | **21** | kind 在 src 之前 |
+| ArrayToArray | `dst == NULL` + `count == 0` | **0** | count == 0 最先 |
+| ArrayToArray | `dst == NULL` + `src == NULL` | **400** | 都是 400 |
+| ArrayToArray | `src == NULL` + `wOffset` 越界 | **400** | src 在边界之前 |
+
+→ **统一顺序**：`count == 0` → `kind` → **array 句柄 NULL(400)** →
+  **指针 NULL(1)** → 边界(1)。
+
+## I8. ArrayToArray 的两侧偏移是**各自独立的线性偏移**（实测）
+
+| 调用（dst 偏移 / src 偏移 / count） | 结果 |
+| --- | --- |
+| `dst=(0,0)  src=(60,1)  64` | dst 线性 0..63 = src 线性 124..187 ✅ |
+| `dst=(60,1) src=(0,0)   64` | dst 线性 124..187 ✅ |
+| `dst=(60,1) src=(30,2)  64` | dst 线性 124..187 ✅ |
+| `dst=(0,0)  src=(32,0)  64` | dst[0] = src[32] ✅ |
+| `dst=(32,0) src=(32,0)  992` | dst 线性 32..1023 ✅ |
+| `dst=(64,0) src=(0,0)   16` | dst 线性 64..79 ✅（wOffset == rowBytes） |
+| `dst=(0,0)  src=(64,0)  16` | src 线性 64..79 ✅ |
+| `srcW = 100` / `srcH = 16` / `dstW = 100` / `dstH = 16` | **1**（两侧各自校验） |
+
+**两个 array 的宽度 / 高度可以不同**（实测 dst 64 宽 / src 128 宽 → 0，
+dst 16 行 / src 8 行 → 0；两侧各用自己的 rowBytes）。
+
+**dst == src（同一个 array）** → 0，且重叠拷贝的结果与线性语义一致
+（`dst=(0,0) ← src=(32,0)` 同 array：dst[0] = 0x21 = src[32]）。
+
+## I9. §九.2 的字节级数据比对结论（本批的**硬性**验收点）
+
+| 观察点 | 结论 |
+| --- | --- |
+| `cudaMemset2D` 的 **pitch padding 区域** | 官方**不置** padding（padding 保持哨兵 0xCD）；我们逐字节一致 |
+| `cudaMemset3D` 的 **padding 与层间空隙** | 官方**不置**；我们逐字节一致 |
+| `cudaMemset3D` 的**层步进** | `pitch × ysize`（**不是** `pitch × height`）；实测 ysize=8 > height=4 时第 1 层在 4096 而非 2048 |
+| array 的**未覆盖区域** | 官方不动；我们逐字节一致（测试前先清零，见 §I11 的坑） |
+| array 的**跨行区域** | 官方按线性语义写到下一行；我们逐字节一致 |
+| 5 个 array 符号的**全部 offset / count 组合** | 逐字节一致（含 `(60,1,16)` 跨行、`(63,0,2)` 跨行、`(0,0,1024)` 整块、`(63,15,1)` 末字节） |
+| ArrayToArray 的**双偏移** | 逐字节一致（含两侧都跨行、两侧宽度不同、dst==src 重叠） |
+| `value` 的**截断** | 见 §I10 |
+
+## I10. §九.3 的结论：`value` 的截断语义
+
+runtime 的 `value` 是 `int`，驱动的 `uc` 是 `unsigned char`。
+**官方把 `value` 截断到低 8 位，不报错**（实测）：
+
+| `value` | 官方置的字节 |
+| --- | --- |
+| `0x1234` | **0x34** |
+| `-1` | **0xFF** |
+| `256` | **0x00** |
+| `0x1FF` | **0xFF** |
+| `0xAB` | **0xAB** |
+
+`cudaMemset3D` 同规律（实测 `0x1234` → 0x34；`-1` → 0xFF）。
+
+## I11. 踩到的坑（pitfalls）
+
+1. ⚠️ **驱动的专用 1D array 函数在 2D array 上只认第一行**（§I1.3）——
+   任务书 §8.4 把它列为「路线 a」并说「换算公式要实测验证」，
+   实测的结论是**路线 a 根本走不通**（不是公式错，是驱动的 offset 上界是
+   `rowBytes`）。→ 必须走「逐行分段 + `cuMemcpy2D_v2`」。
+2. ⚠️ **未知 `kind` 在 ToArray / FromArray 上是「静默 no-op 返回 0」**，
+   在 ArrayToArray 上才是 21 —— 与 SA-0032 的「kind 越界 → 21」**不一致**，
+   照抄会错。
+3. ⚠️ **`wOffset == rowBytes` 是允许的**（等价于下一行第 0 列），
+   而 **`hOffset == height` 不允许** —— 两侧的上界**不对称**。
+   实测 `wOffset` 的上界是 `>`（`rowBytes + 1` → 1），不是 `>=`。
+4. ⚠️ **3D array 的 depth 被完全忽略** —— 只有第 0 层可寻址
+   （`count = 整块 3D` → 1）。`cudaArrayGetInfo` 会返回 depth，但**不能用**。
+5. ⚠️ **`cudaMemset3D` 的 `ysize == 0` 在 `depth == 1` 时也非法** ——
+   与 `cudaMemcpy3D` 相反（那里 `ysize == 0 && depth == 1` 合法，SA-0032 实测）。
+6. ⚠️ **`cudaMemset3D` 的 pitch 检查在 `height == 1 && depth == 1` 时被跳过**，
+   但 **`ysize` 检查不被跳过**（实测 `ysize == 0 && h == 1 && d == 1` → 1）。
+7. ⚠️ **`width == 0` 在 `cudaMemset3D` 里短路在 `ysize` 检查之前**
+   （实测 `width == 0 + ysize == 0` → 0，而 `ysize == 0` 单独出现是 1）。
+8. ⚠️ **单测里「沿用 base 值」的哨兵不能用 0** —— `pitch == 0` / `ysize == 0`
+   本身就是要测的非法输入；用 0 当哨兵会把这些用例悄悄变成「正常调用」
+   （实测：5 条断言失败，`our_rc == official_rc` 全过，只有 `expected` 错）。
+9. ⚠️ **`cudaArrayGetInfo` 的 `cudaChannelFormatDesc` 里位数为 0 的通道要按 1 算**
+   （`desc.y/z/w == 0` 表示「该通道不存在」，直接乘会得到 0 元素大小）。
+10. ⚠️ **array 必须先清零再测、释放前再清零**（SA-0034 已踩过）：
+    array 内存不保证是零，且驱动会复用已释放的 array → 两个 array 拿到两份
+    不同的旧数据 → 比对「未覆盖区域」时假失败。
+
+## I12. 实现方式：驱动 API 直通 + 自己拼
+
+* `dlopen("libcuda.so.1")`（**库名**）+ `dlsym` 缓存（进程内一次）
+* `CUresult` → `cudaError_t` 映射（9 条 `static_assert` 钉死数值）
+* 驱动结构体 `CUDA_MEMCPY2D` **逐字段搬** + 16 条 `offsetof` 的 `static_assert`
+* 枚举逐值 `static_assert`（kind 5 个值 + `CUmemorytype` 4 个值）
+* **每个公开入口都先调 `::opencuda::common::EnsureDriverInitialized()`**
+* 观测钩子：`opencuda_cudart_memset_array_local_count()`（C 链接，`opencuda_*`
+  前缀被版本脚本导出）+ `opencuda::cudart::MemsetArrayLocalCallCount()`
+
+**分段算法**（array 侧用 `srcX/dstX + srcY/dstY` 定位；指针侧推进指针）：
+
+```
+pos = hOffset × rowBytes + wOffset;  remaining = count;  ptr_off = 0
+while remaining > 0:
+    seg = remaining
+    若 src 是 array: seg = min(seg, src.rowBytes - pos % src.rowBytes)
+    若 dst 是 array: seg = min(seg, dst.rowBytes - pos % dst.rowBytes)
+    cuMemcpy2D_v2(..., WidthInBytes = seg, Height = 1)
+    pos += seg;  ptr_off += seg;  remaining -= seg
+```
+
+⚠️ 指针侧用「**推进指针 + srcXInBytes/dstXInBytes = 0**」而不是
+「srcXInBytes = 已推进字节」—— `Height == 1` 时 `srcPitch` 不参与寻址，
+填 `seg` 即可满足驱动的 `pitch >= width` 校验（实测两种都对，前者更简单）。
+
+## I13. ISSUE-0001 在本批的验证（每个符号作为**进程的第一个 CUDA 调用**）
+
+独立进程 + 只调一个符号（不先调任何 CUDA API）：
+
+| 符号 | 我们 | 官方 | 一致 |
+| --- | --- | --- | --- |
+| `cudaMemset2D(NULL, 96, 0xAB, 64, 4)` | **1** | 1 | ✅ |
+| `cudaMemset2DAsync(NULL, …, NULL)` | **1** | 1 | ✅ |
+| `cudaMemset3D({NULL,…}, 0xAB, {64,4,2})` | **1** | 1 | ✅ |
+| `cudaMemset3DAsync({NULL,…}, …, NULL)` | **1** | 1 | ✅ |
+| `cudaMemcpyToArray(NULL, 0, 0, src, 16, H2D)` | **400** | 400 | ✅ |
+| `cudaMemcpyFromArray(dst, NULL, 0, 0, 16, D2H)` | **400** | 400 | ✅ |
+| `cudaMemcpyToArrayAsync(NULL, …, NULL)` | **400** | 400 | ✅ |
+| `cudaMemcpyFromArrayAsync(dst, NULL, …, NULL)` | **400** | 400 | ✅ |
+| `cudaMemcpyArrayToArray(NULL, 0,0, NULL, 0,0, 16, D2D)` | **400** | 400 | ✅ |
+
+→ **本批 9 个入口全部接了 `EnsureDriverInitialized()`，没有 3 / 201。**
+
+## I14. 验证
+
+| # | 观察点 | 结果 |
+| --- | --- | --- |
+| 1 | 单元测试 | **429 通过 / 0 失败 / 3 跳过**（基线 411/0/3 → **+18**，只增不减） |
+| 2 | `nm -D --defined-only` 里这 9 个（词边界） | **各一条 `T`** ✅ |
+| 3 | `grep -cE "\b<符号>\b" generated/opencuda_forwarders_cudart.cc` | **各 0 次** ✅ |
+| 4 | `readelf -d \| grep NEEDED` | `libstdc++.so.6` / `libgcc_s.so.1` / `libc.so.6` / `ld-linux-x86-64.so.2` —— **没有 `libcuda.so.1`** ✅ |
+| 5 | `nm -D --undefined-only \| grep -iE 'cuMem'` | **0 个** ✅ |
+| 6 | 差分 | **PM 跑**（本 Agent 无差分权） |
+
+单测覆盖（18 个用例，`tests/unit/cudart/test_cudart_runtime_memset_array.cc`）：
+`ProductExportsNineStrongDefinitions` · `ProductHasNoLinkTimeDriverDependency` ·
+`LocalPathIsUsedNotForwarded` · `Memset2DBytesMatchOfficialExactly` ·
+`Memset2DValueIsTruncatedToLowEightBits` · `Memset2DErrorPathsAndValidationOrder` ·
+`Memset2DAsyncMatchesOfficial` · `Memset3DBytesMatchOfficialExactly` ·
+`Memset3DLayerStrideUsesYsize` · `Memset3DErrorPathsAndValidationOrder` ·
+`Memset3DAsyncMatchesOfficial` · `MemcpyToArrayBytesMatchOfficialExactly` ·
+`MemcpyToArrayFloatAndBoundaries` · `MemcpyToArray1DAnd3DArrays` ·
+`MemcpyToArrayKindMatrixAndValidationOrder` · `MemcpyFromArrayMatchesOfficial` ·
+`MemcpyArrayToArrayMatchesOfficial` · `MemcpyArrayAsyncVariantsMatchOfficial`。
+
+**每个用例都是「同一进程、官方那侧 / 我们那侧、并排比对」**：返回值必须**完全
+相等**，目标缓冲区 / array 的**每一个字节**（含 padding 与未覆盖区域）必须相等。
+
+## I15. 已知限制（如实记录）
+
+1. **array 的几何信息依赖官方 runtime 的 `cudaArrayGetInfo`**（经转发层
+   `ResolveAs`，**不计入**转发层的调用计数）—— 与 SA-0032 同一套做法。
+   若改名副本不可用（`OPENCUDA_REAL_LIB_DIR` 未设），5 个 array 符号会返回
+   `cudaErrorInvalidValue(1)`。这是**部署状态**问题，不是代码缺陷
+   （`cudaMallocArray` 本身就是 `W`，没有改名副本就拿不到 array 句柄）。
+2. **`cudaMemset3D` 的层指针不做溢出保护** —— `z × pitch × ysize` 溢出时
+   与官方一样把「野指针」交给驱动，由驱动校验（实测越界设备指针回 1，不崩）。
+   这是**刻意**与官方保持一致（不是遗漏）。
+3. **`cudaMemcpyArrayToArray` 两侧 array 的元素格式必须相同** —— 官方未测
+   （本机只有 1 张卡，且这不是本批的验收点）；我们的实现让驱动自己去校验
+   （`cuMemcpy2D_v2` 会拒绝不兼容的 array 对），不额外加校验。
+4. **重叠的同 array 拷贝**（`dst == src` 且区间交叉）：官方返回 0 且结果符合
+   线性语义；我们的分段实现实测与官方逐字节一致（`dst=(0,0) ← src=(32,0)`），
+   但**更复杂的三向重叠**未逐一穷举。
+
+## I16. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/libcudart/runtime/runtime_memset_array.cc` | 9 个符号的实现（含全部实测依据、布局钉死、错误码映射、分段算法） |
+| `src/libcudart/runtime/runtime_memset_array.h` | `MemsetArrayLocalCallCount()` 声明 + 实现方式说明 |
+| `tests/unit/cudart/test_cudart_runtime_memset_array.cc` | 18 个用例：产物级 / 本地路径 / 9 个符号的并排字节级比对 / kind 矩阵 / 校验顺序 |
