@@ -2125,3 +2125,421 @@ PM 表里「我们 = 500」是**探针环境**造成的，不是驱动初始化�
 | `src/common/driver_init.h` | 共享的 `EnsureDriverInitialized()`（`inline`，含全部实测依据与语义说明） |
 | `src/common/driver_init.cc` | 编译期自检 TU（数值契约的 `static_assert`；目前不在构建里，见 §G8.4） |
 | `tests/unit/cudart/test_cudart_driver_init.cc` | 3 个用例：`FirstCallMatchesOfficial`（14 个符号 × 官方/我们各一个**独立进程**）· `ChildProbe`（子进程探针）· `ProductHasNoLinkTimeDriverDependency` |
+
+---
+
+# H. 第六批 · 显存池（memory pool）族（20 个符号 · SA-0038）
+
+> 任务：`T-m7-runtime-mempool` · 登记 ID `SA-0038`
+> 实现：`src/libcudart/memory/mempool.cc` + `.h`（**新建**，未覆盖 `memory/` 下任何既有文件）
+> 单测：`tests/unit/cudart/test_cudart_mempool.cc`（**50 个用例**）
+> 实测环境：2026-12-04 · CUDA 13.0（nvcc V13.0.88）· RTX 4070 Laptop sm_89 · **单卡** · WSL2 Ubuntu 24.04
+
+## H0. 这一批在解决什么
+
+阶段 2 第 5 批：**显存池这一族 20 个符号**，全部有驱动等价物。
+PyTorch 的 caching allocator 在 `PYTORCH_CUDA_ALLOC_CONF=backend:cudaMallocAsync` 时切到它。
+
+**20 个符号全部自研（驱动 API 直通），0 个转发。**
+理由：官方这一族是**驱动 API 的薄封装**（runtime 的「池 / 属性 / 位置 / 句柄类型」翻译成
+驱动的同款参数，出参再搬回来）→ 走同一条路就与官方逐项一致。
+
+## H1. 驱动符号映射（⚠️ 不是「cu + 去掉 cuda」）
+
+| runtime | 驱动 | ⚠️ |
+| --- | --- | --- |
+| `cudaMallocAsync` | **`cuMemAllocAsync`** | ⚠️ **不是** `cuMallocAsync`（驱动里没有这个名字） |
+| `cudaFreeAsync` | **`cuMemFreeAsync`** | 同上 |
+| `cudaMallocFromPoolAsync` | **`cuMemAllocFromPoolAsync`** | 同上 |
+| 其余 17 个 | 同名（`cuMemPool*` / `cuMem*MemPool` / `cuDevice*MemPool`） | |
+
+**已核对 `libcuda.so.1` 的导出表**：这 20 个驱动符号**各存在且恰好 1 个定义**，
+且**没有** `_v2` / `_v3` 之类的版本后缀变体 → 直接用基名 `dlsym`。
+（另外还导出 `cuMemAllocAsync_ptsz` / `cuMemFreeAsync_ptsz` / `cuMemAllocFromPoolAsync_ptsz`
+—— 那是「默认流变体」族的，**本批不碰**。）
+
+## H2. 布局与枚举核对（PM 任务书 §八.4 / §八.5 的复核结果）
+
+### H2.1 结构体：两侧宽度与偏移**完全一致**（复核通过）
+
+| runtime | sizeof | driver | sizeof | 关键偏移（两侧相同） |
+| --- | --- | --- | --- | --- |
+| `cudaMemPoolProps` | **88** | `CUmemPoolProps` | **88** | allocType@0 · handleTypes@4 · location@8 · win32SecurityAttributes@16 · maxSize@24 · usage@32 · reserved@34 |
+| `cudaMemAccessDesc` | **12** | `CUmemAccessDesc` | **12** | location@0 · flags@8 |
+| `cudaMemLocation` | **8** | `CUmemLocation` | **8** | type@0 · id@4 |
+| `cudaMemPoolPtrExportData` | **64** | `CUmemPoolPtrExportData` | **64** | `unsigned char reserved[64]` |
+
+→ 实现里**逐字段搬** + `static_assert(sizeof / offsetof)` 钉死（不 memcpy 整个结构体）。
+
+### H2.2 ⚠️ 任务书 §八.5 的一处**对照表错误**（已纠正）
+
+任务书把 `cudaMemAllocationType` 这一族对到了 `CU_MEM_LOCATION_TYPE_DEVICE / _HOST`
+—— 那是**位置类型**枚举，不是**分配类型**枚举。正确的对应是：
+
+| runtime | 值 | driver | 值 |
+| --- | --- | --- | --- |
+| `cudaMemAllocationTypeInvalid` | 0 | `CU_MEM_ALLOCATION_TYPE_INVALID` | 0 |
+| `cudaMemAllocationTypePinned` | 1 | `CU_MEM_ALLOCATION_TYPE_PINNED` | 1 |
+| `cudaMemAllocationTypeManaged` | 2 | `CU_MEM_ALLOCATION_TYPE_MANAGED` | 2 |
+
+数值恰好都是 0/1/2，所以**结论（可直传）不变**，但代码里按
+`CU_MEM_ALLOCATION_TYPE_*` 钉死。
+
+### H2.3 枚举：数值逐个相同（复核通过）
+
+* 访问标志 `ProtNone/Read/ReadWrite` = 0/1/3 ↔ `CU_MEM_ACCESS_FLAGS_PROT_*` = 0/1/3
+* 句柄类型 `None/PosixFD/Win32/Win32Kmt/Fabric` = 0/1/2/4/8 ↔ `CU_MEM_HANDLE_TYPE_*`
+* 位置类型 `Invalid/None/Device/Host/HostNuma/HostNumaCurrent` = 0/0/1/2/3/4
+  ↔ `CU_MEM_LOCATION_TYPE_*`
+* 池属性 `cudaMemPoolReuseFollowEventDependencies … cudaMemPoolAttrUsedMemHigh` = 1…8
+  ↔ `CU_MEMPOOL_ATTR_*` = 1…8
+
+### H2.4 唯一的宽度陷阱
+
+`cudaMemPoolExportToShareableHandle` / `cudaMemPoolImportFromShareableHandle` 的 `flags`：
+**runtime 是 `unsigned int`（4 字节）**，**驱动是 `unsigned long long`（8 字节）**
+→ 转换时**零扩展**（`static_cast<unsigned long long>(flags)`）。
+
+## H3. ⚠️ 官方与驱动**仅有的 2 处行为差异**（200+ 场景实测）
+
+### H3.1 差异 1：`cudaMemPoolSetAccess(pool, NULL, 0)` —— **已显式修正**
+
+| 调用 | 官方 | 驱动 | 我们的实现 |
+| --- | --- | --- | --- |
+| `cudaMemPoolSetAccess(合法池, NULL, 0)` | **0** | **1** | **0**（短路，不调驱动） |
+| `cudaMemPoolSetAccess(NULL, NULL, 0)` | **1** | 1 | **1**（短路条件带 `memPool != NULL`） |
+| `cudaMemPoolSetAccess(合法池, 非NULL desc, 0)` | 0 | 0 | 0 |
+
+实测细节：官方对 `(合法池, NULL, 0)` 是**纯 no-op** —— 之后 `GetAccess` 仍是默认值 3
+（ProtReadWrite），状态没被改动；再调一次正常的 `SetAccess` 也照常成功。
+重复验证 2 次（独立进程），结论一致。
+
+⚠️ **实现里踩到的一个坑**（已修，单测 `MempoolAccess.SetAccessMatrixMatches` 的
+`count=0` 一行抓到的）：`std::vector` 在 `size()==0` 时 `data()` **可能返回 nullptr**
+→ 会把「非 NULL descList + count 0」错变成「NULL + count 0」→ 落进上面那条短路路径
+返回 0 是对的，但驱动会返回 1…… 实际上是把**该走驱动**的路径变成了**短路**路径。
+更糟的是反过来：若不加 `memPool != NULL`，`pool==NULL` 也会被误判成成功。
+→ 现在 `converted.resize(count > 0 ? count : 1)`，保证 `count == 0` 时给驱动的仍是非空指针。
+
+### H3.2 差异 2：`cudaMemPoolSetAccess(pool, descList, SIZE_MAX)` —— **未处理，如实记录**
+
+| 调用 | 官方 | 驱动 | 我们的实现 |
+| --- | --- | --- | --- |
+| `cudaMemPoolSetAccess(合法池, descList, SIZE_MAX)` | **2**（`cudaErrorMemoryAllocation`） | **801**（`cudaErrorNotSupported`） | **801** |
+
+**为什么不修**：`count == SIZE_MAX` 是荒谬入参，而官方那个 `2` 的**触发边界没能测出来**
+—— 实测 `count = 1<<20` 时官方会**越界读 `descList` 然后段错误**，边界落在「缓冲够大」的
+前提上，没法安全地二分。按 AGENTS.md §11.4「不要猜」→ 保持驱动直通。
+→ **请 PM 决定**是否要为这条路径写差分用例。
+
+## H4. ⚠️ 官方（与驱动）会**段错误**的路径 —— 我们不崩
+
+**逐侧单独跑**确认是谁崩（每个 case 一个独立进程）：
+
+| 场景 | 官方 | 驱动 | 我们的返回 | 处理 |
+| --- | --- | --- | --- | --- |
+| `cudaMemPoolSetAttribute(合法池, 合法attr, value=NULL)` | **段错误** | **段错误** | **1** | 显式守卫 |
+| `cudaMemPoolSetAttribute(合法池, attr=99, value=NULL)` | **段错误** | **段错误** | **1** | 显式守卫 |
+| `cudaMemSetMemPool({Device,-1}, Pinned, 合法池)` | **段错误** | **段错误** | **1** | 显式守卫 |
+| `cudaMemGetMemPool(&p, {Device,-1}, Pinned)` | **段错误** | **段错误** | **1** | 显式守卫 |
+| `cudaMemGetDefaultMemPool(&p, {Device,-1}, Pinned)` | **段错误** | **段错误** | **1** | 显式守卫 |
+| `cudaMemPoolSetAccess(合法池, NULL, 1)` | **段错误** | 1 | **1** | 纯直通（天然不崩） |
+| `cudaMemPoolSetAccess(NULL, NULL, 1)` | **段错误** | 1 | **1** | 纯直通 |
+| `cudaMemPoolGetAccess(NULL, 合法池, 合法location)` | **段错误** | 1 | **1** | 纯直通 |
+
+理由与 SA-0035 对 `cudaThreadExchangeStreamCaptureMode(NULL)` 的处理同一原则：
+**一个库因为参数为空就段错误是内存安全缺陷，不是值得复刻的「行为」。**
+
+### H4.1 ⚠️ `location.id < 0` **只在 `location.type == Device` 时会崩**
+
+| location | `cudaMemSet/Get/GetDefaultMemPool` | `cudaMemPoolSetAccess` | `cudaMemPoolGetAccess` |
+| --- | --- | --- | --- |
+| `{Device, -1}` | **段错误**（两侧都崩）→ 我们 1 | 101（不崩） | 1（不崩） |
+| `{Device, 99}` | 1 | 101 | 1 |
+| `{Host, -1 / 0 / 1 / 99 / INT_MAX}` | **0**（Host 的 id 被完全忽略） | 801 | 0 |
+| `{HostNuma, -1}` | 1（不崩） | 801 | — |
+| `{HostNuma, 0}` | 0 | 801 | — |
+| `{HostNuma, 1 / 99}` | 1 | 801 | — |
+
+→ 守卫 `IsCrashingLocation()` **只在 `type == Device && id < 0` 时**生效，
+且**只**装在 `cudaMemSetMemPool` / `cudaMemGetMemPool` / `cudaMemGetDefaultMemPool` 三个入口。
+
+## H5. 校验顺序（**每个符号都测了「两个参数同时非法」**）
+
+> 本项目已因校验顺序错了 4 次（SA-0037 三处 + SA-0032 五处 = `ISSUE-0002`）→ 本批逐个实测。
+
+| 符号 | 官方的校验顺序 | 「两个同时非法」的实测 |
+| --- | --- | --- |
+| `cudaMallocAsync` | **devPtr 先于 size** | `NULL + size=0` → 1；`NULL + SIZE_MAX` → 1 |
+| `cudaFreeAsync` | ——（没有「必失败」的参数） | `NULL + legacy 流` → **0**（空指针是合法 no-op） |
+| `cudaMallocFromPoolAsync` | **ptr / pool 都先于 size** | `ptr=NULL+size=0` → 1；`pool=NULL+size=0` → 1；`ptr=NULL+pool=NULL` → 1；三者同时 → 1 |
+| `cudaMemPoolCreate` | `memPool` 与 `poolProps` 谁先都行（都返回 1）；`poolProps` 内部 `reserved[]` 必须全 0 | `memPool=NULL+poolProps=NULL` → 1；`memPool=NULL+allocType=99` → 1；`memPool=NULL+reserved[]脏` → 1 |
+| `cudaMemPoolDestroy` | ——（单参数） | `pool=NULL` → 1；销毁默认池 → **1**；销毁设备当前池 → **1** |
+| `cudaMemPoolSetAttribute` | **pool → value → attr** | `pool=NULL+value=NULL` → 1；`attr=99+value=NULL`（合法池）→ 官方**崩**（说明 value 先于 attr） |
+| `cudaMemPoolGetAttribute` | **pool → value → attr** | `attr=99+value=NULL` → 1；三者同时 → 1 |
+| `cudaMemPoolTrimTo` | —— | `pool=NULL` → 1 |
+| `cudaMemPoolSetAccess` | **pool 先于 descList** | `pool=NULL+descList=NULL+count=0` → 1；`pool=NULL+descList=NULL+count=1` → 官方**崩**（说明它先解引用 descList） |
+| `cudaMemPoolGetAccess` | **pool 先于 flags / location** | `flags=NULL+location=NULL` → 1；全 NULL → 1 |
+| `cudaMemPoolExportPointer` | —— | `exportData=NULL+ptr=NULL` → 1 |
+| `cudaMemPoolImportPointer` | —— | `ptr=NULL+exportData=NULL` → 1；`pool=NULL+exportData=NULL` → 1；全 NULL → 1 |
+| `cudaMemPoolExportToShareableHandle` | —— | `handleType=99+handle=NULL` → 1；`pool=NULL+handleType=99` → 1；全非法 → 1 |
+| `cudaMemPoolImportFromShareableHandle` | —— | `handle=NULL+handleType=99` → 1；`memPool=NULL+handle=NULL` → 1；全非法 → 1 |
+| `cudaMemSetMemPool` | **location 先于 type** | `location=NULL+type=99` → 1；`location=NULL+pool=NULL` → 1；`loc.type=99+type=99` → 1 |
+| `cudaMemGetMemPool` | **location 先于 memPool** | `memPool=NULL+location=NULL` → 1；全非法 → 1 |
+| `cudaMemGetDefaultMemPool` | 同上 | 同上 |
+| `cudaDeviceGetMemPool` | —— | `memPool=NULL+device=99` → 1；`memPool=NULL+device=-1` → 1 |
+| `cudaDeviceSetMemPool` | —— | `device=99+pool=NULL` → 1；`device=-1+pool=NULL` → 1 |
+| `cudaDeviceGetDefaultMemPool` | ⚠️ **device 先于 memPool** | `memPool=NULL+device=99` → **101**（而 `cudaDeviceGetMemPool(NULL,99)` → **1**） |
+
+### H5.1 ⚠️ `cudaMemGetMemPool` / `cudaMemGetDefaultMemPool` 的 `memPool == NULL` → **官方返回 0**
+
+官方**不校验出参**（实测 `cudaMemGetMemPool(NULL, {Device,0}, Pinned)` → **0**）。
+→ 实现里**必须把 NULL 原样透传给驱动**（驱动也返回 0）。
+**不要**加「出参为空就返回 1」的守卫 —— 那会与官方不一致。
+（单测 `MempoolLocation.GetMemPoolMatches` 专门锁了这一条。）
+
+## H6. 官方行为实测表（§九.1 的每一行）
+
+| 符号 | 场景 | 官方 | 驱动 | 我们 | 依据 |
+| --- | --- | --- | --- | --- | --- |
+| `cudaMallocAsync` | `devPtr == NULL` | 1 | 1 | 1 | 显式守卫 |
+| | `size == 0` | **0**，`*devPtr` 写成 **NULL** | 同 | 同 | 直通 + 成功后写回 |
+| | 流为 legacy（0） | 0 | 0（`NULL` 与 `CU_STREAM_LEGACY` 都 0） | 0 | `TranslateStream` |
+| | `size == SIZE_MAX` / 1TB | 2 | 2 | 2 | 直通 |
+| `cudaFreeAsync` | `devPtr == NULL` | **0** | 0 | 0 | 直通（合法 no-op） |
+| | 不是池分配的指针（`cudaMalloc`） | **0**（之后 `cudaFree` 会崩 → **不进差分**） | 0 | 0 | 直通 |
+| | 主机栈指针 | 1 | 1 | 1 | 直通 |
+| | 重复 free 同一池指针 | 1 | 1 | 1 | 直通 |
+| | 池 ptr + legacy 流 | 0 | 0 | 0 | 10 种流组合全部 0 |
+| `cudaMallocFromPoolAsync` | 池句柄 NULL | 1 | 1 | 1 | 直通 |
+| | `ptr == NULL` | 1 | 1 | 1 | 显式守卫 |
+| | `size == 0` | **0**，`*ptr` 写 NULL | 同 | 同 | 直通 + 成功后写回 |
+| | `size == SIZE_MAX` | 2 | 2 | 2 | 直通 |
+| `cudaMemPoolCreate` | `poolProps == NULL` | 1 | 1 | 1 | 显式守卫（不解引用） |
+| | `memPool == NULL` | 1 | 1 | 1 | NULL 原样透传 |
+| | `allocType` 非法（99 / -1 / 3 / MAX / Invalid(0)） | 1 | 1 | 1 | 直通 |
+| | `allocType = Managed(2)` | **801** | 801 | 801 | 直通 |
+| | `location.type` 非法（99 / None(0) / HostNumaCurrent(4)） | 1 | 1 | 1 | 直通 |
+| | `location.type = Host(2)` / `HostNuma(3)` | **0** | 0 | 0 | 直通 |
+| | `location.id = 1 / 99 / -1`（单卡） | 1 | 1 | 1 | 直通 |
+| | `handleTypes` 任何非 0 | **1**（本机 `cudaDevAttrMemPoolSupportedHandleTypes == 0`） | 1 | 1 | 直通 |
+| | `reserved[]` 非 0 | 1 | 1 | 1 | 逐字段搬 |
+| | `usage` 任意值 | **0**（不校验） | 0 | 0 | 逐字段搬 |
+| | `win32SecurityAttributes` 非 NULL | **0**（Linux 上忽略） | 0 | 0 | 逐字段搬 |
+| | `maxSize = 0/1/1K/1M/1G/4G` | 0 | 0 | 0 | 直通 |
+| | **`maxSize ≥ 1TB`** | **卡死**（100% CPU 不返回） | 卡死 | 卡死 | 见 §H9.1 |
+| `cudaMemPoolDestroy` | 池句柄 NULL | 1 | 1 | 1 | 直通 |
+| | 销毁**默认池** | **1**（会失败） | 1 | 1 | 直通 |
+| | 销毁设备**当前**池 | **1** | 1 | 1 | 直通 |
+| | 重复销毁（悬垂句柄） | 1（不崩） | 1 | 1 | ⚠ use-after-free，**不进差分** |
+| `cudaMemPoolSetAttribute` | attr 非法（0 / 9..40 / 99 / -1） | 1 | 1 | 1 | 直通 |
+| | `value == NULL` | **段错误** | 段错误 | **1** | 显式守卫（§H4） |
+| | 只读 attr（5 / 7 / 9..40） | 1 | 1 | 1 | 直通 |
+| | 可写 attr（1/2/3/4/**6**/**8**） | 0 | 0 | 0 | 直通 |
+| `cudaMemPoolGetAttribute` | attr 非法（0 / ≥16 / 99 / -1） | 1 | 1 | 1 | 直通 |
+| | **attr = 9..15** | **0**（写 **4** 字节） | 0 | 0 | 直通 |
+| | `value == NULL` | 1（**不崩**） | 1 | 1 | 直通 |
+| | `pool == NULL` | 1 | 1 | 1 | 直通 |
+| `cudaMemPoolTrimTo` | 正常 / `SIZE_MAX` | 0 | 0 | 0 | 直通 |
+| | `pool == NULL` | 1 | 1 | 1 | 直通 |
+| | 默认池 trim | 0 | 0 | 0 | 直通 |
+| `cudaMemPoolSetAccess` | `descList == NULL` + `count == 1` | **段错误** | 1 | **1** | 直通（§H4） |
+| | `descList != NULL` + `count == 0` | 0 | 0 | 0 | 直通 |
+| | `descList == NULL` + `count == 0` | **0** | **1** | **0** | **短路**（§H3.1） |
+| | `flags` 非法（2/4/5/99/-1） | 1 | 1 | 1 | 逐字段搬 |
+| | `flags = 0`（ProtNone） | **101** | 101 | 101 | 逐字段搬 |
+| | `flags = 1`（ProtRead） | **801** | 801 | 801 | 逐字段搬 |
+| | `flags = 3`（ReadWrite） | 0 | 0 | 0 | 逐字段搬 |
+| | `location.type` = Host / None / 99 | **801** | 801 | 801 | 逐字段搬 |
+| | `location.id` = 99 / -1 | **101** | 101 | 101 | 逐字段搬 |
+| | `count` = 1/2/4/8 | 0 | 0 | 0 | 直通 |
+| | `count` = 16…65536 | **801** | 801 | 801 | 直通 |
+| | **`count ≥ 1<<20`** | **越界读后段错误** | 同 | 同 | ⚠ **不进差分** |
+| | `count == SIZE_MAX` | **2** | **801** | **801** | §H3.2（**已知差异**） |
+| `cudaMemPoolGetAccess` | 正常 | 0，`*flags=3`，`location` **不被改** | 同 | 同 | 成功后写回 |
+| | 从未 `SetAccess` 过的池 | 0，`*flags=3`（默认 ReadWrite） | 同 | 同 | 成功后写回 |
+| | `location.type = Host` | 0，`*flags=0` | 同 | 同 | 成功后写回 |
+| | `location == NULL` | 1，`*flags` **保持原值** | 同 | 同 | 显式守卫 |
+| | `flags == NULL` | **段错误** | 1 | **1** | 直通（§H4） |
+| | `location.type=99` / `id=99` / `id=-1` | 1，两个出参都保持原值 | 同 | 同 | 失败不写出参 |
+| `cudaMemPoolExportPointer` | 合法池指针 | **1**（本机无 handle type 支持） | 1 | 1 | 直通 |
+| | `ptr == NULL` / `exportData == NULL` / 非池指针 / 主机指针 | 1 | 1 | 1 | 直通 |
+| `cudaMemPoolImportPointer` | 全部场景 | 1 | 1 | 1 | 直通 |
+| `cudaMemPoolExportToShareableHandle` | `handleType` 非法（99 / None / Win32 / Win32Kmt / Fabric / PosixFD） | **1**（本机全部失败），**写 0 字节** | 1 | 1 | 直通 |
+| | `shareableHandle == NULL` / `pool == NULL` / `flags != 0` | 1 | 1 | 1 | 直通 |
+| `cudaMemPoolImportFromShareableHandle` | `handle == NULL` / `handleType` = None / PosixFD / 99 / `memPool == NULL` / `flags != 0` | 1 | 1 | 1 | 直通 |
+| | **`handleType = Win32(2)`** | **801** | 801 | 801 | 直通 |
+| | **`handle = fd(-1)`** | **801** | 801 | 801 | 直通 |
+| `cudaMemSetMemPool` | `location == NULL` / `type` 非法 / `pool == NULL` | 1 | 1 | 1 | 守卫 + 直通 |
+| | `location.type` = 99 / Host / None / HostNuma | 1 | 1 | 1 | 直通 |
+| | `location.id = 99` | 1 | 1 | 1 | 直通 |
+| | **`location = {Device, -1}`** | **段错误** | 段错误 | **1** | 显式守卫（§H4） |
+| `cudaMemGetMemPool` | 正常 | 0，出参 = 设备当前池 | 0 | 0 | 直通 |
+| | `location == NULL` | 1，出参保持原值 | 同 | 同 | 显式守卫 |
+| | **`memPool == NULL`** | **0**（不校验出参） | 0 | 0 | NULL 原样透传 |
+| | `type = 99 / Invalid(0)` | 1 | 1 | 1 | 直通 |
+| | **`type = Managed(2)`** | **801** | 801 | 801 | 直通 |
+| | `location.type = 99 / None` | 1 | 1 | 1 | 直通 |
+| | **`location.type = Host`** | **0** | 0 | 0 | 直通 |
+| | `location.id = 99` | 1 | 1 | 1 | 直通 |
+| | **`location = {Device, -1}`** | **段错误** | 段错误 | **1** | 显式守卫 |
+| `cudaMemGetDefaultMemPool` | 与 `cudaMemGetMemPool` **逐项一致** | —— | —— | —— | 同上 |
+| `cudaDeviceGetMemPool` | `device = 0` | 0 | 0 | 0 | 直通 |
+| | `device = 99 / -1` | **1** | 1 | 1 | 直通 |
+| | `memPool == NULL` | 1 | 1 | 1 | 直通 |
+| `cudaDeviceSetMemPool` | 正常（设备 0 + 自建池） | 0 | 0 | 0 | 直通 |
+| | `device = 99 / -1` / `pool == NULL` | 1 | 1 | 1 | 直通 |
+| | **Host 位置的池** | 1 | 1 | 1 | 直通 |
+| | 「池是别的设备的」 | **本机无法实测**（单卡） | —— | —— | 见 §H9.2 |
+| `cudaDeviceGetDefaultMemPool` | `device = 0` | 0 | 0 | 0 | 直通 |
+| | **`device = 99 / -1`** | **101**（与 `cudaDeviceGetMemPool` 的 1 **不同**） | 101 | 101 | 直通 |
+| | `memPool == NULL` | 1 | 1 | 1 | 直通 |
+| | `memPool == NULL + device == 99` | **101**（device 先被校验） | 101 | 101 | 直通 |
+
+### H6.1 池句柄的等价性（实测）
+
+* `cudaDeviceGetDefaultMemPool(0)` **==** `cudaDeviceGetMemPool(0)`（同一个句柄）
+* 且 **==** `cudaMemGetDefaultMemPool({Device,0}, Pinned)`
+* 且 **runtime 拿到的 == driver 拿到的**（`cudaMemPool_t` 就是 `CUmemoryPool`）
+
+## H7. §九.2 的结论：`cudaMemPoolExportToShareableHandle` 的缓冲区该多大？
+
+**本机无法回答。** 原因：`cudaDevAttrMemPoolSupportedHandleTypes == 0x0`
+（实测：一个 handle type 都不支持）→ 官方对**任何** `handleType` 都返回 **1**，
+且**一个字节都不写**。
+
+实测细节（4096 字节哨兵缓冲 + 逐个尺寸 + 512 字节越界哨兵）：
+
+| 缓冲大小 | 官方 rc | 被改写的最大下标 | 越界写 |
+| --- | --- | --- | --- |
+| 1 / 2 / 4 / 8 / 16 / 32 / 64 / 128 字节 | 1 | 0（= 写 0 字节） | **否** |
+| 4096 字节 | 1 | 0 | **否** |
+
+→ 我们与官方一致：**失败时不写任何字节、不越界**（单测
+`MempoolShare.ExportToShareableHandleWritesNothingOnThisMachine` 专门锁了越界哨兵）。
+
+**待验证**（需要一台支持 mempool IPC 的机器）：公开文档说缓冲区类型取决于 `handleType`
+—— `POSIX_FILE_DESCRIPTOR` = 一个 `int`（4 字节）、`WIN32` = `HANDLE`、
+`WIN32_KMT` = `D3DKMT_HANDLE`、`FABRIC` = `cudaMemFabricHandle_t`。
+**本项目不做推测**（AGENTS.md §11.4）→ 记为「待验证」。
+
+## H8. §九.3 / §九.4 的结论
+
+### H8.1 §九.3：`cudaMemPoolCreate` 的 `poolProps` 哪些字段必填？
+
+| 字段 | 必填？ | 官方行为 |
+| --- | --- | --- |
+| `allocType` | **必填**，且必须是 `Pinned(1)` | `Invalid(0)` / 3 / 99 / -1 / MAX → **1**；`Managed(2)` → **801** |
+| `handleTypes` | **必须为 0**（本机） | 任何非 0 → **1**（`cudaDevAttrMemPoolSupportedHandleTypes == 0`） |
+| `location.type` | **必填** | `Device(1)` / `Host(2)` / `HostNuma(3)` → 0；`None`/`Invalid(0)` / `HostNumaCurrent(4)` / 99 → **1** |
+| `location.id` | `type=Device` 时**必须是存在的设备** | 0 → 0；1 / 99 / -1 → **1**（单卡）；`type=Host` 时**被完全忽略** |
+| `maxSize` | 选填 | 0 / 1 / 1K / 1M / 1G / 4G → 0；**≥ 1TB → 卡死** |
+| `usage` | 选填，**完全不校验** | 0x1 / 0x2 / 0x4 / 0xFFFF → 全 **0** |
+| `win32SecurityAttributes` | 选填，**Linux 上忽略** | 非 NULL → **0** |
+| `reserved[54]` | **必须全 0** | 任何非 0 → **1** |
+
+### H8.2 §九.4：池属性的默认值（**实测**）
+
+| attr | 名字 | 值类型 | 写入宽度 | 新建池默认值 | 默认池默认值 | 可写？ |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `ReuseFollowEventDependencies` | int | **4** 字节 | **1** | **1** | ✅ 0 |
+| 2 | `ReuseAllowOpportunistic` | int | **4** 字节 | **1** | **1** | ✅ 0 |
+| 3 | `ReuseAllowInternalDependencies` | int | **4** 字节 | **1** | **1** | ✅ 0 |
+| 4 | `AttrReleaseThreshold` | cuuint64_t | **8** 字节 | **0** | **0** | ✅ 0 |
+| 5 | `AttrReservedMemCurrent` | cuuint64_t | **8** 字节 | **0** | **0** | ❌ 1 |
+| 6 | `AttrReservedMemHigh` | cuuint64_t | **8** 字节 | **0** | **0** | ✅ **0** |
+| 7 | `AttrUsedMemCurrent` | cuuint64_t | **8** 字节 | **0** | **0** | ❌ 1 |
+| 8 | `AttrUsedMemHigh` | cuuint64_t | **8** 字节 | **0** | **0** | ✅ **0** |
+| 9..15 | （未在头文件枚举里） | int | **4** 字节 | 9→1 · 10→0 · 11→0 · 12→1 · 13..15→0 | 同 | ❌ 1 |
+
+⚠️ **`Get` 的合法 attr 范围是 1..15**（0 与 ≥16 → 1），而**头文件只枚举到 8**
+—— 9..15 官方返回 0 并写 4 字节。`Set` 的合法范围只有 1/2/3/4/6/8。
+⚠️ **6（ReservedMemHigh）与 8（UsedMemHigh）可写**（头文件说「只能重置为 0」），
+而 5 / 7 是只读 → 1。
+
+**差分只比「两侧相等」，不钉死数值**（数值随运行时变化）——单测
+`MempoolAttr.GetAttributeDefaultsMatch` 按这条写。
+
+## H9. 已知限制（如实记录）
+
+1. **`cudaMemPoolCreate` 的 `maxSize ≥ 1TB`（1<<40）会让官方与驱动都卡死**
+   （实测 100% CPU、11 分钟不返回，只能用 `alarm()` / `timeout` 杀掉）。
+   → 我们**保持驱动直通**（行为与官方一致），**不加守卫**。
+   → 单测与差分**都不要覆盖** `maxSize ≥ 1TB`。
+2. **「池是别的设备的」在 `cudaDeviceSetMemPool` 上无法实测**（本机单卡）。
+3. **导入/导出那 4 个符号的成功路径本机无法验证**
+   （`cudaDevAttrMemPoolSupportedHandleTypes == 0x0`）→ 只验证了失败码逐字一致。
+4. **`cudaMemPoolSetAccess` 的 `count ≥ 1<<20` 会越界读后段错误**（官方与驱动都一样）
+   → 单测与差分**都不要覆盖**。
+5. **`cudaMemPoolSetAccess(pool, desc, SIZE_MAX)` 官方 2 / 我们 801**（§H3.2）→ 待 PM 决定。
+6. **5 处官方段错误我们返回 1**（§H4）→ 若差分要覆盖这些路径，期望值应写
+   「官方崩 / 我们返回 1」。
+7. **`_ptsz` 变体不在本批**（`cudaMallocAsync_ptsz` / `cudaFreeAsync_ptsz` /
+   `cudaMallocFromPoolAsync_ptsz` 归「默认流变体」族，等基名落地后再做）。
+
+## H10. 实现方式：驱动 API 直通
+
+* `dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL)`（**库名**，不是绝对路径）
+  + `dlsym` 缓存（`std::call_once`）
+* **每个公开入口都先调 `::opencuda::common::EnsureDriverInitialized()`**
+  （SA-0039 立的规矩，修 `ISSUE-0001`）
+* `CUresult` → `cudaError_t` 映射（12 条 `static_assert` 钉死数值）
+* **结构体逐字段搬** + `static_assert(sizeof / offsetof)`（4 个结构体、17 个偏移）
+* **枚举逐值 `static_assert`**（5 组、26 个值）
+* **ABI 守卫**：20 个入口的 `decltype(&::cudaXxx)` 与官方声明逐字一致（20 条 `static_assert`）
+* **出参只在成功时写**（`cudaMallocAsync` / `cudaMallocFromPoolAsync` /
+  `cudaMemPoolGetAccess` / `cudaMemPoolExportPointer` / `cudaMemPoolImportPointer`）
+* **观测钩子**：`opencuda_cudart_mempool_local_count()`（C 链接，`opencuda_*` 前缀被版本脚本导出）
+  + `opencuda::cudart::MempoolLocalCallCount()`
+
+## H11. ISSUE-0001 在本批的验证（驱动直通用例作为进程的第一个 CUDA 调用）
+
+独立进程 + 只调一个符号（`DriverOnlyInit()` = 我们的 `EnsureDriverInitialized()`）：
+
+| 驱动调用 | 无任何初始化 | `DriverOnlyInit()` 后 | 官方 runtime |
+| --- | --- | --- | --- |
+| `cuMemAllocAsync` | **3** | 0 | 0 |
+| `cuMemPoolCreate` | —— | 0 | 0 |
+| `cuDeviceGetDefaultMemPool` | —— | 0 | 0 |
+| `cuDeviceGetMemPool` | —— | 0 | 0 |
+| `cuMemPoolGetAttribute` | —— | 0（v=0） | 0 |
+| `cuMemPoolTrimTo` | —— | 0 | 0 |
+| `cuMemPoolSetAccess` | —— | 0 | 0 |
+| `cuMemPoolGetAccess` | —— | 0（f=3） | 0 |
+| `cuMemSetMemPool` / `cuMemGetMemPool` / `cuMemGetDefaultMemPool` | —— | 0 | 0 |
+| `cuMemAllocFromPoolAsync` | —— | 0 | 0 |
+| `cuDeviceSetMemPool` | —— | 0 | 0 |
+| `cuMemPoolSetAttribute` | —— | 0 | 0 |
+| `cuMemFreeAsync(0)` | —— | 0 | 0 |
+| `cuMemPoolExportPointer` / `ImportPointer` / `ExportToShareableHandle` | —— | 1 | 1 |
+| `cuMemPoolImportFromShareableHandle` | —— | 801 | 801 |
+
+→ **不做初始化就会重犯 `ISSUE-0001`**（`cuMemAllocAsync` 返回 3 而官方返回 0）。
+**本批 20 个入口全部接了 `EnsureDriverInitialized()`。**
+
+## H12. 验证
+
+| # | 观察点 | 结果 |
+| --- | --- | --- |
+| 1 | 单元测试 | **411 通过 / 0 失败 / 3 跳过**（基线 361/0/3 → **+50**，只增不减） |
+| 2 | `nm -D --defined-only` 里这 20 个（词边界） | **各一条 `T`** ✅ |
+| 3 | `grep -cE "\b<符号>\b" generated/opencuda_forwarders_cudart.cc` | **各 0 次** ✅ |
+| 4 | `readelf -d \| grep NEEDED` | `libstdc++.so.6` / `libgcc_s.so.1` / `libc.so.6` / `ld-linux-x86-64.so.2` —— **没有 `libcuda.so.1`** ✅ |
+| 5 | `nm -D --undefined-only \| grep -iE 'cuMem'` | **0 个** ✅ |
+| 6 | 差分 | **PM 跑**（本 Agent 无差分权） |
+
+单测覆盖（50 个用例，`tests/unit/cudart/test_cudart_mempool.cc`）：
+`MempoolSurface`(3) · `MempoolLocalPath`(2) · `MempoolAbi`(4) · `MempoolAsync`(7) ·
+`MempoolCreate`(4) · `MempoolDestroy`(3) · `MempoolAttr`(6) · `MempoolTrim`(2) ·
+`MempoolAccess`(7) · `MempoolShare`(5) · `MempoolLocation`(4) · `MempoolDevice`(4)。
+
+⚠️ **单测的「官方会段错误」路径只调我们那侧**（AGENTS.md §9.2.1 第 3 条：
+官方会段错误的路径不进差分）—— 断言「不崩 + 返回 1」。
+
+## H13. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/libcudart/memory/mempool.cc` | 20 个符号的驱动直通实现（含全部实测依据、布局钉死、ABI 守卫） |
+| `src/libcudart/memory/mempool.h` | `MempoolLocalCallCount()` 声明 + 实现方式说明 |
+| `tests/unit/cudart/test_cudart_mempool.cc` | 50 个用例：产物级 / 本地路径 / ABI / 20 个符号的并排比对 / 官方段错误路径的「我们不崩」 |

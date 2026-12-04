@@ -1847,6 +1847,480 @@ def case_p2p_atomic_capabilities_zero_count(api: Api) -> List[Tuple[str, str, An
     return [err("rc", rc)]
 
 
+# ── 显存池（SA-0038）───────────────────────────────────────────────────────
+#
+# ⚠️ **必须避开的输入区间**（SA-0038 实测）：
+#   ① `cudaMemPoolCreate` 的 `maxSize >= 1TB` → 官方与驱动**都卡死**（100% CPU 不返回）；
+#   ② `cudaMemPoolSetAccess` 的 `count >= 1<<20` → 官方**越界读后段错误**；
+#   ③ 8 个官方**段错误**的入参 → 不进差分（会崩掉整个探针进程）。
+
+
+class _MemLocation(ctypes.Structure):
+    """`cudaMemLocation`（8 字节：type@0 int, id@4 int）。"""
+    _fields_ = [("type", ctypes.c_int), ("id", ctypes.c_int)]
+
+
+class _MemPoolProps(ctypes.Structure):
+    """`cudaMemPoolProps`（88 字节，PM 已用 nvcc 实测两侧同宽同偏移）。
+
+    allocType@0 · handleTypes@4 · location@8 · win32SecurityAttributes@16 ·
+    maxSize@24 · usage@32 · reserved[54]@34
+    """
+    _fields_ = [
+        ("allocType", ctypes.c_int),
+        ("handleTypes", ctypes.c_int),
+        ("location", _MemLocation),
+        ("win32SecurityAttributes", ctypes.c_void_p),
+        ("maxSize", ctypes.c_size_t),
+        ("usage", ctypes.c_ushort),
+        ("reserved", ctypes.c_byte * 54),
+    ]
+
+
+def _valid_props(max_size=0):
+    """一份**合法**的 `cudaMemPoolProps`（Device 0 + Pinned + handleTypes=0 + reserved 全 0）。"""
+    p = _MemPoolProps()
+    p.allocType = 1            # cudaMemAllocationTypePinned
+    p.handleTypes = 0          # 本机不支持任何 handle type
+    p.location.type = 1        # cudaMemLocationTypeDevice
+    p.location.id = 0
+    p.win32SecurityAttributes = None
+    p.maxSize = max_size       # ⚠️ 必须 < 1TB（否则官方卡死）
+    p.usage = 0
+    return p
+
+
+def _mk_pool(api: Api):
+    """建一个合法池（用完必须 cudaMemPoolDestroy）。"""
+    fn = api.fn("cudaMemPoolCreate",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemPoolProps)], ctypes.c_int)
+    props = _valid_props()
+    pool = ctypes.c_void_p()
+    rc = fn(ctypes.byref(pool), ctypes.byref(props))
+    return pool, rc
+
+
+def _free_pool(api: Api, pool):
+    if pool.value:
+        api.fn("cudaMemPoolDestroy", [ctypes.c_void_p], ctypes.c_int)(pool)
+
+
+def case_mempool_malloc_async_zero_size(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMallocAsync(&p, 0, s) → **0**，且 `*p` 被写成 **NULL**。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaMallocAsync",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_void_p],
+                    ctypes.c_int)
+        p = ctypes.c_void_p(0xDEADBEEF)
+        rc = fn(ctypes.byref(p), 0, stream)
+        out = [err("rc", rc), num("ptr_is_null", 1 if not p.value else 0)]
+        if p.value:
+            api.fn("cudaFreeAsync", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)(p, stream)
+        return out
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_mempool_malloc_async_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMallocAsync(&p, 1024, s) → **0**（异步池分配）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaMallocAsync",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_void_p],
+                    ctypes.c_int)
+        p = ctypes.c_void_p()
+        rc = fn(ctypes.byref(p), 1024, stream)
+        out = [err("rc", rc), num("ptr_nonnull", 1 if p.value else 0)]
+        if p.value:
+            api.fn("cudaFreeAsync", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)(p, stream)
+        return out
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_mempool_malloc_async_null_outparam(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMallocAsync(NULL, 1024, s) → **1**（出参为空）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaMallocAsync",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_void_p],
+                    ctypes.c_int)
+        rc = fn(None, 1024, stream)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_mempool_free_async_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaFreeAsync(NULL, s) → **0**（**空指针是合法的 no-op**，不是 1）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaFreeAsync", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+        rc = fn(None, stream)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_mempool_malloc_from_pool_async_zero_size(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMallocFromPoolAsync(&p, 0, pool, s) → **0**。"""
+    api.clear_last_error()
+    pool, create_rc = _mk_pool(api)
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaMallocFromPoolAsync",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_void_p,
+                     ctypes.c_void_p], ctypes.c_int)
+        p = ctypes.c_void_p()
+        rc = fn(ctypes.byref(p), 0, pool, stream)
+        out = [err("rc", rc)]
+        if p.value:
+            api.fn("cudaFreeAsync", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)(p, stream)
+        return out
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+        _free_pool(api, pool)
+
+
+def case_mempool_create_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolCreate(&pool, 合法 poolProps) → **0**。"""
+    api.clear_last_error()
+    pool, rc = _mk_pool(api)
+    try:
+        return [err("rc", rc), num("pool_nonnull", 1 if pool.value else 0)]
+    finally:
+        _free_pool(api, pool)
+
+
+def case_mempool_create_null_outparam(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolCreate(NULL, 合法 poolProps) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolCreate",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemPoolProps)], ctypes.c_int)
+    props = _valid_props()
+    rc = fn(None, ctypes.byref(props))
+    return [err("rc", rc)]
+
+
+def case_mempool_create_null_props(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolCreate(&pool, NULL) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolCreate",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemPoolProps)], ctypes.c_int)
+    pool = ctypes.c_void_p()
+    rc = fn(ctypes.byref(pool), None)
+    return [err("rc", rc)]
+
+
+def case_mempool_create_bad_alloc_type(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolCreate(&pool, allocType=Invalid(0)) → **1**。
+
+    ⚠️ **allocType 必填 = Pinned(1)**：Invalid(0)/3/99/-1/MAX → 1；Managed(2) → **801**。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolCreate",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemPoolProps)], ctypes.c_int)
+    props = _valid_props()
+    props.allocType = 0     # cudaMemAllocationTypeInvalid
+    pool = ctypes.c_void_p()
+    rc = fn(ctypes.byref(pool), ctypes.byref(props))
+    return [err("rc", rc)]
+
+
+def case_mempool_create_managed_alloc_type(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolCreate(&pool, allocType=Managed(2)) → **801**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolCreate",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemPoolProps)], ctypes.c_int)
+    props = _valid_props()
+    props.allocType = 2     # cudaMemAllocationTypeManaged
+    pool = ctypes.c_void_p()
+    rc = fn(ctypes.byref(pool), ctypes.byref(props))
+    return [err("rc", rc)]
+
+
+def case_mempool_create_nonzero_reserved(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolCreate(&pool, reserved[] 非零) → **1**。
+
+    ⚠️ `reserved[54]` **必须全 0**（任何非 0 → 1）。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolCreate",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemPoolProps)], ctypes.c_int)
+    props = _valid_props()
+    props.reserved[0] = 1
+    pool = ctypes.c_void_p()
+    rc = fn(ctypes.byref(pool), ctypes.byref(props))
+    return [err("rc", rc)]
+
+
+def case_mempool_create_bad_location_type(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolCreate(&pool, location.type=HostNumaCurrent(4)) → **1**。
+
+    ⚠️ 合法：Device(1)/Host(2)/HostNuma(3) → 0；None/Invalid(0)/HostNumaCurrent(4)/99 → 1。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolCreate",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemPoolProps)], ctypes.c_int)
+    props = _valid_props()
+    props.location.type = 4   # cudaMemLocationTypeHostNumaCurrent
+    pool = ctypes.c_void_p()
+    rc = fn(ctypes.byref(pool), ctypes.byref(props))
+    return [err("rc", rc)]
+
+
+def case_mempool_destroy_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolDestroy(NULL) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolDestroy", [ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None)
+    return [err("rc", rc)]
+
+
+def case_mempool_get_attribute_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolGetAttribute(pool, attr=1, &v) → **0**，v=**1**（新建池默认）。"""
+    api.clear_last_error()
+    pool, _ = _mk_pool(api)
+    try:
+        fn = api.fn("cudaMemPoolGetAttribute",
+                    [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+        v = ctypes.c_int(-1)
+        rc = fn(pool, 1, ctypes.byref(v))
+        return [err("rc", rc), num("value", v.value)]
+    finally:
+        _free_pool(api, pool)
+
+
+def case_mempool_get_attribute_bad_attr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolGetAttribute(pool, attr=99, &v) → **1**。
+
+    ⚠️ 合法 attr 是 **1..15**（头文件只枚举到 8）—— 9..15 官方返回 0 并写 4 字节。
+    """
+    api.clear_last_error()
+    pool, _ = _mk_pool(api)
+    try:
+        fn = api.fn("cudaMemPoolGetAttribute",
+                    [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+        v = ctypes.c_int(-1)
+        rc = fn(pool, 99, ctypes.byref(v))
+        return [err("rc", rc)]
+    finally:
+        _free_pool(api, pool)
+
+
+def case_mempool_get_attribute_null_value(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolGetAttribute(pool, attr=1, NULL) → **1**（出参为空）。"""
+    api.clear_last_error()
+    pool, _ = _mk_pool(api)
+    try:
+        fn = api.fn("cudaMemPoolGetAttribute",
+                    [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+        rc = fn(pool, 1, None)
+        return [err("rc", rc)]
+    finally:
+        _free_pool(api, pool)
+
+
+def case_mempool_set_attribute_bad_attr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolSetAttribute(pool, attr=99, &v) → **1**。"""
+    api.clear_last_error()
+    pool, _ = _mk_pool(api)
+    try:
+        fn = api.fn("cudaMemPoolSetAttribute",
+                    [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+        v = ctypes.c_int(1)
+        rc = fn(pool, 99, ctypes.byref(v))
+        return [err("rc", rc)]
+    finally:
+        _free_pool(api, pool)
+
+
+def case_mempool_trim_to_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolTrimTo(NULL, 0) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolTrimTo", [ctypes.c_void_p, ctypes.c_size_t], ctypes.c_int)
+    rc = fn(None, 0)
+    return [err("rc", rc)]
+
+
+def case_mempool_set_access_null_desc_zero_count(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolSetAccess(合法池, NULL, 0) → **0**（**必须靠显式短路**）。
+
+    ⚠️ 这是本批**唯一一处**必须靠显式短路才能对齐官方的路径：
+    官方 **0** / 驱动 **1**（驱动要求 descList 非空）。
+    → 我们：`memPool != NULL && descList == NULL && count == 0` → **不调驱动**，直接返回 0。
+    ⚠️ 必须带 `memPool != NULL`：`cudaMemPoolSetAccess(NULL, NULL, 0)` 官方是 **1**。
+    """
+    api.clear_last_error()
+    pool, _ = _mk_pool(api)
+    try:
+        fn = api.fn("cudaMemPoolSetAccess",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t], ctypes.c_int)
+        rc = fn(pool, None, 0)
+        return [err("rc", rc)]
+    finally:
+        _free_pool(api, pool)
+
+
+def case_mempool_set_access_null_pool_zero_count(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolSetAccess(NULL, NULL, 0) → **1**（与上一条**同一函数、池为空**）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolSetAccess",
+                [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t], ctypes.c_int)
+    rc = fn(None, None, 0)
+    return [err("rc", rc)]
+
+
+def case_mempool_get_access_null_outparam(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolGetAccess(NULL, 合法池, 合法 location) → **1**（出参为空）。"""
+    api.clear_last_error()
+    pool, _ = _mk_pool(api)
+    try:
+        fn = api.fn("cudaMemPoolGetAccess",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_MemLocation)],
+                    ctypes.c_int)
+        loc = _MemLocation()
+        loc.type = 1
+        loc.id = 0
+        rc = fn(None, pool, ctypes.byref(loc))
+        return [err("rc", rc)]
+    finally:
+        _free_pool(api, pool)
+
+
+def case_mempool_export_pointer_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolExportPointer(&data, NULL) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolExportPointer",
+                [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+    data = (ctypes.c_byte * 64)()
+    rc = fn(ctypes.byref(data), None)
+    return [err("rc", rc)]
+
+
+def case_mempool_export_to_shareable_handle_none(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolExportToShareableHandle(buf, pool, handleType=None(0), 0) → **1**。
+
+    ⚠️ 本机 `cudaDevAttrMemPoolSupportedHandleTypes == 0`（一个 handle type 都不支持）
+    → 官方对**任何** handleType 都返回 1 且**写 0 字节**。
+    → 用 64 字节哨兵缓冲 + 断言「没被改写」来验证**不越界写**。
+    """
+    api.clear_last_error()
+    pool, _ = _mk_pool(api)
+    try:
+        fn = api.fn("cudaMemPoolExportToShareableHandle",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_uint],
+                    ctypes.c_int)
+        buf = (ctypes.c_byte * 64)(*([0xAB] * 64))
+        rc = fn(ctypes.byref(buf), pool, 0, 0)
+        return [err("rc", rc),
+                num("buf_untouched", 1 if all(b == 0xAB for b in bytes(buf)) else 0)]
+    finally:
+        _free_pool(api, pool)
+
+
+def case_mempool_import_from_shareable_handle_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemPoolImportFromShareableHandle(&pool, NULL, 0, 0) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemPoolImportFromShareableHandle",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_int,
+                 ctypes.c_uint], ctypes.c_int)
+    pool = ctypes.c_void_p()
+    rc = fn(ctypes.byref(pool), None, 0, 0)
+    return [err("rc", rc)]
+
+
+def case_mempool_set_mem_pool_null_location(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemSetMemPool(NULL, type=99, pool) → **1**。
+
+    ⚠️ **location 先于 type**（两个参数同时非法时官方返回 1）。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemSetMemPool",
+                [ctypes.POINTER(_MemLocation), ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None, 99, None)
+    return [err("rc", rc)]
+
+
+def case_mempool_get_mem_pool_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemGetMemPool(&p, {Device,0}, Pinned) → **0**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemGetMemPool",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemLocation),
+                 ctypes.c_int], ctypes.c_int)
+    loc = _MemLocation()
+    loc.type = 1
+    loc.id = 0
+    p = ctypes.c_void_p()
+    rc = fn(ctypes.byref(p), ctypes.byref(loc), 1)
+    return [err("rc", rc), num("pool_nonnull", 1 if p.value else 0)]
+
+
+def case_mempool_get_mem_pool_null_outparam(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemGetMemPool(NULL, {Device,0}, Pinned) → **0**（**官方不校验出参**）。
+
+    ⚠️ **容易踩**：直觉上会想加「出参为空 → 返回 1」的守卫，那会与官方不一致。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemGetMemPool",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_MemLocation),
+                 ctypes.c_int], ctypes.c_int)
+    loc = _MemLocation()
+    loc.type = 1
+    loc.id = 0
+    rc = fn(None, ctypes.byref(loc), 1)
+    return [err("rc", rc)]
+
+
+def case_mempool_device_get_mem_pool_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceGetMemPool(&p, 0) → **0**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceGetMemPool",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int], ctypes.c_int)
+    p = ctypes.c_void_p()
+    rc = fn(ctypes.byref(p), 0)
+    return [err("rc", rc), num("pool_nonnull", 1 if p.value else 0)]
+
+
+def case_mempool_device_get_mem_pool_null_and_bad_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceGetMemPool(NULL, 99) → **1**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceGetMemPool",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 99)
+    return [err("rc", rc)]
+
+
+def case_mempool_device_get_default_mem_pool_null_and_bad_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceGetDefaultMemPool(NULL, 99) → **101**。
+
+    ⚠️ **校验顺序陷阱**：与上一条**同一类输入**，但这个符号是 **device 先于 memPool**
+    → 返回 **101**（不是 1）。两个符号的错误码不同。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaDeviceGetDefaultMemPool",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 99)
+    return [err("rc", rc)]
+
+
+def case_mempool_device_set_mem_pool_bad_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaDeviceSetMemPool(99, pool) → **101**（设备不存在）。"""
+    api.clear_last_error()
+    pool, _ = _mk_pool(api)
+    try:
+        fn = api.fn("cudaDeviceSetMemPool", [ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+        rc = fn(99, pool)
+        return [err("rc", rc)]
+    finally:
+        _free_pool(api, pool)
+
+
 def case_memcpy2d_h2h(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaMemcpy2D：宿主→宿主，kind=H2H(=0) → rc=0，且**拷贝的字节**逐字节相同。
 
@@ -2095,6 +2569,37 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.stream_create_with_flags_ok": case_stream_create_with_flags_ok,
     # IPC / P2P（SA-0037）
     "runtime.ipc_get_mem_handle_null_ptr": case_ipc_get_mem_handle_null_ptr,
+    # 显存池（SA-0038）
+    "runtime.mempool_malloc_async_zero_size": case_mempool_malloc_async_zero_size,
+    "runtime.mempool_malloc_async_ok": case_mempool_malloc_async_ok,
+    "runtime.mempool_malloc_async_null_outparam": case_mempool_malloc_async_null_outparam,
+    "runtime.mempool_free_async_null": case_mempool_free_async_null,
+    "runtime.mempool_malloc_from_pool_async_zero_size": case_mempool_malloc_from_pool_async_zero_size,
+    "runtime.mempool_create_ok": case_mempool_create_ok,
+    "runtime.mempool_create_null_outparam": case_mempool_create_null_outparam,
+    "runtime.mempool_create_null_props": case_mempool_create_null_props,
+    "runtime.mempool_create_bad_alloc_type": case_mempool_create_bad_alloc_type,
+    "runtime.mempool_create_managed_alloc_type": case_mempool_create_managed_alloc_type,
+    "runtime.mempool_create_nonzero_reserved": case_mempool_create_nonzero_reserved,
+    "runtime.mempool_create_bad_location_type": case_mempool_create_bad_location_type,
+    "runtime.mempool_destroy_null": case_mempool_destroy_null,
+    "runtime.mempool_get_attribute_ok": case_mempool_get_attribute_ok,
+    "runtime.mempool_get_attribute_bad_attr": case_mempool_get_attribute_bad_attr,
+    "runtime.mempool_get_attribute_null_value": case_mempool_get_attribute_null_value,
+    "runtime.mempool_set_attribute_bad_attr": case_mempool_set_attribute_bad_attr,
+    "runtime.mempool_trim_to_null": case_mempool_trim_to_null,
+    "runtime.mempool_set_access_null_desc_zero_count": case_mempool_set_access_null_desc_zero_count,
+    "runtime.mempool_set_access_null_pool_zero_count": case_mempool_set_access_null_pool_zero_count,
+    "runtime.mempool_export_pointer_null": case_mempool_export_pointer_null,
+    "runtime.mempool_export_to_shareable_handle_none": case_mempool_export_to_shareable_handle_none,
+    "runtime.mempool_import_from_shareable_handle_null": case_mempool_import_from_shareable_handle_null,
+    "runtime.mempool_set_mem_pool_null_location": case_mempool_set_mem_pool_null_location,
+    "runtime.mempool_get_mem_pool_ok": case_mempool_get_mem_pool_ok,
+    "runtime.mempool_get_mem_pool_null_outparam": case_mempool_get_mem_pool_null_outparam,
+    "runtime.mempool_device_get_mem_pool_ok": case_mempool_device_get_mem_pool_ok,
+    "runtime.mempool_device_get_mem_pool_null_and_bad_device": case_mempool_device_get_mem_pool_null_and_bad_device,
+    "runtime.mempool_device_get_default_mem_pool_null_and_bad_device": case_mempool_device_get_default_mem_pool_null_and_bad_device,
+    "runtime.mempool_device_set_mem_pool_bad_device": case_mempool_device_set_mem_pool_bad_device,
     "runtime.ipc_get_mem_handle_host_ptr": case_ipc_get_mem_handle_host_ptr,
     "runtime.ipc_open_mem_handle_zero": case_ipc_open_mem_handle_zero,
     "runtime.ipc_close_mem_handle_null": case_ipc_close_mem_handle_null,

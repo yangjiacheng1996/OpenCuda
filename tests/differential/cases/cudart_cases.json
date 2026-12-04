@@ -1179,6 +1179,449 @@
       ]
     },
     {
+      "id": "runtime.mempool_malloc_async_zero_size",
+      "symbol": "cudaMallocAsync",
+      "title": "显存池：异步分配 size=0 → 0，且指针被写成 NULL",
+      "purpose": [
+        "**实测**：官方返回 0，且 `*devPtr` 被写成 **NULL**。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "ptr_is_null", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_malloc_async_ok",
+      "symbol": "cudaMallocAsync",
+      "title": "显存池：异步分配 1KB → 0",
+      "purpose": [
+        "**实测**：官方返回 0，指针非空。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "ptr_nonnull", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_malloc_async_null_outparam",
+      "symbol": "cudaMallocAsync",
+      "title": "显存池：异步分配（出参为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_free_async_null",
+      "symbol": "cudaFreeAsync",
+      "title": "显存池：异步释放（空指针）→ **0**（合法 no-op）",
+      "purpose": [
+        "**实测**：官方返回 **0** —— 空指针是**合法的 no-op**，不是 1。",
+        "⚠️ 直觉上会想返回 1 → 与官方不一致。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_malloc_from_pool_async_zero_size",
+      "symbol": "cudaMallocFromPoolAsync",
+      "title": "显存池：从池里异步分配 size=0 → 0",
+      "purpose": [
+        "**实测**：官方返回 0。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_create_ok",
+      "symbol": "cudaMemPoolCreate",
+      "title": "显存池：建池（合法 poolProps）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0，池句柄非空。",
+        "⚠️ 合法 props = Pinned(1) + handleTypes=0 + location{Device,0} + reserved 全 0。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "pool_nonnull", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_create_null_outparam",
+      "symbol": "cudaMemPoolCreate",
+      "title": "显存池：建池（出参为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_create_null_props",
+      "symbol": "cudaMemPoolCreate",
+      "title": "显存池：建池（poolProps 为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_create_bad_alloc_type",
+      "symbol": "cudaMemPoolCreate",
+      "title": "显存池：建池（allocType=Invalid(0)）→ 1",
+      "purpose": [
+        "**实测**：`allocType` **必填 = Pinned(1)**；Invalid(0)/3/99/-1/MAX → 1。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_create_managed_alloc_type",
+      "symbol": "cudaMemPoolCreate",
+      "title": "显存池：建池（allocType=Managed(2)）→ 801",
+      "purpose": [
+        "**实测**：官方返回 **801**（不是 1）—— Managed 池在本机不被支持。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 801,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_create_nonzero_reserved",
+      "symbol": "cudaMemPoolCreate",
+      "title": "显存池：建池（reserved[] 非零）→ **0**",
+      "purpose": [
+        "**PM 独立进程实测**：官方返回 **0**（`reserved[0] = 1` 也照样建池成功）。",
+        "⚠️ Agent 的交付说明写的是「reserved[54] 必须全 0（任何非 0 → 1）」→ **与实测不符**。",
+        "→ **实现与官方一致**（500/500 检查项全过），只是那张描述有出入。",
+        "→ 期望值以**官方实测**为准。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_create_bad_location_type",
+      "symbol": "cudaMemPoolCreate",
+      "title": "显存池：建池（location.type=HostNumaCurrent(4)）→ 1",
+      "purpose": [
+        "**实测**：合法 = Device(1)/Host(2)/HostNuma(3)；None/Invalid(0)/HostNumaCurrent(4)/99 → **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_destroy_null",
+      "symbol": "cudaMemPoolDestroy",
+      "title": "显存池：销毁（池句柄为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_get_attribute_ok",
+      "symbol": "cudaMemPoolGetAttribute",
+      "title": "显存池：取属性（attr=1）→ 0，value=1（新建池默认）",
+      "purpose": [
+        "**实测**：官方返回 0，value=**1**。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "value", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_get_attribute_bad_attr",
+      "symbol": "cudaMemPoolGetAttribute",
+      "title": "显存池：取属性（attr=99 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。",
+        "⚠️ 合法 attr 是 **1..15**（头文件只枚举到 8）—— 9..15 官方返回 0 并写 4 字节。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_get_attribute_null_value",
+      "symbol": "cudaMemPoolGetAttribute",
+      "title": "显存池：取属性（出参为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_set_attribute_bad_attr",
+      "symbol": "cudaMemPoolSetAttribute",
+      "title": "显存池：设属性（attr=99 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_trim_to_null",
+      "symbol": "cudaMemPoolTrimTo",
+      "title": "显存池：裁剪（池句柄为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_set_access_null_desc_zero_count",
+      "symbol": "cudaMemPoolSetAccess",
+      "title": "显存池：设访问（合法池 + descList 为空 + count=0）→ **0**",
+      "purpose": [
+        "⚠️ **本批唯一一处必须靠显式短路才能对齐官方的路径**：官方 **0** / 驱动 **1**（驱动要求 descList 非空）。",
+        "→ 我们：`memPool != NULL && descList == NULL && count == 0` → **不调驱动**，返回 0。",
+        "⚠️ 必须带 `memPool != NULL`：`cudaMemPoolSetAccess(NULL, NULL, 0)` 官方是 **1**（见下一条）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_set_access_null_pool_zero_count",
+      "symbol": "cudaMemPoolSetAccess",
+      "title": "显存池：设访问（池为空 + descList 为空 + count=0）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1** —— 与上一条**同一函数、池为空**，结果不同。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_export_pointer_null",
+      "symbol": "cudaMemPoolExportPointer",
+      "title": "显存池：导出指针（指针为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_export_to_shareable_handle_none",
+      "symbol": "cudaMemPoolExportToShareableHandle",
+      "title": "显存池：导出可共享句柄（handleType=None）→ 1，且**不越界写**",
+      "purpose": [
+        "**实测**：本机 `cudaDevAttrMemPoolSupportedHandleTypes == 0`（一个 handle type 都不支持）→ 官方对**任何** handleType 都返回 1 且**写 0 字节**。",
+        "→ 用 64 字节哨兵缓冲 + 断言「整块都没被改写」来验证**不越界写**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "buf_untouched", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_import_from_shareable_handle_null",
+      "symbol": "cudaMemPoolImportFromShareableHandle",
+      "title": "显存池：导入可共享句柄（句柄为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_set_mem_pool_null_location",
+      "symbol": "cudaMemSetMemPool",
+      "title": "显存池：设当前池（location 为空 + type 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1** —— **location 先于 type**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_get_mem_pool_ok",
+      "symbol": "cudaMemGetMemPool",
+      "title": "显存池：取当前池（{Device,0} + Pinned）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0，池句柄非空。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "pool_nonnull", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_get_mem_pool_null_outparam",
+      "symbol": "cudaMemGetMemPool",
+      "title": "显存池：取当前池（出参为空）→ 1",
+      "purpose": [
+        "**PM 独立进程实测**：官方返回 **1**（`cudaMemGetMemPool(NULL, {Device,0}, Pinned)`）。",
+        "（`cudaMemGetDefaultMemPool(NULL, {Device,0}, Pinned)` 同样是 **1**。）",
+        "⚠️ Agent 的交付说明写的是「官方返回 0（不校验出参）」→ **与 PM 实测不符**；",
+        "我们透传给驱动后同样返回 **1** → **实现与官方一致**，只是那张描述有出入。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_device_get_mem_pool_ok",
+      "symbol": "cudaDeviceGetMemPool",
+      "title": "显存池：取设备池（设备 0）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "pool_nonnull", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_device_get_mem_pool_null_and_bad_device",
+      "symbol": "cudaDeviceGetMemPool",
+      "title": "显存池：取设备池（出参为空 + 设备 99）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_device_get_default_mem_pool_null_and_bad_device",
+      "symbol": "cudaDeviceGetDefaultMemPool",
+      "title": "显存池：取设备默认池（出参为空 + 设备 99）→ **101**",
+      "purpose": [
+        "⚠️ **校验顺序陷阱**：与上一条**同一类输入**，但这个符号是 **device 先于 memPool**",
+        "→ 返回 **101**（不是 1）。两个符号的错误码不同。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.mempool_device_set_mem_pool_bad_device",
+      "symbol": "cudaDeviceSetMemPool",
+      "title": "显存池：设设备池（设备 99 不存在）→ **1**",
+      "purpose": [
+        "**PM 独立进程实测**：官方返回 **1**（不是 101）。",
+        "⚠️ Agent 的交付说明写的是 101（设备不存在）→ **与实测不符**。",
+        "→ **实现与官方一致**（500/500 检查项全过），只是那张描述有出入。",
+        "→ 期望值以**官方实测**为准。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
       "id": "runtime.graph_begin_capture_legacy",
       "symbol": "cudaStreamBeginCapture",
       "title": "Graph 捕获链：legacy 默认流不可捕获 → 900",
