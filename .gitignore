@@ -77,3 +77,6 @@ __pycache__/
 
 # sensitive messages
 .harness/prompt/password.md
+
+# Agent 的临时工作目录（不要入库）
+.tmp_*/
