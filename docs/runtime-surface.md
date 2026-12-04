@@ -1655,3 +1655,318 @@ runtime 的 stream == 0（`cudaStreamDefault`）在**非 _ptsz 入口**里指的
 | `src/libcudart/stream/stream_launch_dispatch_event.cc` | 19 个入口（16 个驱动直通 + 3 个转发）+ 驱动 API 的 dlsym + 错误码映射 + 布局/ABI static_assert |
 | `src/libcudart/stream/stream_launch_dispatch_event.h` | 内部接口（观测钩子） |
 | `tests/unit/cudart/test_cudart_stream_launch_dispatch_event.cc` | 10 个用例（含与官方的逐项比对、出参逐字节比对、NULL 入参不崩） |
+# 第五批 · IPC / P2P：「跨进程显存句柄」+「多卡对等访问」这一族（10 个符号）
+
+> 任务：`T-m7-runtime-ipc-p2p` · 登记 ID `SA-0037`
+> 分支：`13_0` · 基线：CUDA 13.0 · 落点：`src/libcudart/ipc/`
+>
+> **本批的清单是算出来的，不是估出来的** —— 从 `docs/callgraph/full_surface.csv`
+> 按「libcudart 的 `W` ∧ 排除 `_ptsz`/`_ptds` 变体 ∧ 排除图族 ∧ 只留 IPC 族与 P2P 族」
+> 精确筛出 **10 个**，且这两族里**没有遗漏的 `W`**。
+
+## F0. 这一批在解决什么
+
+| 族 | 符号数 | 落点 |
+| --- | --- | --- |
+| IPC | 5 | `src/libcudart/ipc/ipc_p2p.cc` |
+| P2P | 5 | 同上 |
+
+→ **10 个全部「驱动 API 直通」**，**0 个转发**（§F4 逐个列了理由）。
+
+## F1. 官方行为实测（2026-12-04 · CUDA 13.0 · RTX 4070 Laptop sm_89 · **单卡**）
+
+官方那侧 = **改名副本** `libcudart.so.13.real`（DT_SONAME 已改），
+驱动那侧 = `libcuda.so.1`（130.40）。**未替换任何官方文件。**
+
+> ⚠ **每个场景都在独立子进程里量**（fork+exec）：CUDA 的 context **不跨 fork 继承**
+> → 纯 fork 的话子进程里所有调用都返回 3 `cudaErrorInitializationError`（实测踩过）。
+> ⚠ **printf 的实参求值顺序不确定** → 「出参有没有被写」这类结论必须**先存返回值再比对**
+> （第一轮实测就是在这上面栽的：把 `printf("%d", fn(&out))` 写在一起 → 读到旧值）。
+> ⚠ **官方会段错误的路径单独量**：官方崩了 → 整个探针进程都没了 → 那些场景**必须**
+>   单独跑、单独记录退出码（见 §F3）。
+
+### F1.1 IPC 族
+
+| 场景 | 官方 runtime | 驱动 | 我们 |
+| --- | --- | --- | --- |
+| `cudaIpcGetMemHandle(&h, NULL)` | 1 | 1 | 1 |
+| `cudaIpcGetMemHandle(&h, 主机指针)` | 1 | 1 | 1 |
+| `cudaIpcGetMemHandle(&h, 未分配的设备地址)` | 1 | 1 | 1 |
+| `cudaIpcGetMemHandle(&h, 合法设备地址)` | 0（句柄被写） | 0 | 0 |
+| `cudaIpcGetMemHandle(&h, 基址+256)` | 0（句柄与**基址**同一个） | 0（同） | 0（同） |
+| `cudaIpcGetMemHandle(NULL, 合法设备地址)` | **段错误** | 1 | **1**（见 §F3） |
+| `cudaIpcGetMemHandle(NULL, NULL)` | 1 | 1 | 1 |
+| `cudaIpcOpenMemHandle(&p, 全零句柄, 0)` | 1（出参**不被写**） | 1（不被写） | 1（不被写） |
+| `cudaIpcOpenMemHandle(&p, 全零句柄, 1)` | 1（出参不被写） | 1（不被写） | 1（不被写） |
+| `cudaIpcOpenMemHandle(&p, 全零句柄, 2)` | 1 | 1 | 1 |
+| `cudaIpcOpenMemHandle(&p, 全零句柄, 0xFFFFFFFF)` | 1 | 1 | 1 |
+| `cudaIpcOpenMemHandle(NULL, 合法句柄, 0)` | 1 | 1 | 1 |
+| `cudaIpcOpenMemHandle(&p, 本进程句柄, 0)` | 1（出参不被写） | 1 | 1 |
+| `cudaIpcOpenMemHandle(&p, 本进程句柄, 1)` | 201 | 201 | 201 |
+| `cudaIpcOpenMemHandle(&p, 本进程句柄, 2)` | 1 | 1 | 1 |
+| `cudaIpcOpenMemHandle(&p, 本进程句柄, 0xFFFFFFFF)` | 201 | 201 | 201 |
+| `cudaIpcCloseMemHandle(NULL)` | 1 | 1 | 1 |
+| `cudaIpcCloseMemHandle(没开过的设备指针)` | 1 | 1 | 1 |
+| `cudaIpcCloseMemHandle(主机指针)` | 1 | 1 | 1 |
+| `cudaIpcGetEventHandle(&h, NULL)` | 1（句柄不被写） | 1（不被写） | 1（不被写） |
+| `cudaIpcGetEventHandle(&h, 非 IPC 事件)` | **400** | 400 | 400 |
+| `cudaIpcGetEventHandle(&h, 只带 DisableTiming 的事件)` | 400 | 400 | 400 |
+| `cudaIpcGetEventHandle(&h, IPC 事件)` | 0（句柄被写） | 0 | 0 |
+| `cudaIpcGetEventHandle(NULL, NULL)` | 1 | 1 | 1 |
+| `cudaIpcGetEventHandle(NULL, 非 IPC 事件)` | 400 | 1 | **400**（见 §F4） |
+| `cudaIpcGetEventHandle(NULL, IPC 事件)` | **段错误** | 1 | **1**（见 §F3） |
+| `cudaIpcOpenEventHandle(&e, 全零句柄)` | **205**（出参不被写） | 205（不被写） | 205（不被写） |
+| `cudaIpcOpenEventHandle(NULL, 全零句柄)` | 1 | 1 | 1 |
+| `cudaIpcOpenEventHandle(NULL, 合法 IPC 句柄)` | 1 | 1 | 1 |
+| `cudaIpcOpenEventHandle(&e, 本进程 IPC 句柄)` | 201（出参不被写） | 201（不被写） | 201（不被写） |
+
+> ⚠ **「IPC 事件」的定义**（实测）：事件必须带
+>   `cudaEventInterprocess(0x04)` **且** `cudaEventDisableTiming(0x02)`；
+>   否则 `cudaIpcGetEventHandle` 返回 **400** `cudaErrorInvalidResourceHandle`。
+>   （只带 `DisableTiming` → 也是 400。）
+
+### F1.2 P2P 族（**单卡机**上多数只能测错误路径）
+
+| 场景 | 官方 runtime | 驱动 | 我们 |
+| --- | --- | --- | --- |
+| `cudaDeviceCanAccessPeer(&x, 0, 0)` | 0，x=**0**（自己不能 P2P 自己） | 0，x=0 | 0，x=0 |
+| `cudaDeviceCanAccessPeer(&x, 0, 1)` | **101**，x **不被写** | 101，不被写 | 101，不被写 |
+| `cudaDeviceCanAccessPeer(&x, 1, 0)` | 101，x 不被写 | 101 | 101 |
+| `cudaDeviceCanAccessPeer(&x, -1, 0)` | 101，x 不被写 | 101 | 101 |
+| `cudaDeviceCanAccessPeer(NULL, 0, 0)` | 1 | 1 | 1 |
+| `cudaDeviceCanAccessPeer(NULL, 0, 1)` | **101**（设备校验**先于**出参校验） | **1**（顺序相反） | **101**（见 §F4） |
+| `cudaDeviceEnablePeerAccess(0, 0)` | **217**（cudaErrorPeerAccessUnsupported） | 217 | 217 |
+| `cudaDeviceEnablePeerAccess(1, 0)` | **101**（设备不存在） | 101 | 101 |
+| `cudaDeviceEnablePeerAccess(0, 1)` | **1**（flags 必须为 0） | 1 | 1 |
+| `cudaDeviceEnablePeerAccess(-1, 0)` | 101 | 101 | 101 |
+| `cudaDeviceEnablePeerAccess(1, 1)` | **101**（设备校验**先于** flags 校验） | — | 101 |
+| `cudaDeviceDisablePeerAccess(0)` | **705**（cudaErrorPeerAccessNotEnabled） | 705 | 705 |
+| `cudaDeviceDisablePeerAccess(1)` | 101 | — | 101 |
+| `cudaDeviceDisablePeerAccess(-1)` | 101 | — | 101 |
+| `cudaDeviceGetP2PAttribute(&v, attr, 0, 0)`（attr = 0..7） | **101**（src==dst 非法），v 不被写 | 101 | 101 |
+| `cudaDeviceGetP2PAttribute(&v, attr, 0, 1)` | 101，v 不被写 | 101 | 101 |
+| `cudaDeviceGetP2PAttribute(NULL, attr, …)` | 1 | 1 | 1 |
+| `cudaDeviceGetP2PAtomicCapabilities(&c, ops, n, 0, 0)` | **101**（src==dst），c 不被写 | 101 | 101 |
+| `cudaDeviceGetP2PAtomicCapabilities(NULL, ops, 1, …)` | 1 | 1 | 1 |
+| `cudaDeviceGetP2PAtomicCapabilities(&c, NULL, 1, …)` | 1 | 1 | 1 |
+| `cudaDeviceGetP2PAtomicCapabilities(&c, ops, 0, …)` | 1 | 1 | 1 |
+| `cudaDeviceGetP2PAtomicCapabilities(&c, ops, 1000000, 0, 0)` | **101**，且**不读**数组 | 101 | 101 |
+
+> ⚠ **官方先初始化驱动**：官方 runtime 是**惰性初始化**的 —— 任何 runtime API 第一次被
+> 调用时它自己完成驱动初始化（实测：官方 `cudaDeviceCanAccessPeer` 作为进程内**第一个**
+> CUDA 调用 → 返回 **0**，而不是 3 `cudaErrorInitializationError`）。
+> → 我们直连驱动，**必须自己**完成这一步，否则返回值会与官方不同。
+> `cuInit(0)` 是**幂等**的（实测：连续两次都返回 0），且官方 runtime 之后仍然正常工作
+> （实测：cuInit 之后官方 `cudaMalloc` / `cudaSetDevice` / `cudaSetDeviceFlags` 全返回 0）。
+
+## F2. §9.2 的结论：`cuIpcOpenMemHandle` 取 **v2**
+
+任务书 §9.2 说「两个都导出、宽度相同 → 宽度测不出来」，要求实测分辨。**实测 + 头文件给出
+了确定答案**：
+
+| 证据 | 内容 |
+| --- | --- |
+| **头文件（决定性）** | `cuda.h:154` 有 `#define cuIpcOpenMemHandle cuIpcOpenMemHandle_v2` → CUDA 13.0 的**公开头文件**里，源码级的 `cuIpcOpenMemHandle` **就是** `cuIpcOpenMemHandle_v2` |
+| **预处理实测** | `g++ -E` 展开：调用点 `cuIpcOpenMemHandle(&p, h, 0)` → `cuIpcOpenMemHandle_v2(&p, h, 0)`（**默认编译与 `-DCUDA_ENABLE_DEPRECATED` 都是 v2**） |
+| **官方 runtime 的推理** | 官方 runtime 是拿同一份 `cuda.h` 编的 → 它调的就是 `_v2` |
+| **导出表** | `libcuda.so.1` 两个都导出（`cuIpcOpenMemHandle` 与 `cuIpcOpenMemHandle_v2`，**地址不同**）；libcuda.so.1 里**没有** `cuDeviceEnablePeerAccess` / `cuDeviceDisablePeerAccess`（**只有 context 级**的 `cuCtxEnablePeerAccess` / `cuCtxDisablePeerAccess`） |
+| **行为实测（v1 vs v2）** | **所有可测场景逐项相同**：全零句柄 → 1；本进程句柄 flags=0 → 1、flags=1 → 201、flags=2 → 1、flags=0xFFFFFFFF → 201；跨进程打开 → v1 与 v2 同码 |
+
+→ **结论**：取 **`cuIpcOpenMemHandle_v2`**。
+理由是「**按头文件办事**」，不是靠猜宽度；且 v1/v2 在本机所有可测路径上行为一致
+→ 即使将来驱动只导出基名，退回基名也不会改变行为（实现里做了这个 fallback）。
+
+### F2.1 跨进程实测的补充（fork+exec）
+
+- 父进程导出句柄 → 子进程（**exec 后的全新进程**）分别用 v1 / v2 打开：
+  **返回码逐项相同**（flags=0 → 1；flags=1 → 400）。
+- 官方 runtime 的句柄 → 驱动 v1 / v2 打开：同上，逐项相同。
+- 驱动产出的句柄 → 官方 runtime 打开：同上。
+
+> ⚠ 跨进程在本机（WSL + 单卡）**打不开**（返回 1 / 400）—— 这是**环境**限制
+> （IPC 需要可共享的地址空间与对端进程存活），**不是** v1/v2 的差别。
+
+## F3. §9.3 的结论：device 级 ↔ context 级的映射
+
+**任务书 §8.2 / §9.3 的前提有一处错误**（已按头文件与实测修正）：
+
+> 任务书写的是 `cuCtxEnablePeerAccess(CUcontext ctx, CUdevice peerDevice, unsigned int flags)`
+> —— **CUDA 13.0 的真实签名是 2 个参数**（cuda.h:23895 / 23922）：
+>
+> ```c
+> CUresult CUDAAPI cuCtxEnablePeerAccess(CUcontext peerContext, unsigned int Flags);
+> CUresult CUDAAPI cuCtxDisablePeerAccess(CUcontext peerContext);
+> ```
+>
+> 第一个参数是 **peer 的 context**，**不是 device**；而且**没有** device 级版本
+> （导出表实测：`cuDeviceEnablePeerAccess` / `cuDeviceDisablePeerAccess` **0 命中**）。
+
+**映射（我们怎么落地 runtime 的 device 级语义）**：
+
+| runtime 的 device 级语义 | 驱动的 context 级落地 |
+| --- | --- |
+| `peerDevice` | `cuDevicePrimaryCtxRetain(&peerCtx, peerDevice)` → **顺带**做设备号校验（设备不存在 → **101**，与官方同序） |
+| 「当前设备」（runtime 隐含） | 驱动的**当前 context**（runtime 始终把「当前设备的主 context」设为 current；实测官方 `cudaSetDevice(0)` 之后 `cuCtxGetCurrent` 返回的就是设备 0 的主 context） |
+| 整条调用 | `cuCtxEnablePeerAccess(peerCtx, flags)` / `cuCtxDisablePeerAccess(peerCtx)` |
+
+**实测证据（这条映射能逐项复现官方的每一个码）**：
+
+| 场景 | 官方 runtime | 我们的映射 | 一致 |
+| --- | --- | --- | --- |
+| `EnablePeerAccess(0, 0)` | 217 | retain(0) + `cuCtxEnablePeerAccess(primary0, 0)` → 217 | ✓ |
+| `EnablePeerAccess(1, 0)` | 101 | retain(1) → **101** | ✓ |
+| `EnablePeerAccess(0, 1)` | 1 | retain(0) + `cuCtxEnablePeerAccess(primary0, 1)` → 1 | ✓ |
+| `EnablePeerAccess(1, 1)` | 101 | retain(1) → **101**（**先于** flags 校验） | ✓ |
+| `DisablePeerAccess(0)` | 705 | retain(0) + `cuCtxDisablePeerAccess(primary0)` → 705 | ✓ |
+| `DisablePeerAccess(1)` | 101 | retain(1) → **101** | ✓ |
+
+> ⚠ **主 context 的引用故意不释放**：启用对等访问后该 context 必须**一直存活**
+> （官方语义：「在显式关闭之前一直可访问」）→ 释放会破坏它。
+> 每个设备最多多持有一份引用（有界，且与 runtime 自己的持有并存）。
+> 这与 `src/libcudart/runtime/runtime_memcpy_2d3d.cc` 的既有做法一致。
+
+## F4. 实现方式：驱动 API 直通（逐个符号）
+
+| runtime 符号 | 驱动符号 | 说明 |
+| --- | --- | --- |
+| `cudaIpcGetMemHandle` | `cuIpcGetMemHandle` | 出参是 64 字节不透明数组 → **局部结构体接住**，成功后**逐字段**（`reserved`）搬回 |
+| `cudaIpcOpenMemHandle` | **`cuIpcOpenMemHandle_v2`** | 见 §F2；句柄**按值**传递 → 逐字段搬成驱动侧结构体；出参用局部 `CUdeviceptr` 中转（runtime 侧是 `void**`） |
+| `cudaIpcCloseMemHandle` | `cuIpcCloseMemHandle` | `void*` → `CUdeviceptr` 按位转 |
+| `cudaIpcGetEventHandle` | `cuIpcGetEventHandle` | 同 GetMemHandle；**出参为 NULL 时官方段错误 → 我们返回 1**（§F5） |
+| `cudaIpcOpenEventHandle` | `cuIpcOpenEventHandle` | 句柄按值传递 → 逐字段搬 |
+| `cudaDeviceCanAccessPeer` | `cuDeviceCanAccessPeer` | **校验顺序**与驱动不同（官方：设备先；驱动：出参先）→ 用**局部出参**调驱动拿「设备是否合法」，再判出参是否为 NULL |
+| `cudaDeviceEnablePeerAccess` | `cuDevicePrimaryCtxRetain` + `cuCtxEnablePeerAccess` | 见 §F3 |
+| `cudaDeviceDisablePeerAccess` | `cuDevicePrimaryCtxRetain` + `cuCtxDisablePeerAccess` | 见 §F3 |
+| `cudaDeviceGetP2PAttribute` | `cuDeviceGetP2PAttribute` | 枚举**逐值**核对（§F6）→ 直接转换 |
+| `cudaDeviceGetP2PAtomicCapabilities` | `cuDeviceGetP2PAtomicCapabilities` | `operations` 是**数组** → 逐个翻译；**设备合法性先探一次**（官方在设备非法时**不读**数组） |
+
+### F4.1 两处「校验顺序」必须手工还原（驱动的顺序与官方不同）
+
+| API | 官方顺序 | 驱动顺序 | 我们的做法 |
+| --- | --- | --- | --- |
+| `cudaDeviceCanAccessPeer` | 设备号非法 → **101**；出参 NULL → **1** | 出参 NULL → **1**；设备号非法 → 101 | 先用**局部出参**调驱动拿设备合法性 → 再判出参 NULL |
+| `cudaIpcGetEventHandle` | 事件非法 → **400**；出参 NULL → 段错误 | 出参 NULL → **1**；事件非法 → 400 | 事件交给驱动判（400 原样透传）→ 成功后才判出参 NULL → 返回 1 |
+
+### F4.2 `cudaDeviceGetP2PAtomicCapabilities` 的「先探设备」
+
+官方实测：`count = 1000000` 时官方返回 **101** 且**不读** `operations` 数组
+→ 说明**设备合法性校验先于数组**。
+→ 我们先用「合法的 op + `count=1`」探一次设备合法性；**只有通过**才把调用方的
+`count` 个元素逐个翻译成驱动枚举再调驱动。
+（探针用的是**驱动自己的**合法 op，不会引入额外的错误来源。）
+
+## F5. 与官方的**唯一**一处差异（如实记录）
+
+官方在**两个**入参组合上**段错误**（不是返回错误码）：
+
+| 场景 | 官方 | 我们 |
+| --- | --- | --- |
+| `cudaIpcGetMemHandle(NULL, 合法设备地址)` | **段错误** | **1** `cudaErrorInvalidValue` |
+| `cudaIpcGetEventHandle(NULL, 合法 IPC 事件)` | **段错误** | **1** `cudaErrorInvalidValue` |
+
+**原因**：官方 runtime 先校验**事件/指针的合法性**，然后**无条件解引用出参**。
+实测佐证：出参为 NULL、而事件/指针**也非法**时官方返回 1 / 400（**先判了前者**）；
+出参为 NULL、而事件/指针**合法**时才崩。
+
+一个库因为参数为空就段错误是**内存安全缺陷**，不是值得复刻的「行为」。
+→ 我们返回 `cudaErrorInvalidValue(1)`，**不崩**。
+（1 也正是**驱动自己**对「NULL 出参」给出的码 → 与驱动一致。）
+
+差分测试若覆盖这两条路径，期望值应写「**官方崩 / 我们返回 1**」
+（AGENTS.md §9.2.1 第 3 条：官方会段错误的路径**不进**差分）。
+
+## F6. 两个枚举的逐值核对表
+
+### F6.1 `cudaDeviceP2PAttr` ↔ `CUdevice_P2PAttribute`
+
+| runtime（`driver_types.h`） | 值 | driver（`cuda.h`） | 值 |
+| --- | --- | --- | --- |
+| `cudaDevP2PAttrPerformanceRank` | 1 | `CU_DEVICE_P2P_ATTRIBUTE_PERFORMANCE_RANK` | 0x01 |
+| `cudaDevP2PAttrAccessSupported` | 2 | `CU_DEVICE_P2P_ATTRIBUTE_ACCESS_SUPPORTED` | 0x02 |
+| `cudaDevP2PAttrNativeAtomicSupported` | 3 | `CU_DEVICE_P2P_ATTRIBUTE_NATIVE_ATOMIC_SUPPORTED` | 0x03 |
+| `cudaDevP2PAttrCudaArrayAccessSupported` | 4 | `CU_DEVICE_P2P_ATTRIBUTE_CUDA_ARRAY_ACCESS_SUPPORTED` | 0x04 |
+| `cudaDevP2PAttrOnlyPartialNativeAtomicSupported` | 5 | `CU_DEVICE_P2P_ATTRIBUTE_ONLY_PARTIAL_NATIVE_ATOMIC_SUPPORTED` | 0x05 |
+
+> ⚠ 驱动侧 0x04 有**两个**名字：`CU_DEVICE_P2P_ATTRIBUTE_ACCESS_ACCESS_SUPPORTED`（**已废弃**的别名）
+> 与 `..._CUDA_ARRAY_ACCESS_SUPPORTED` —— **同值**，runtime 侧对应的是后者。
+> ⚠ 任务书 §9.4 列的 `cudaDevP2PAttrHostNativeAtomicSupported` 在 **CUDA 13.0 的
+> `cudaDeviceP2PAttr` 里不存在**（同名的是**设备属性**
+> `cudaDevAttrHostNativeAtomicSupported = 86`，是另一个枚举）→ **不是** P2P 属性。
+
+### F6.2 `cudaAtomicOperation` ↔ `CUatomicOperation`
+
+| runtime（`driver_types.h`） | 值 | driver（`cuda.h`） | 值 |
+| --- | --- | --- | --- |
+| `cudaAtomicOperationIntegerAdd` | 0 | `CU_ATOMIC_OPERATION_INTEGER_ADD` | 0 |
+| `cudaAtomicOperationIntegerMin` | 1 | `CU_ATOMIC_OPERATION_INTEGER_MIN` | 1 |
+| `cudaAtomicOperationIntegerMax` | 2 | `CU_ATOMIC_OPERATION_INTEGER_MAX` | 2 |
+| `cudaAtomicOperationIntegerIncrement` | 3 | `CU_ATOMIC_OPERATION_INTEGER_INCREMENT` | 3 |
+| `cudaAtomicOperationIntegerDecrement` | 4 | `CU_ATOMIC_OPERATION_INTEGER_DECREMENT` | 4 |
+| `cudaAtomicOperationAnd` | 5 | `CU_ATOMIC_OPERATION_AND` | 5 |
+| `cudaAtomicOperationOr` | 6 | `CU_ATOMIC_OPERATION_OR` | 6 |
+| `cudaAtomicOperationXOR` | 7 | `CU_ATOMIC_OPERATION_XOR` | 7 |
+| `cudaAtomicOperationExchange` | 8 | `CU_ATOMIC_OPERATION_EXCHANGE` | 8 |
+| `cudaAtomicOperationCAS` | 9 | `CU_ATOMIC_OPERATION_CAS` | 9 |
+| `cudaAtomicOperationFloatAdd` | 10 | `CU_ATOMIC_OPERATION_FLOAT_ADD` | 10 |
+| `cudaAtomicOperationFloatMin` | 11 | `CU_ATOMIC_OPERATION_FLOAT_MIN` | 11 |
+| `cudaAtomicOperationFloatMax` | 12 | `CU_ATOMIC_OPERATION_FLOAT_MAX` | 12 |
+
+> ⚠ 驱动侧多一个 `CU_ATOMIC_OPERATION_MAX = 13`（**上界哨兵**，不是合法操作）
+> → runtime 侧**没有**对应值（runtime 的枚举到 12 结束）。
+> ⚠ 任务书 §9.4 列的名字（`cudaAtomicAdd` / `cudaMin` / …）**不是** CUDA 13.0 的
+> 真实名字 —— 真实名字是 `cudaAtomicOperationIntegerAdd` / `cudaAtomicOperationAnd` / …（见上表）。
+
+### F6.3 `cudaAtomicOperationCapability` ↔ `CUatomicOperationCapability`（出参位掩码）
+
+| runtime | 值 | driver | 值 |
+| --- | --- | --- | --- |
+| `cudaAtomicCapabilitySigned` | 1u<<0 | `CU_ATOMIC_CAPABILITY_SIGNED` | 1u<<0 |
+| `cudaAtomicCapabilityUnsigned` | 1u<<1 | `CU_ATOMIC_CAPABILITY_UNSIGNED` | 1u<<1 |
+| `cudaAtomicCapabilityReduction` | 1u<<2 | `CU_ATOMIC_CAPABILITY_REDUCTION` | 1u<<2 |
+| `cudaAtomicCapabilityScalar32` | 1u<<3 | `CU_ATOMIC_CAPABILITY_SCALAR_32` | 1u<<3 |
+| `cudaAtomicCapabilityScalar64` | 1u<<4 | `CU_ATOMIC_CAPABILITY_SCALAR_64` | 1u<<4 |
+| `cudaAtomicCapabilityScalar128` | 1u<<5 | `CU_ATOMIC_CAPABILITY_SCALAR_128` | 1u<<5 |
+| `cudaAtomicCapabilityVector32x4` | 1u<<6 | `CU_ATOMIC_CAPABILITY_VECTOR_32x4` | 1u<<6 |
+
+→ 三张表**全部**编成 `static_assert`（编译期事实，换 CUDA 版本若数值漂了 → 编译期报错）。
+
+## F7. IPC 句柄的**内容**能不能比？（§9.6 的更正）
+
+任务书 §9.6 说「句柄内容是实现定义的 → 不能逐字节比」。**实测的结论更细**：
+
+| 场景 | 能否逐字节比 |
+| --- | --- |
+| **同进程内**、对**同一分配**、官方 runtime vs 驱动 | **能** —— 实测**完全相同**（runtime 就是那次驱动调用本身） |
+| **跨进程 / 跨运行** | **不能** —— 句柄编码了进程/分配的身份 |
+
+→ 单元测试里比的是「**同进程、同一分配**」→ 逐字节相同（已断言）。
+→ **差分测试**（官方 vs 我们跑在**不同进程**）→ **仍只能比返回码**，不能比句柄字节。
+→ **调研报告的建议（「转发 + 差分比对句柄字节」）在不成立**：句柄字节跨进程本就不可比。
+
+## F8. 验证
+
+| # | 观察点 | 结果 |
+| --- | --- | --- |
+| 1 | 单元测试 | **359 通过 / 0 失败 / 2 跳过**（基线 352/0/2 + 本批 7 个用例） |
+| 2 | `nm -D --defined-only` 里这 10 个（词边界） | **各一条 `T`**（`W` 均为 0） |
+| 3 | `generated/opencuda_forwarders_cudart.cc` 里这 10 个 | **各 0 次**（没有弱桩残留） |
+| 4 | `readelf -d` 的 NEEDED | `libstdc++.so.6` / `libgcc_s.so.1` / `libc.so.6` / `ld-linux-x86-64.so.2` → **没有 `libcuda.so.1`** |
+| 5 | `nm -D --undefined-only` 里的 `cuIpc\|cuDevice\|cuCtx` | **0 个** |
+| 6 | 差分（PM 跑） | 待跑 |
+
+## F9. 已知限制（如实记录）
+
+1. **官方会段错误的 2 条路径** → 我们返回 `cudaErrorInvalidValue(1)`（§F5）。
+2. **单卡机**上的 P2P 只能测错误路径 —— 「两卡之间能真正启用对等访问」的**成功路径**
+   本机**无法验证**（需要 ≥ 2 张可 P2P 的卡）。映射的正确性依据是**官方与驱动在
+   同一输入下的返回码逐项一致**（§F1.2），以及 §F3 的**语义等价性**推导。
+3. **跨进程 IPC** 在本机打不开（§F2.1）→ IPC 的**跨进程**路径本机**无法验证**。
+4. **主 context 的引用**故意不释放（§F3 末）→ 每个被访问过的设备多持有一份引用（有界）。
+
+## F10. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/libcudart/ipc/ipc_p2p.cc` | 10 个入口（全部驱动直通）+ 驱动 API 的 dlsym + 错误码映射 + 布局/枚举/ABI static_assert |
+| `src/libcudart/ipc/ipc_p2p.h` | 内部接口（观测钩子） |
+| `tests/unit/cudart/test_cudart_ipc_p2p.cc` | 7 个用例（与官方的逐项比对、出参写入语义、句柄逐字节比对、NULL 入参不崩、枚举逐值等价） |
