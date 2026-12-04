@@ -75,7 +75,34 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 只能比**行为**（能开/能关）与长度 |
 | 16 | **`cudaStreamAttachMemAsync` 只挂**托管内存** | 实测：托管内存 → 0；设备 / 固定页宿主 / 可分页宿主内存 → **1** |
 
-## 4. 下一批的**事实底稿**在哪（省得从零查）
+## 4. 剩余的 `W` 按族分布（批次 E/F 排期用）
+
+> 口径：`libcudart` 官方导出 422 个里还剩的 `W`（SA-0036 之后 = 293）：
+> **默认流变体 42**（等基名落地）· **图族 102**（批次 A）· **其它 157**（下面这张表）。
+
+| 族 | 个数 | 说明 |
+| --- | --- | --- |
+| mem / 拷贝 | 29 | `cudaMemset2D/3D`、数组拷贝、符号拷贝、`cudaMemAdvise`、`cudaMemPrefetch*`、`cudaMemDiscard*`、`cudaMalloc3D`、`cudaMallocPitch`、`cudaMemcpyBatchAsync` … |
+| 其它 | 27 | 含 `__cuda*` 内部接口（**永久只转发**）、`cudaGetExportTable`（已转发）、`cudaGetDriverEntryPoint`（已转发）… |
+| device | 22 | limits / cache config / flags / 属性查询 / `cudaDeviceGetGraphMemAttribute` … |
+| **显存池** | 20 | `cudaMallocAsync` / `cudaFreeAsync` / `cudaMallocFromPoolAsync` + `cudaMemPool*` 14 + `cudaMemSet/GetMemPool` + `cudaDevice*MemPool` + `cudaMemPoolTrimTo` … |
+| EGL / GL | 18 | **永久只转发**（依赖宿主的 EGL/GL 互操作） |
+| 外部内存 / 信号量 | 8 | `cudaImportExternal*` / `cudaDestroyExternal*` / `cudaExternalMemoryGet*` / `cudaSignal/WaitExternalSemaphoresAsync` |
+| library | 8 | `cudaLibrary*`（cuDNN / cuBLASLt 内部用） |
+| array / 纹理 | 7 | `cudaArrayGet*` / `cudaMipmappedArrayGet*` / `cudaGetChannelDesc` |
+| logs | 5 | `cudaLogs*`（CUDA 12.5+ 日志系统） |
+| 指针属性 / 符号 | 4 | `cudaPointerGetAttributes` / `cudaGetSymbolAddress` / `cudaGetSymbolSize` / `cudaGetKernel` |
+| host / 上下文 | 2 | `cudaHostGetDevicePointer` / `cudaHostGetFlags` |
+| profiler | 2 | `cudaProfilerStart` / `cudaProfilerStop`（**驱动侧在另一个库** `libcupti`） |
+
+> **建议的切法**（每批 10–15 个，按「同族 + 同实现难度」）：
+> **E1** 显存池 20 → **E2** mem/拷贝 29（拆 2 批）→ **E3** device 22（拆 2 批）→
+> **E4** 外部内存/信号量 8 + 指针属性 4 + host 2 → **E5** library 8 + array 7 →
+> **F** logs 5 + profiler 2（只转发）→ **永久** EGL/GL 18 + `__cuda*`（只转发，逐个记原因）。
+
+---
+
+## 5. 下一批的**事实底稿**在哪（省得从零查）
 
 | 要做的事 | 现成的底稿 |
 | --- | --- |
