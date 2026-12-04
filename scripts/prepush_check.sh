@@ -11,6 +11,11 @@
 # 本脚本把「自洽」这件事**变成可执行的检查**，让人可以放心地频繁推：
 #   跑一遍全绿 → 推；有一项红 → 先修再推。
 #
+# 检查项：① 敏感信息 ② 工作区 ③ 两分支共享规范逐字节一致 ④ 提交信息规范
+#   ⑤ 产物体检（soname / 导出符号）⑥ 待推提交 ⑦ **目录树体检**（周报 §79 的事故：
+#   提交里的文件数骤降 = 事故；⑦ 由 tools/repo/tree_gate.py 实现，
+#   纯 Python + 只读 git，Windows PowerShell 里 `python tools/repo/tree_gate.py` 单跑也行）
+#
 # 用法
 # ─────
 #   bash scripts/prepush_check.sh              # 全量检查（工作区 + 两分支）
@@ -31,7 +36,7 @@ for a in "$@"; do
   case "$a" in
     --branches) CHECK_ONLY_BRANCHES=1 ;;
     --push)     DO_PUSH=1 ;;
-    -h|--help)  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)  awk 'NR>=2 && /^set -uo/{exit} NR>=2' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $a" >&2; exit 2 ;;
   esac
 done
@@ -163,6 +168,7 @@ scripts/setup_env.sh scripts/run_all.sh scripts/run_container.sh \
 scripts/new_version_branch.sh scripts/build.sh scripts/integration.sh \
 scripts/prepush_check.sh scripts/accept_m2_gemm.sh \
 tools/quota/minimax_quota.py tools/quota/test_minimax_quota.py \
+tools/repo/tree_gate.py \
 tools/kernels/test_ptx_to_header.py \
 docker/Dockerfile.cuda13.0 docker/opencuda-check-driver \
 .harness/README.md .harness/prompt/my_readme.md .harness/prompt/init_project_manager.md"
@@ -250,6 +256,31 @@ for b in main 13_0; do
     printf '  %-6s （远端无此分支）\n' "$b"
   fi
 done
+
+# ════════════════════════════════════════════════════════════════════════════
+# ⑦ 目录树体检（周报 §79 的事故）
+# ════════════════════════════════════════════════════════════════════════════
+# 一次提交的「完整目录树」= 你恰好往索引里放了什么。
+# 实测事故：脚本里 plumbing 用的 GIT_INDEX_FILE 泄漏到后半段的常规提交
+# → 提交里只剩 1 个文件，等于删掉 320 个文件，而 `git status` 完全看不出问题。
+# 判据：提交相对父提交删除过多文件 = 事故。
+# 工具是纯 Python + 只读 git，**Windows PowerShell（python）与 WSL（python3）都能跑**。
+step "⑦ 目录树体检（文件数骤降 = 事故）"
+PYBIN=""
+for cand in python3 python; do
+  command -v "$cand" >/dev/null 2>&1 && { PYBIN="$cand"; break; }
+done
+if [ -n "$PYBIN" ]; then
+  "$PYBIN" tools/repo/tree_gate.py
+  if [ $? -ne 0 ]; then
+    fail "目录树体检不通过（提交里有异常删除 —— 先看是不是索引被动过）"
+  else
+    pass "目录树体检通过"
+  fi
+else
+  # 判据不能静默跳过（同 ① 的教训：跳过看起来像通过）
+  fail "找不到 python3/python —— 本项【没有真正执行】，不能当作通过"
+fi
 
 # ════════════════════════════════════════════════════════════════════════════
 echo
