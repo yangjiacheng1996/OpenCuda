@@ -1150,3 +1150,49 @@ venv                ~/opencuda-venv (PyTorch 2.14.1+cu130)
    运行时侧的 `cudaStreamCaptureMode` 枚举定义在 `driver_types.h`，**实现前必须再核一次**。
 7. **TF 的运行时是 cu12（12.9）**，其图 API 集合与 cu13 不同；本报告的 TF 结论只针对「TF 不使用图 API」这一点成立，
    与 CUDA 版本无关（结论基于「无符号引用」这一静态事实）。
+
+---
+
+## 9. 执行后的修订（2026-12-04 · 本报告的三个数字被实测推翻了）
+
+> 本报告写于 SA-0033（调研时点）。**派单前的核对**发现三处口径不准 ——
+> 在这里更正，避免后来者按这些数字排期。
+
+| # | 本报告写的 | 实际（实测/精确筛出） | 出处 |
+| --- | --- | --- | --- |
+| 1 | 批次 B = **57** 个 `_ptsz`/`_ptds` 变体 | **68** 个（PTDS **15** + PTSZ **53**） | 官方**公开头文件**的改名表（`cuda_runtime_api.h` 158-165 行的 `__CUDART_API_PTDS/PTSZ` 宏 + 逐个 `#define`）→ `docs/runtime-surface.md` §C7/C8 |
+| 2 | 批次 C = **25** 个 | **19** 个 | 从 `full_surface.csv` 精确筛出（libcudart 的 `W` ∧ 排除变体 ∧ 排除图族 ∧ 限这四族）；本报告的 25 把**已在批次 B 的 6 个**也算进去了 |
+| 3 | 永久只转发 = **47** 个 | **45** 个（`__cuda*` 10 + EGL/GL 29 + 纹理对象 5） | 从 `full_surface.csv` 复核；**45 个的原因已逐个记进 `notes` 列**（AGENTS.md §3.3 的硬要求） |
+
+### 9.1 还有三处**定性**修订
+
+| # | 本报告写的 | 实际 | 影响 |
+| --- | --- | --- | --- |
+| 1 | 「批次 B 的实现 = 调驱动的 `cuXxx_ptsz` 符号」 | **不成立**：CUDA 13.0 的驱动侧**没有** `cuMemsetAsync_ptsz` 等一批；更根本的是 **runtime 的 `_ptsz` 变体 = 「基名 + 换掉默认流的含义」**，而**驱动的 `_ptsz` 是另一套 ABI** | 批次 B 的正确做法 = **翻译默认流 → 调我们自己的基名**（SA-0034 采纳） |
+| 2 | 「`cudaEventCreateWithFlags` 驱动侧没有 → 只转发」 | **不成立**：驱动的 `cuEventCreate` **也带 flags**，且 `CU_EVENT_*` 与 runtime 的 `cudaEvent*` **逐个同值** | 批次 C 里它走**驱动直通**（SA-0036 采纳） |
+| 3 | 「IPC：转发 + 差分比对句柄字节」 | **不成立**：句柄内容**含 UUID / 随机量** → 官方 vs 我们的字节**必然不同** → 只能比**行为**（能开 / 能关）与长度 | 批次 D 的任务书已改正 |
+
+### 9.2 本报告**仍然成立**的部分
+
+- **批次 A1（图 API 必需链 9 个）**是**唯一有真实框架调用者**的一族 → 排在最前是对的；
+  ⚠️ 实际是 **8 个**（`cudaStreamIsCapturing` 已是 `T`，SA-0011 做的）；
+- **驱动符号必须带版本后缀**（`cuStreamBeginCapture_v2` / `cuStreamGetCaptureInfo_v3`）
+  —— 本报告 §3.2 的提醒**完全正确**，且实测证实「v1 与 v2/v3 在 `libcuda` 里共存」
+  → 取基名 = **静默的 ABI 错配**；
+- **capture 状态是进程级的** → 每场景必须隔离；
+- **结构体宽度陷阱**（§3.3）—— 实测再次证实（`cudaStreamAttrValue` 64 B 两边一致，
+  但**官方只写 28 字节、驱动写 32**）。
+
+### 9.3 本报告**新增**的坑（执行时才发现的）
+
+| # | 坑 | 一句话 |
+| --- | --- | --- |
+| 1 | **CUDA 的 context 不跨 `fork()` 继承** | 纯 fork 的子进程里所有 CUDA 调用返回 3 → 必须 **fork + exec** |
+| 2 | **`printf` 的实参求值顺序不确定** | `printf("%d", fn(&out))` 里 `out` 可能**还没被写就被读** → 测出**假结论** |
+| 3 | **联合体出参要「按 attr 挑成员」搬** | 所有成员都从偏移 0 开始 → 逐个赋值会**互相覆盖** |
+| 4 | **驱动符号要查 `libcuda` 的真实导出表** | `cuDeviceEnablePeerAccess` **根本没导出**（只有 context 级的 `cuCtxEnablePeerAccess`） |
+| 5 | **`cudaStreamAttachMemAsync` 只挂托管内存** | 设备 / 宿主内存都是 1 → 「同一个函数、不同内存种类、不同返回值」 |
+| 6 | **驱动符号**不**是「cu + 去掉 cuda」** | `cudaMallocAsync` → **`cuMemAllocAsync`**（不是 `cuMallocAsync`） |
+
+> 完整的清单见 `docs/agents/registry.jsonl` 的 `pitfalls` 字段（**每个 Agent 的坑都在那里**）
+> 与 `docs/reports/stage2-batches.md` §3。
