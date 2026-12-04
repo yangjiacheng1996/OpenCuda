@@ -25,6 +25,7 @@ prepare_real_libs 的改名表、integration.sh 的替换列表、差分目录�
 import argparse
 import json
 import os
+import re
 import sys
 
 try:
@@ -40,7 +41,7 @@ REQUIRED_FIELDS = (
     "export_patterns", "hook_patterns", "prefixes", "excludes", "headers",
     "header_include", "extra_includes", "strip_static_inline", "use_decltype",
     "differential", "kernels", "optional", "sibling_globs", "official_extra_paths",
-    "official_alt_names",
+    "official_alt_names", "include_dir",
 )
 
 
@@ -110,11 +111,15 @@ def emit_cmake(carriers):
         lines.append("")
         lines.append("# ── %s ──" % name)
         lines.append('set(OPENCUDA_CARRIER_%s_SONAME "%s")' % (key, prof["soname"]))
+        lines.append('set(OPENCUDA_CARRIER_%s_LIBRARY_ID "%s")' % (key, prof["library_id"]))
         lines.append('set(OPENCUDA_CARRIER_%s_SOURCE_DIR "%s")' % (key, prof["source_dir"]))
         lines.append('set(OPENCUDA_CARRIER_%s_PIP_PATH "%s")' % (key, prof["pip_path"]))
         lines.append('set(OPENCUDA_CARRIER_%s_DIFFERENTIAL "%s")' % (key, prof["differential"]))
         lines.append('set(OPENCUDA_CARRIER_%s_HEADER_INCLUDE "%s")' % (key, prof["header_include"]))
-        lines.append("set(OPENCUDA_CARRIER_%s_KERNERS %s)" % (key, "ON" if prof["kernels"] else "OFF"))
+        lines.append('set(OPENCUDA_CARRIER_%s_INCLUDE_DIR "%s")' % (key, prof["include_dir"]))
+        lines.append('set(OPENCUDA_CARRIER_%s_OFFICIAL_ABS_PATHS "%s")'
+                     % (key, ";".join(prof["official_extra_paths"])))
+        lines.append("set(OPENCUDA_CARRIER_%s_KERNELS %s)" % (key, "ON" if prof["kernels"] else "OFF"))
         lines.append("set(OPENCUDA_CARRIER_%s_OPTIONAL %s)" % (key, "ON" if prof["optional"] else "OFF"))
         lines.append('set(OPENCUDA_CARRIER_%s_EXPORT_PATTERNS "%s")'
                      % (key, ";".join(_patterns(prof))))
@@ -231,15 +236,15 @@ def check(carriers, repo_root=None):
         else:
             fail("%s 里找不到「读清单」的痕迹（%s）" % (rel, needle))
 
-    # ── ③ 未接线的 CMakeLists：导出规则必须与清单逐条一致（漂移守门）──────
+    # ── ③ 导出规则：现在它们**不在 CMakeLists 里**（来自清单）→ 检查**生成物** ────
     cmake = _read(os.path.join(root, "CMakeLists.txt"))
+    generated = emit_cmake(carriers)
     for name, prof in carriers.items():
         for pat in _patterns(prof):
-            if pat in cmake:
-                good("CMakeLists 含导出规则 %s（%s）" % (pat, name))
+            if pat in generated:
+                good("生成的 CMake 片段含导出规则 %s（%s）" % (pat, name))
             else:
-                fail("CMakeLists 里找不到导出规则 %s（%s）—— 清单与 CMakeLists 已漂移"
-                     % (pat, name))
+                fail("生成的 CMake 片段**缺**导出规则 %s（%s）" % (pat, name))
 
     # ── ④ 转发层的库标识表 ───────────────────────────────────────────────
     fwd = _read(os.path.join(root, "src", "forward", "forward_symbol.h"))
@@ -248,6 +253,31 @@ def check(carriers, repo_root=None):
             good("forward_symbol.h 含 %s → %s" % (prof["library_id"], prof["soname"]))
         else:
             fail("forward_symbol.h 里找不到 %s → %s" % (prof["library_id"], prof["soname"]))
+
+    # ── ⑤ 变量名的**双向**交叉校验（接线一致性）──────────────────────────────
+    #    生成器**发出**的变量名 ↔ 各工具**读取**的变量名。
+    #    ⚠️ 这条检查抓到过一个真实的拼写错：生成器发 `_KERNERS`、CMake 读 `_KERNELS`
+    #       → 变量永远对不上 → **内核从未链进产物**（而且不报错，只是产物少了
+    #       一堆内核符号 + 体积小 375 KB）。**静默的接线错误 = 最贵的错误。**
+    gen_src = _read(os.path.join(root, "tools", "forward", "carriers.py"))
+    emitted_cmake = set(re.findall(r"OPENCUDA_CARRIER_%s_([A-Z0-9_]+)", gen_src))
+    emitted_shell = set(re.findall(r"OPENCUDA_CARRIER_([A-Z0-9_]+)\[", gen_src))
+    readers = (
+        ("CMakeLists.txt", os.path.join(root, "CMakeLists.txt"),
+         r"OPENCUDA_CARRIER_\$\{[^}]+\}_([A-Z0-9_]+)", emitted_cmake),
+        ("scripts/build.sh", os.path.join(root, "scripts", "build.sh"),
+         r"OPENCUDA_CARRIER_([A-Z0-9_]+)\[\$", emitted_shell),
+        ("scripts/integration.sh", os.path.join(root, "scripts", "integration.sh"),
+         r"OPENCUDA_CARRIER_([A-Z0-9_]+)\[\$", emitted_shell),
+    )
+    for label, path, pattern, emitted in readers:
+        text = _read(path)
+        used = set(re.findall(pattern, text))
+        missing = sorted(used - emitted)
+        if missing:
+            fail("%s 读取了生成器**没发出**的变量：%s" % (label, ", ".join(missing)))
+        else:
+            good("%s 读取的 %d 个变量名与生成器一致" % (label, len(used)))
 
     return ok, report
 
@@ -259,6 +289,8 @@ def main(argv=None):
     ap.add_argument("--emit-cmake", action="store_true")
     ap.add_argument("--emit-shell", action="store_true")
     ap.add_argument("--emit-json", action="store_true")
+    ap.add_argument("--output", default=None,
+                    help="写到文件（默认写 stdout）")
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args(argv)
 
@@ -269,11 +301,11 @@ def main(argv=None):
         return 2
 
     if args.emit_cmake:
-        sys.stdout.write(emit_cmake(carriers))
+        out = emit_cmake(carriers)
     elif args.emit_shell:
-        sys.stdout.write(emit_shell(carriers))
+        out = emit_shell(carriers)
     elif args.emit_json:
-        sys.stdout.write(emit_json(carriers))
+        out = emit_json(carriers)
     elif args.check:
         ok, report = check(carriers)
         print("[carriers] 等价性校验（清单 vs 仓库现有硬编码值）")
@@ -288,6 +320,14 @@ def main(argv=None):
             print("%-12s %-22s %-16s %-28s %s" % (
                 name, prof["soname"], renames[prof["soname"]],
                 " ".join(_patterns(prof)), prof["differential"]))
+        return 0
+
+    if args.output:
+        with open(args.output, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(out)
+        print("[carriers] 已写出 %s（%d 字符）" % (args.output, len(out)))
+    else:
+        sys.stdout.write(out)
     return 0
 
 
