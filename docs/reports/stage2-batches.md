@@ -1,0 +1,77 @@
+# 阶段 2 批次台账（libcudart 全量自研）
+
+> **这份文档是索引**：每一批的**清单 / 状态 / 验收数据 / 任务书**在这里一行。
+> 详细的实测结论在 `docs/runtime-surface.md`；进度与决策在 `.harness/weekly_reports/`。
+>
+> 口径（AGENTS.md §4.5）：阶段 2 = **把 `libcudart` 的全部导出函数变成我们的实现**；
+> **硬指标 `missing = 0`**（已达成），**软指标 `T` 占比尽量高**。
+>
+> 最后更新：2026-12-04
+
+## 0. 当前总览
+
+| 指标 | 值 |
+| --- | --- |
+| libcudart | **T 110 / W 312 / missing 0**（官方导出 422） |
+| 四库合计 | T **124** · W 1114 · missing 356 |
+| 已实现率（官方导出里我们自己有实现的） | **7.8%** |
+| 兜底覆盖率（含转发） | 77.7% |
+| 单元测试 | **342 / 0 / 2** |
+| 差分 | cudart **56 条用例（112/112）· 274/274** · cuBLAS 47/47·411 · cuDNN 14/14·185 |
+
+> ⚠️ **「T」只表示「我们有强定义」**，**不表示「我们自研了算法」**。
+> 少数 `T` 是「强定义 + 内部转发官方」（如 `__cudaRegisterHostVar`、10 个 `_ptds`）→
+> 原因逐个记在 `full_surface.csv` 的 `notes` 列。
+
+## 1. 批次清单
+
+| 批次 | 内容 | 符号数 | 状态 | 任务书 | 登记 |
+| --- | --- | --- | --- | --- | --- |
+| **A1** | CUDA Graph「捕获 → 实例化 → 启动」必需链 | 8 | ✅ **done** | `docs/agents/taskbooks/SA-0035.md` | SA-0035 |
+| **A2** | PyTorch 导入但本次捕获路径未调用的 7 个 | 7 | ⏳ 待派 | — | — |
+| **B** | `_ptsz` / `_ptds` 默认流变体（第一批） | 26 | ✅ **done** | `docs/agents/taskbooks/SA-0034.md` | SA-0034 |
+| **B2** | 剩余 42 个变体（**基名未自研 → 等基名**） | 42 | ⏳ 等基名 | — | — |
+| **C** | stream / launch / dispatch / event | 19 | 🔄 **doing** | `docs/agents/taskbooks/SA-0036.md` | SA-0036 |
+| **D** | P2P + IPC（多卡 / 多进程部署刚需） | 9 | ⏳ 待派 | — | — |
+| **E** | mempool / array / 拷贝剩余 / device / 指针属性 / external / library | ≈100 | ⏳ 待派 | — | — |
+| **F** | logs / profiler（只转发） | 7 | ⏳ 待派 | — | — |
+| **永久转发** | `__cuda*`(10) + EGL/GL(29) + 纹理对象(8) | 47 | ⏳ **逐个记原因** | — | — |
+
+**依据**：`docs/reports/cuda-graph-analysis.md` §8（SA-0033 的调研报告）。
+
+## 2. 每批的**符号清单在哪**
+
+| 批次 | 清单来源 |
+| --- | --- |
+| A1 | `docs/reports/cuda-graph-analysis.md` §8「批次 A1」 |
+| B（26 个） | `docs/runtime-surface.md` §C8（**官方改名表** = 权威清单，PTDS 15 + PTSZ 53 = **68 个变体**） |
+| C（19 个） | `docs/reports/batch-c-driver-mapping.md`（**含驱动映射与三个已知陷阱**） |
+
+## 3. 已经踩过的坑（**别再踩**）
+
+按「值不值钱」排序（完整的见 `docs/agents/registry.jsonl` 的 `pitfalls` 字段）：
+
+| # | 坑 | 一句话 |
+| --- | --- | --- |
+| 1 | **驱动符号的版本后缀** | `cuStreamBeginCapture` 基名是 **v1（只有 1 个参数）** → 必须 `_v2`；`cuStreamGetCaptureInfo` 必须 `_v3`。**v1 与 v2/v3 在 libcuda 里共存** → 取错 = **静默的 ABI 错配** |
+| 2 | **出参要「原样透传」** | 官方在某些路径上**只写一部分出参** → 用局部变量中转会把官方不写的也覆盖成 0 |
+| 3 | **结构体不许 memcpy** | runtime 与驱动的结构体宽度可能不同（`cudaMemcpy3DParms` 160 B vs `CUDA_MEMCPY3D` 200 B；`cudaGraphAddKernelNode` 56 B vs `_v2` 72 B）→ 逐字段 + `static_assert` |
+| 4 | **驱动符号必须 `dlsym`** | 直接链接会给产物新增 `NEEDED libcuda.so.1` → 依赖面不干净 |
+| 5 | **`dlopen` 用库名** | `dlopen("libcuda.so.1")`。「绝对路径」是**转发层**加载官方改名副本的机制（AGENTS.md §5.3），与访问驱动是**两回事** |
+| 6 | **捕获状态是进程级的** | 一次没关掉的 Global 捕获会污染后面所有场景 → 每场景隔离 |
+| 7 | **自旋内核要带全局写副作用** | 纯计数循环被驱动 JIT 优化掉 → 耗时都是 ~1 ms → 标尺失效 |
+| 8 | **array 内存不保证是零且会被复用** | 比对整个 array 前必须**分配后清零 + 释放前清零** |
+| 9 | **官方对某些非法入参直接段错误** | **不要用伪造句柄**探错误路径；这类路径**不进差分**（会崩掉整个探针进程） |
+| 10 | **差分的全部用例在同一个进程里跑** | 会改状态的用例**必须自清理** |
+| 11 | **`cudaGetLastError()` 不反映驱动直通的失败** | 框架**必须看返回值** |
+| 12 | **签名必须写在一行** | `gen_forwarders.py` 靠行扫描识别强定义 → 多行会被当成「没实现」→ 又生成一份弱桩 |
+
+## 4. 下一批的**事实底稿**在哪（省得从零查）
+
+| 要做的事 | 现成的底稿 |
+| --- | --- |
+| 查 runtime → 驱动的映射、版本后缀 | `tools/runtime_survey/gen_driver_mapping.py`（只读公开头文件 → 净室） |
+| 查结构体宽度 | `tools/runtime_survey/struct_sizes.cu`（nvcc 实测） |
+| 查官方导出了哪些变体 | `docs/runtime-surface.md` §C7/C8（官方改名表） |
+| 查某个符号的实测行为 | `docs/runtime-surface.md` 各族的小节（每族都有实测表） |
+| 查「这个符号该自研还是转发」 | `docs/callgraph/full_surface.csv` 的 `notes` 列 + `docs/agents/registry.jsonl` |
