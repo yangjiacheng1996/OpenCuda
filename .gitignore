@@ -78,5 +78,5 @@ __pycache__/
 # sensitive messages
 .harness/prompt/password.md
 
-# Agent µÄÁÙÊ±¹¤×÷Ä¿Â¼£¨²»ÒªÈë¿â£©
+# Agent çš„ä¸´æ—¶å·¥ä½œç›®å½•ï¼ˆä¸è¦å…¥åº“ï¼‰
 .tmp_*/
