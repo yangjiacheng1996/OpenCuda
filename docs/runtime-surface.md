@@ -1970,3 +1970,158 @@ runtime 的 stream == 0（`cudaStreamDefault`）在**非 _ptsz 入口**里指的
 | `src/libcudart/ipc/ipc_p2p.cc` | 10 个入口（全部驱动直通）+ 驱动 API 的 dlsym + 错误码映射 + 布局/枚举/ABI static_assert |
 | `src/libcudart/ipc/ipc_p2p.h` | 内部接口（观测钩子） |
 | `tests/unit/cudart/test_cudart_ipc_p2p.cc` | 7 个用例（与官方的逐项比对、出参写入语义、句柄逐字节比对、NULL 入参不崩、枚举逐值等价） |
+
+---
+
+# G. 跨批次修复：驱动直通路径的**驱动初始化**（ISSUE-0001 · SA-0039）
+
+## G0. 这一批在解决什么
+
+**缺陷**：若一个**驱动直通**符号是**进程的第一个 CUDA 调用**，我们返回 **3**
+（`cudaErrorNotInitialized` / `CUDA_ERROR_NOT_INITIALIZED`），而**官方 runtime 会惰性初始化驱动**
+→ 官方返回正常的业务错误码。
+
+**根因**：官方 runtime **惰性初始化**驱动（`cuInit` + 当前设备的 primary context）；
+我们的驱动直通实现**直接 `dlopen` + `dlsym` 调驱动** → 驱动还没初始化。
+
+**为什么差分测不出来**：差分框架的**全部用例在同一个进程里跑** → 前面的用例（走转发层的
+`cudaRuntimeGetVersion` / `cudaDriverGetVersion`）**已经把驱动初始化了** →
+后面的驱动直通用例看不到「驱动未初始化」。
+→ **必须**用「**独立进程 + 只调一个符号**」的探针验（AGENTS.md §6.2 新增的那条纪律）。
+
+**修法**：所有驱动直通路径的**公开入口**先调共享工具
+`::opencuda::common::EnsureDriverInitialized()`（`src/common/driver_init.h`）。
+
+## G1. 修复前后的对照（PM 的 §二 那张表，**改完之后**的实测）
+
+实测条件：CUDA 13.0 · RTX 4070 Laptop sm_89 · **每个符号独立进程** · 官方改名副本 vs 我们的产物。
+
+| 符号 | 批次 | 官方 | 我们（改之前） | 我们（**改之后**） | 判定 |
+| --- | --- | --- | --- | --- | --- |
+| `cudaOccupancyMaxActiveBlocksPerMultiprocessor` | SA-0031 | 98 | 500 | **98** ✅ | 见 §G5（**不是**本缺陷） |
+| `cudaMemcpy2D` | SA-0032 | 1 | 3 | **1** | 一致 |
+| `cudaGraphGetNodes` | SA-0035 | 1 | 3 | **1** | 一致 |
+| `cudaGraphDestroy` | SA-0035 | 1 | 3 | **1** | 一致 |
+| `cudaStreamBeginCapture` | SA-0035 | 900 | 3 | **900** | 一致 |
+| `cudaEventCreateWithFlags` | SA-0036 | 0 | 3 | **0** | 一致 |
+| `cudaKernelSetAttributeForDevice` | SA-0036 | 400 | 3 | **400** | 一致 |
+| `cudaStreamGetPriority` | SA-0036 | 0 | 3 | **0** | 一致 |
+
+不受影响（未动）：SA-0030 的 `cudaCreateChannelDesc`（纯结构体填充，不碰驱动）；
+SA-0037 的 `cudaDeviceCanAccessPeer` / `cudaIpcGetMemHandle`（**改之后仍然一致**）。
+
+## G2. **只 `cuInit(0)` 不够**（本批实测 —— 与「照抄 SA-0037」的预期不同）
+
+SA-0037 在 `ipc_p2p.cc` 里自己写的 `EnsureDriverInitialized()` **只做 `cuInit(0)`** ——
+那对它那一族（device 级查询，**不需要 context**）是够的，但**对需要 context 的族不够**。
+
+实测（直接对 `libcuda.so.1` 发调用，**独立进程**）：
+
+| 驱动调用 | 只 `cuInit(0)` | 再 + primary context | 官方 runtime |
+| --- | --- | --- | --- |
+| `cuEventCreate(&e, 2)` | **201** | **0** | 0 |
+| `cuStreamGetPriority(CU_STREAM_LEGACY, &p)` | **201** | **0** | 0 |
+| `cuStreamBeginCapture_v2(LEGACY, 0)` | **201** | **900** | 900 |
+| `cuMemcpy2D_v2(host/host, 两侧全 NULL)` | **201** | **1** | 1 |
+| `cuGraphGetNodes(NULL, NULL, &n)` | 1 | 1 | 1 |
+| `cuGraphDestroy(NULL)` | 1 | 1 | 1 |
+| `cuKernelSetAttribute(8, 1024, NULL, 0)` | 400 | 400 | 400 |
+
+→ 201 = `CUDA_ERROR_INVALID_CONTEXT`。**必须**再保证「有一个 current context」
+（官方 runtime 惰性初始化做的就是这件事：当前设备 = 0 的 primary context）。
+
+## G3. 共享工具的语义（`src/common/driver_init.h`）
+
+1. `dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL)` —— 用**库名**（AGENTS.md §8.2 禁止硬编码绝对路径）；
+2. `dlsym("cuInit")` → `cuInit(0)`。**幂等**（实测连续两次都返回 0）；
+3. `cuCtxGetCurrent(&ctx)`：
+   * **已经有** current context → **什么都不做**（可能是官方 runtime 或调用方自己建的，不覆盖别人的选择）；
+   * **没有** → `cuDevicePrimaryCtxRetain(&ctx, 0)` + `cuCtxSetCurrent(ctx)`
+     （引用**故意不释放** —— context 必须一直存活，与 SA-0037 同一理由）；
+4. 进程内**只做一次**（函数内 `static`，C++11 起线程安全）。
+
+**实测不扰动官方 runtime**：本工具跑完之后，官方改名副本的
+`cudaRuntimeGetVersion` / `cudaGetDeviceCount` / `cudaSetDevice(0)` / `cudaMalloc(1024)` /
+`cudaFree` / `cudaSetDeviceFlags(0)` / `cudaGetLastError` **全部返回 0**（2026-12-04 实测）。
+
+**失败时**：返回 `false` → 调用方返回 `cudaErrorInitializationError(3)`（不自己编错误码）。
+⚠️ **这一分支在本机无法实测**（本机驱动正常，造不出「驱动初始化失败」的场景）。
+
+## G4. 接入的公开入口清单（**50 个**，5 个实现文件）
+
+| 文件 | 批次 | 接入的公开入口 | 个数 |
+| --- | --- | --- | --- |
+| `src/libcudart/runtime/runtime_occupancy.cc` | SA-0031 | `cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags` · `cudaOccupancyAvailableDynamicSMemPerBlock` · `cudaOccupancyMaxActiveClusters` · `cudaOccupancyMaxPotentialClusterSize` | 4 |
+| `src/libcudart/runtime/runtime_memcpy_2d3d.cc` | SA-0032 | `cudaMemcpy2D` · `cudaMemcpy2DAsync` · `cudaMemcpy2DFromArray` · `cudaMemcpy2DFromArrayAsync` · `cudaMemcpy2DToArray` · `cudaMemcpy2DToArrayAsync` · `cudaMemcpy2DArrayToArray` · `cudaMemcpy3D` · `cudaMemcpy3DAsync` · `cudaMemcpy3DPeer` · `cudaMemcpy3DPeerAsync` · `cudaMemcpy3DBatchAsync` | 12 |
+| `src/libcudart/graph/graph_capture_chain.cc` | SA-0035 | `cudaStreamBeginCapture` · `cudaStreamEndCapture` · `cudaStreamGetCaptureInfo` · `cudaThreadExchangeStreamCaptureMode` · `cudaGraphGetNodes` · `cudaGraphInstantiateWithFlags` · `cudaGraphDestroy` · `cudaGraphLaunch` | 8 |
+| `src/libcudart/stream/stream_launch_dispatch_event.cc` | SA-0036 | `cudaStreamCreateWithFlags` · `cudaStreamCreateWithPriority` · `cudaStreamGetAttribute` · `cudaStreamSetAttribute` · `cudaStreamCopyAttributes` · `cudaStreamGetDevice` · `cudaStreamGetId` · `cudaStreamGetPriority` · `cudaStreamWaitEvent` · `cudaStreamAddCallback` · `cudaStreamAttachMemAsync` · `cudaKernelSetAttributeForDevice` · `cudaLaunchHostFunc` · `cudaGetDriverEntryPoint` · `cudaEventCreateWithFlags` · `cudaEventRecordWithFlags` | 16 |
+| `src/libcudart/ipc/ipc_p2p.cc` | SA-0037 | 10 个入口**改用共享工具**（删掉本文件原来那个只做 `cuInit(0)` 的本地版本） | 10 |
+
+⚠️ SA-0036 的 3 个**转发**入口（`cudaLaunchCooperativeKernel` / `cudaGetExportTable` /
+`cudaEventCreateFromEGLSync`）**故意不接** —— 它们走官方 runtime，官方自己会惰性初始化。
+
+## G5. `cudaOccupancyMaxActiveBlocksPerMultiprocessor` 的 500 **不是**本缺陷
+
+PM 表里「我们 = 500」是**探针环境**造成的，不是驱动初始化问题：
+
+* 该符号**不在** SA-0031 的文件里 —— 它是 `src/libcudart/launch/launch_func_attributes.cc`
+  （SA-0011）的**转发**实现（`OPENCUDA_FORWARD_CUDA`）；
+* 探针脚本**没有设** `OPENCUDA_REAL_LIB_DIR` → 转发层找不到官方改名副本
+  → 返回 **500**（`cudaErrorSymbolNotFound`）；
+* **设上** `OPENCUDA_REAL_LIB_DIR=<构建目录>/cuda-real` 之后，官方 98 / 我们 **98** → **一致**
+  （改动前后都一样）。
+
+→ 该符号**不需要**（也不应该）改：它走官方 runtime，官方自己会惰性初始化驱动。
+→ ⚠️ 建议 PM 把探针脚本改成**显式设置** `OPENCUDA_REAL_LIB_DIR`，否则所有**转发**符号都会被误判成 500。
+
+## G6. 验证
+
+| # | 观察点 | 结果 |
+| --- | --- | --- |
+| 1 | 独立进程探针跑 §G1 那张表的符号 | **全部与官方一致**（不再出现 3） |
+| 2 | 独立进程探针跑**全部 50 个接入入口**里的 48 个可测组合 | **43 个一致**；5 个不一致是**既有差异**（见 §G7），改动前后**完全相同** |
+| 3 | 单元测试 | **361 通过 / 0 失败 / 3 跳过**（基线 359/0/2 → **只增不减**） |
+| 4 | `readelf -d libcudart.so.13 \| grep NEEDED` | `libstdc++.so.6` / `libgcc_s.so.1` / `libc.so.6` / `ld-linux-x86-64.so.2` → **没有 `libcuda.so.1`** |
+| 5 | `nm -D --undefined-only libcudart.so.13 \| grep -i cuInit` | **0 个**（`cu*` 未定义符号整体 **0 个**） |
+| 6 | 导出符号集（改之前 vs 改之后） | **完全相同**（`T=146` / `W=283` / 合计 429；`diff` 为空） |
+| 7 | 差分（PM 跑） | 待跑 |
+
+## G7. 本批**顺带发现**的既有差异（**不属于** ISSUE-0001，未修）
+
+`cudaMemcpy2D{From,To}Array[Async]` / `cudaMemcpy2DArrayToArray`（SA-0032）在
+「**array 句柄为 NULL 且 `kind` 不合法**」这个组合上与官方不一致：
+
+| 入参 | 官方 | 我们 |
+| --- | --- | --- |
+| `cudaMemcpy2DFromArray(NULL, 64, NULL, 0,0, 64,4, H2H)` | **21** | **400** |
+| `cudaMemcpy2DFromArrayAsync(同上, NULL)` | **21** | **400** |
+| `cudaMemcpy2DToArray(NULL, 0,0, NULL, 64, 64,4, H2H)` | **21** | **400** |
+| `cudaMemcpy2DToArrayAsync(同上, NULL)` | **21** | **400** |
+| `cudaMemcpy2DArrayToArray(NULL, 0,0, NULL, 0,0, 64,4, H2H)` | **21** | **400** |
+
+原因：SA-0032 的实现**先**判 `array == NULL → 400`（`kNullArrayHandle`），
+而官方**先**判 `kind`（array 变体的 kind 不合法 → `21` = `cudaErrorInvalidMemcpyDirection`）。
+→ **校验顺序**问题，**改动前后完全相同**（已实测确认）→ 与驱动初始化无关。
+→ **本批未修**（任务书 §六：不得改动那 5 个文件里与「驱动初始化」无关的逻辑）→ **建议 PM 单独派单**。
+
+## G8. 已知限制（如实记录）
+
+1. **「驱动初始化失败」这个分支本机无法实测**（本机驱动正常）→ 按「返回 3」处理（§G3）。
+2. **primary context 用的是设备 0**：仅在「**完全没有** current context」时才建，
+   且固定用 runtime 的默认当前设备（0）。若调用方在**没有** current context 的情况下
+   已经通过官方 runtime 把当前设备切到了非 0（极端组合），我们看不到那个状态 → 会用设备 0。
+   正常路径（官方 runtime 已初始化 → 有 current context）**不受影响**。
+3. **primary context 的引用故意不释放**（有界：整个进程只多持有一份）。
+4. `src/common/driver_init.cc` **目前不在构建里**（`opencuda_core` 用的是**显式源文件清单**，
+   不是 GLOB；而本批白名单不含 `CMakeLists.txt`）→ `EnsureDriverInitialized()` 的定义以
+   `inline` 放在 `driver_init.h` 里。`driver_init.cc` 是配套的**编译期自检 TU**
+   （已单独用 `g++ -Wall -Wextra -c` 编过，退出码 0、产出 0 个符号）。
+   PM 若把它加进 `opencuda_core`，**不会**产生重复符号，也**不需要**改调用方。
+
+## G9. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/common/driver_init.h` | 共享的 `EnsureDriverInitialized()`（`inline`，含全部实测依据与语义说明） |
+| `src/common/driver_init.cc` | 编译期自检 TU（数值契约的 `static_assert`；目前不在构建里，见 §G8.4） |
+| `tests/unit/cudart/test_cudart_driver_init.cc` | 3 个用例：`FirstCallMatchesOfficial`（14 个符号 × 官方/我们各一个**独立进程**）· `ChildProbe`（子进程探针）· `ProductHasNoLinkTimeDriverDependency` |

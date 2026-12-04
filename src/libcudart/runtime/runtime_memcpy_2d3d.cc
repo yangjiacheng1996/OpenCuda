@@ -178,6 +178,7 @@
 #include <mutex>
 #include <vector>
 
+#include "common/driver_init.h"
 #include "libcudart/runtime/runtime_memcpy_2d3d.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -917,6 +918,10 @@ extern "C" cudaError_t cudaMemcpy2D(void* dst, size_t dpitch, const void* src, s
   OPENCUDA_RECORD_LOCAL(cudaMemcpy2D);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   MemSide src_side = MemSide::kHost;
   MemSide dst_side = MemSide::kHost;
   if (!KindToSides(kind, src, dst, &src_side, &dst_side)) {
@@ -951,6 +956,10 @@ extern "C" cudaError_t cudaMemcpy2DAsync(void* dst, size_t dpitch, const void* s
   OPENCUDA_RECORD_LOCAL(cudaMemcpy2DAsync);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   MemSide src_side = MemSide::kHost;
   MemSide dst_side = MemSide::kHost;
   if (!KindToSides(kind, src, dst, &src_side, &dst_side)) {
@@ -987,6 +996,10 @@ extern "C" cudaError_t cudaMemcpy2DFromArray(void* dst, size_t dpitch, cudaArray
   OPENCUDA_RECORD_LOCAL(cudaMemcpy2DFromArray);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   if (src == nullptr) {
     // 官方实测：cudaMemcpy2DFromArray src=NULL → 400
     return kNullArrayHandle;
@@ -1032,6 +1045,10 @@ extern "C" cudaError_t cudaMemcpy2DFromArrayAsync(void* dst, size_t dpitch, cuda
   OPENCUDA_RECORD_LOCAL(cudaMemcpy2DFromArrayAsync);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   if (src == nullptr) {
     return kNullArrayHandle;
   }
@@ -1072,6 +1089,10 @@ extern "C" cudaError_t cudaMemcpy2DToArray(cudaArray_t dst, size_t wOffset, size
   OPENCUDA_RECORD_LOCAL(cudaMemcpy2DToArray);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   if (dst == nullptr) {
     // 官方实测：cudaMemcpy2DToArray dst=NULL → 400
     return kNullArrayHandle;
@@ -1113,6 +1134,10 @@ extern "C" cudaError_t cudaMemcpy2DToArrayAsync(cudaArray_t dst, size_t wOffset,
   OPENCUDA_RECORD_LOCAL(cudaMemcpy2DToArrayAsync);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   if (dst == nullptr) {
     return kNullArrayHandle;
   }
@@ -1153,6 +1178,10 @@ extern "C" cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t wOffsetD
   OPENCUDA_RECORD_LOCAL(cudaMemcpy2DArrayToArray);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   if (src == nullptr) {
     // 官方实测：cudaMemcpy2DArrayToArray src=NULL → 400
     return kNullArrayHandle;
@@ -1185,6 +1214,10 @@ extern "C" cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t wOffsetD
 extern "C" cudaError_t cudaMemcpy3D(const struct cudaMemcpy3DParms* p) {
   OPENCUDA_RECORD_LOCAL(cudaMemcpy3D);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   return RunMemcpy3D(p, nullptr, /*async=*/false);
 }
 
@@ -1192,6 +1225,10 @@ extern "C" cudaError_t cudaMemcpy3D(const struct cudaMemcpy3DParms* p) {
 extern "C" cudaError_t cudaMemcpy3DAsync(const struct cudaMemcpy3DParms* p, cudaStream_t stream) {
   OPENCUDA_RECORD_LOCAL(cudaMemcpy3DAsync);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   return RunMemcpy3D(p, stream, /*async=*/true);
 }
 
@@ -1199,6 +1236,10 @@ extern "C" cudaError_t cudaMemcpy3DAsync(const struct cudaMemcpy3DParms* p, cuda
 extern "C" cudaError_t cudaMemcpy3DPeer(const struct cudaMemcpy3DPeerParms* p) {
   OPENCUDA_RECORD_LOCAL(cudaMemcpy3DPeer);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   return RunMemcpy3DPeer(p, nullptr, /*async=*/false);
 }
 
@@ -1206,6 +1247,10 @@ extern "C" cudaError_t cudaMemcpy3DPeer(const struct cudaMemcpy3DPeerParms* p) {
 extern "C" cudaError_t cudaMemcpy3DPeerAsync(const struct cudaMemcpy3DPeerParms* p, cudaStream_t stream) {
   OPENCUDA_RECORD_LOCAL(cudaMemcpy3DPeerAsync);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   return RunMemcpy3DPeer(p, stream, /*async=*/true);
 }
 
@@ -1223,6 +1268,10 @@ extern "C" cudaError_t cudaMemcpy3DBatchAsync(size_t numOps, struct cudaMemcpy3D
   OPENCUDA_RECORD_LOCAL(cudaMemcpy3DBatchAsync);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverMemcpyApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;

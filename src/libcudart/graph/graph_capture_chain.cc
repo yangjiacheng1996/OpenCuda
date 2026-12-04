@@ -123,6 +123,7 @@
 #include <mutex>
 #include <type_traits>
 
+#include "common/driver_init.h"
 #include "libcudart/graph/graph_capture_chain.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -446,6 +447,10 @@ extern "C" cudaError_t cudaStreamBeginCapture(cudaStream_t stream, enum cudaStre
   OPENCUDA_RECORD_LOCAL(cudaStreamBeginCapture);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;
@@ -466,6 +471,10 @@ extern "C" cudaError_t cudaStreamEndCapture(cudaStream_t stream, cudaGraph_t *pG
   OPENCUDA_RECORD_LOCAL(cudaStreamEndCapture);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;
@@ -488,6 +497,10 @@ extern "C" cudaError_t cudaStreamGetCaptureInfo(cudaStream_t stream, enum cudaSt
   OPENCUDA_RECORD_LOCAL(cudaStreamGetCaptureInfo);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   // ⚠ captureStatus_out 不能为 NULL（官方实测：出参全 NULL → 返回 1）。
   //   驱动自己也会拒绝，但**显式挡一道**更稳（不依赖驱动的内部检查顺序）。
   if (captureStatus_out == nullptr) {
@@ -524,6 +537,10 @@ extern "C" cudaError_t cudaThreadExchangeStreamCaptureMode(enum cudaStreamCaptur
   OPENCUDA_RECORD_LOCAL(cudaThreadExchangeStreamCaptureMode);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   if (mode == nullptr) {
     // 官方在这里**段错误**（驱动的 cuThreadExchangeStreamCaptureMode 直接
     // 解引用空指针）。我们不崩：返回 InvalidValue。
@@ -551,6 +568,10 @@ extern "C" cudaError_t cudaGraphGetNodes(cudaGraph_t graph, cudaGraphNode_t *nod
   OPENCUDA_RECORD_LOCAL(cudaGraphGetNodes);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;
@@ -568,6 +589,10 @@ extern "C" cudaError_t cudaGraphInstantiateWithFlags(cudaGraphExec_t *pGraphExec
   OPENCUDA_RECORD_LOCAL(cudaGraphInstantiateWithFlags);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;
@@ -584,6 +609,10 @@ extern "C" cudaError_t cudaGraphDestroy(cudaGraph_t graph) {
   OPENCUDA_RECORD_LOCAL(cudaGraphDestroy);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;
@@ -598,6 +627,10 @@ extern "C" cudaError_t cudaGraphLaunch(cudaGraphExec_t graphExec, cudaStream_t s
   OPENCUDA_RECORD_LOCAL(cudaGraphLaunch);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;

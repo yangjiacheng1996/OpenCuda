@@ -112,6 +112,7 @@
 #include <cstdint>
 #include <mutex>
 
+#include "common/driver_init.h"
 #include "libcudart/runtime/runtime_occupancy.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -396,6 +397,10 @@ extern "C" cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(in
   OPENCUDA_RECORD_LOCAL(cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;
@@ -420,6 +425,10 @@ extern "C" cudaError_t cudaOccupancyAvailableDynamicSMemPerBlock(size_t* dynamic
   OPENCUDA_RECORD_LOCAL(cudaOccupancyAvailableDynamicSMemPerBlock);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;
@@ -447,6 +456,10 @@ extern "C" cudaError_t cudaOccupancyMaxActiveClusters(int* numClusters, const vo
   OPENCUDA_RECORD_LOCAL(cudaOccupancyMaxActiveClusters);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;
@@ -475,6 +488,10 @@ extern "C" cudaError_t cudaOccupancyMaxPotentialClusterSize(int* clusterSize, co
   OPENCUDA_RECORD_LOCAL(cudaOccupancyMaxPotentialClusterSize);
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
+  // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
     return cudaErrorInitializationError;

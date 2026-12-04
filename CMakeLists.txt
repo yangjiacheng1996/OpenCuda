@@ -360,6 +360,12 @@ if(OPENCUDA_MODE STREQUAL "ours")
     src/common/common_error.cc
     src/common/common_path.cc
     src/common/common_version.cc
+    # 驱动初始化共享工具的**编译期自检 TU**（`static_assert` 钉死数值契约）。
+    # ⚠️ 实现在 `src/common/driver_init.h` 里是 `inline`（`opencuda_core` 是**显式源清单**
+    #    而不是 GLOB → 定义放 `.cc` 会让 5 个实现文件链接期 undefined reference），
+    #    所以这个 `.cc` 只放自检 —— 但**必须进构建**，否则 `static_assert` 永远不会跑、
+    #    文件会变成死代码。
+    src/common/driver_init.cc
     src/forward/forward_manifest.cc
     src/forward/forward_library.cc
     src/forward/forward_symbol.cc

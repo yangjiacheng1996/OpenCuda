@@ -198,6 +198,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/driver_init.h"
 #include "libcudart/ipc/ipc_p2p.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -580,19 +581,17 @@ void CopyEventHandle(const CUipcEventHandle& src, cudaIpcEventHandle_t* dst) {
 // 第一个 CUDA 调用 → 返回 0，而不是 3 = cudaErrorInitializationError）。
 // → 我们直连驱动，**必须自己**完成这一步，否则返回值会与官方不同。
 //
-// ⚠ cuInit(0) 是**幂等**的（实测：连续两次调用都返回 0），且官方 runtime 之后
-//   仍然正常工作（实测：cuInit 之后官方 cudaMalloc / cudaSetDevice /
-//   cudaSetDeviceFlags 全部返回 0）→ 无副作用冲突。
-bool EnsureDriverInitialized() {
-  static const bool ok = []() {
-    const DriverIpcP2PApi& api = GetDriverApi();
-    if (!api.ok) {
-      return false;
-    }
-    return api.init(0) == CUDA_SUCCESS;
-  }();
-  return ok;
-}
+// ⚠️ **本文件原来在这里有一个自己的 `EnsureDriverInitialized()`**（只做
+//   `cuInit(0)`）。SA-0039（`T-fix-driver-init-ordering` · ISSUE-0001）把它
+//   **提升成共享工具** `::opencuda::common::EnsureDriverInitialized()`
+//   （`src/common/driver_init.h`）—— 因为实测发现「只 cuInit(0) 不够」：
+//   需要 context 的族（event / stream / graph / memcpy）在只有 cuInit 时
+//   返回 201（CUDA_ERROR_INVALID_CONTEXT），必须再建当前设备的 primary context。
+//   → 逐项实测数据见 `docs/runtime-surface.md` §G。
+//
+// ⚠️ `api.init`（dlsym 出来的 `cuInit`）仍留在 `DriverIpcP2PApi` 里并参与
+//   `api.ok` 的判定 —— **不删**：它保证「驱动连 cuInit 都没有」时我们直接
+//   返回 3，而不是往下走。行为与本批之前**完全一致**。
 
 // ── 设备的主 context（**带缓存**，引用故意不释放）─────────────────────────
 //
@@ -696,7 +695,7 @@ extern "C" cudaError_t cudaIpcGetMemHandle(cudaIpcMemHandle_t* handle, void* dev
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   // 驱动用**整数**地址；runtime 用 void* → 按位转（宽度已 static_assert）。
@@ -730,7 +729,7 @@ extern "C" cudaError_t cudaIpcOpenMemHandle(void** devPtr, cudaIpcMemHandle_t ha
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   if (devPtr == nullptr) {
@@ -764,7 +763,7 @@ extern "C" cudaError_t cudaIpcCloseMemHandle(void* devPtr) {
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   const CUdeviceptr dptr = static_cast<CUdeviceptr>(reinterpret_cast<uintptr_t>(devPtr));
@@ -786,7 +785,7 @@ extern "C" cudaError_t cudaIpcGetEventHandle(cudaIpcEventHandle_t* handle, cudaE
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   CUipcEventHandle local;
@@ -818,7 +817,7 @@ extern "C" cudaError_t cudaIpcOpenEventHandle(cudaEvent_t* event, cudaIpcEventHa
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   if (event == nullptr) {
@@ -854,7 +853,7 @@ extern "C" cudaError_t cudaDeviceCanAccessPeer(int* canAccessPeer, int device, i
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   int local = 0;
@@ -885,7 +884,7 @@ extern "C" cudaError_t cudaDeviceEnablePeerAccess(int peerDevice, unsigned int f
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   // ① peer 的 context：cuDevicePrimaryCtxRetain **顺带**做设备号校验
@@ -916,7 +915,7 @@ extern "C" cudaError_t cudaDeviceDisablePeerAccess(int peerDevice) {
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   // ① peer 的 context（同时做设备号校验 → 101，与官方同序）。
@@ -946,7 +945,7 @@ extern "C" cudaError_t cudaDeviceGetP2PAttribute(int* value, enum cudaDeviceP2PA
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   // 枚举**逐值**核对过（见上面的 static_assert）→ 直接转换。
@@ -970,7 +969,7 @@ extern "C" cudaError_t cudaDeviceGetP2PAtomicCapabilities(unsigned int* capabili
   if (!api.ok) {
     return cudaErrorInitializationError;
   }
-  if (!EnsureDriverInitialized()) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
   // ① 官方实测：这三个条件都返回 1，且**先于**设备校验。
