@@ -83,6 +83,26 @@ def main(argv=None):
                 except ValueError:
                     observed[row["symbol"]] = 0
 
+    # ── 保留人工填写的两列（owner / notes）─────────────────────────────────
+    #
+    # ⚠️ 这两列是**人工维护**的：
+    #   owner = Sub Agent 登记表里的句柄（SA-xxxx）；
+    #   notes = 「这个符号最终为什么还是转发」「行为差异」「待办」等。
+    # AGENTS.md §3.3 / §3.4 要求「转发只保留给少数无法自研的符号，
+    # 且**必须逐个记录原因**」—— 原因就记在这里。
+    #
+    # 生成器每次都会重写整张表 → 若不做「带过来」，这些记录会被**静默清空**。
+    # → 重生成前先读旧表，按 symbol 把 owner/notes 带过来。
+    carried = {}
+    if os.path.exists(args.out):
+        with open(args.out, encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                key = (row.get("library", ""), row.get("symbol", ""))
+                owner = (row.get("owner") or "").strip()
+                notes = (row.get("notes") or "").strip()
+                if owner or notes:
+                    carried[key] = (owner, notes)
+
     rows = []
     summary = []
     for soname, prod_name, stage in CARRIERS:
@@ -107,16 +127,18 @@ def main(argv=None):
                 binding = "missing"
             # 阶段 1 = 我们**已经**接管的（T）；其余按库归属阶段 2/3
             sym_stage = 1 if binding == "T" else stage
+            lib = LIBRARY_LABEL.get(soname, soname)
+            owner, notes = carried.get((lib, sym), ("", ""))
             rows.append({
-                "library": LIBRARY_LABEL.get(soname, soname),
+                "library": lib,
                 "soname": soname,
                 "symbol": sym,
                 "binding": binding,
                 "stage": sym_stage,
                 "observed": "1" if sym in observed else "0",
                 "calls": observed.get(sym, 0),
-                "owner": "",
-                "notes": "",
+                "owner": owner,
+                "notes": notes,
             })
         summary.append((LIBRARY_LABEL.get(soname, soname), len(official),
                         counts["T"], counts["W"], counts["missing"]))
