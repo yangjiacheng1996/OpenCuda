@@ -1391,3 +1391,267 @@ $ nm -D --undefined-only $BUILD_DIR/libcudart.so.13 | grep -icE 'cuStream|cuGrap
 | `src/libcudart/graph/graph_capture_chain.cc` | 8 个入口（自研）+ 驱动 API 的 dlsym + 错误码映射 + 布局 static_assert |
 | `src/libcudart/graph/graph_capture_chain.h` | 内部接口（观测钩子） |
 | `tests/unit/cudart/test_cudart_graph_capture_chain.cc` | 9 个用例（含与官方的逐项比对与捕获链节点比对） |
+
+---
+
+# 第四批 · stream / launch / dispatch / event：「流 / 启动 / 分派 / 事件」这一族（19 个符号）
+
+> 任务：`T-m7-runtime-stream-launch-dispatch-event` · 登记 ID `SA-0036`
+> 分支：`13_0` · 基线：CUDA 13.0 · 落点：`src/libcudart/stream/`
+>
+> **本批的清单是算出来的，不是估出来的** —— 从 `docs/callgraph/full_surface.csv`
+> 按「libcudart 的 `W` ∧ 排除 `_ptsz`/`_ptds` 变体 ∧ 排除图族 ∧ 限这四个族」
+> 精确筛出 **19 个**，且这四个族里**没有遗漏的 `W`**。
+
+## E0. 这一批在解决什么
+
+| 族 | 符号数 | 落点 |
+| --- | --- | --- |
+| stream | 11 | `src/libcudart/stream/stream_launch_dispatch_event.cc` |
+| launch | 3 | 同上 |
+| dispatch | 2 | 同上 |
+| event | 3 | 同上 |
+
+→ **16 个「驱动 API 直通」+ 3 个「转发官方」**（§E3 逐个列了理由）。
+
+## E1. 官方行为实测（2026-12-04 · CUDA 13.0 · RTX 4070 Laptop sm_89）
+
+官方那侧 = **改名副本** `libcudart.so.13.real`（DT_SONAME 已改），
+驱动那侧 = `libcuda.so.1`（130.40）。**未替换任何官方文件。**
+
+> ⚠ **每个场景都在独立子进程里量**（fork+exec）：CUDA 的 context **不跨 fork 继承**
+> → 纯 fork 的话子进程里所有调用都返回 3 `cudaErrorInitializationError`（实测踩过）。
+> ⚠ **printf 的实参求值顺序不确定** → 「出参有没有被写」这类结论必须**先存返回值再比对**
+> （第一轮实测就是在这上面栽的：把 `printf("%d", fn(&out))` 写在一起 → 读到旧值）。
+
+### E1.1 stream 族
+
+| 场景 | 官方 runtime | 驱动 | 我们 |
+| --- | --- | --- | --- |
+| `cudaStreamCreateWithFlags(&s, 0)` | 0 | 0 | 0 |
+| `cudaStreamCreateWithFlags(&s, 1)` | 0 | 0 | 0 |
+| `cudaStreamCreateWithFlags(&s, 2 / 3 / 4 / 8 / 0xFFFFFFFF)` | 1 | 1 | 1 |
+| `cudaStreamCreateWithFlags(NULL, 0)` | 1 | 1 | 1 |
+| `cudaStreamCreateWithPriority(&s, 0, 0)` | 0 | 0 | 0 |
+| `cudaStreamCreateWithPriority(&s, 0, -5)` | 0（优先级 -5） | 0（-5） | 同 |
+| `cudaStreamCreateWithPriority(&s, 0, -100000)` | 0（**钳到 -5**） | 0（-5） | 同 |
+| `cudaStreamCreateWithPriority(&s, 0, 100000)` | 0（**钳到 0**） | 0（0） | 同 |
+| `cudaStreamCreateWithPriority(NULL, 0, 0)` | 1 | 1 | 1 |
+| `cudaStreamGetAttribute(s, 1, &v)` | 0 | 0 | 0 |
+| `cudaStreamGetAttribute(s, 3, &v)` | 0 | 0 | 0 |
+| `cudaStreamGetAttribute(s, 8, &v)` | 0 | 0 | 0 |
+| `cudaStreamGetAttribute(s, 9, &v)` | 0 | 0 | 0 |
+| `cudaStreamGetAttribute(s, 10, &v)` | 0 | 0 | 0 |
+| `cudaStreamGetAttribute(s, 0 / 2 / 4 / 5 / 11 / 12 / 13 / 9999, &v)` | 1 | 1 | 1 |
+| `cudaStreamSetAttribute(s, 1, &v)`（正常窗口） | 0 | 0 | 0 |
+| `cudaStreamSetAttribute(s, 1, &v)`（hitRatio=2.0 / -1.0） | 1 | 1 | 1 |
+| `cudaStreamSetAttribute(s, 1, &v)`（missProp=Persisting） | 1 | 1 | 1 |
+| `cudaStreamSetAttribute(s, 1, &v)`（num_bytes=0 / hitProp=5） | 0 | 0 | 0 |
+| `cudaStreamSetAttribute(s, 9999, &v)` | 1 | 1 | 1 |
+| `cudaStreamCopyAttributes(a, b)` | 0 | 0 | 0 |
+| `cudaStreamCopyAttributes(a, a)` | 0 | 0 | 0 |
+| `cudaStreamCopyAttributes(a, NULL)` | 0 | 0 | 0 |
+| `cudaStreamCopyAttributes(NULL, b)` | 0 | 0 | 0 |
+| `cudaStreamGetDevice(s, &d)` | 0（d=0） | 0（d=0） | 同 |
+| `cudaStreamGetDevice(NULL, &d)`（legacy） | 0（d=0） | 0 | 同 |
+| `cudaStreamGetId(s, &id)` | 0 | 0 | 同 |
+| `cudaStreamGetId(NULL /*legacy*/, &id)` | 0（id=7） | 0（id=7） | 同 |
+| `cudaStreamGetId(s, NULL)` | 1 | 1 | 1 |
+| `cudaStreamGetPriority(s, &p)` | 0（p=0） | 0（p=0） | 同 |
+| `cudaStreamGetPriority(s, NULL)` | 1 | 1 | 1 |
+| `cudaStreamWaitEvent(s, e, 0)` | 0 | 0 | 0 |
+| `cudaStreamWaitEvent(s, e, 1)` | 401 | 401 | 401 |
+| `cudaStreamWaitEvent(s, NULL, 0)` | 400 | 400 | 400 |
+| `cudaStreamWaitEvent(NULL, e, 0)` | 0 | 0 | 0 |
+| `cudaStreamAddCallback(s, cb, ud, 0)` | 0（**回调被调用**） | 0（被调用） | 同 |
+| `cudaStreamAddCallback(s, NULL, ud, 0)` | 1 | 1 | 1 |
+| `cudaStreamAddCallback(s, cb, ud, 1)` | 1 | 1 | 1 |
+| `cudaStreamAttachMemAsync(s, p, 4096, 1 / 2 / 4)` | 0 | 0 | 0 |
+| `cudaStreamAttachMemAsync(s, p, 4096, 3 / 5 / 6 / 8 / 0xFFFFFFFF)` | 1 | 1 | 1 |
+| `cudaStreamAttachMemAsync(s, NULL, 4096, 1)` | 1 | 1 | 1 |
+| `cudaStreamAttachMemAsync(s, NULL, 4096, 0)` | 1（**先判 devPtr**） | 1 | 1 |
+| `cudaStreamAttachMemAsync(s, p, 0, 1)` | 0 | 0 | 0 |
+
+**优先级范围**：runtime 的 `cudaDeviceGetStreamPriorityRange` = least 0 / greatest -5；
+驱动的 `cuCtxGetStreamPriorityRange` = least 0 / greatest -5 → **本机完全一致** → 直传。
+
+### E1.2 launch 族
+
+| 场景 | 官方 | 驱动 | 我们 |
+| --- | --- | --- | --- |
+| `cudaLaunchCooperativeKernel(NULL, …)` | **98** | **400** | 转发 → 98 |
+| `cudaKernelSetAttributeForDevice(NULL, 8, 1024, 0)` | 400 | 400 | 400 |
+| `cudaKernelSetAttributeForDevice(NULL, 99, 1, 0)` | **1** | 400 | **1** |
+| `cudaKernelSetAttributeForDevice(NULL, 0, 0, 0)` | **1** | 400 | **1** |
+| `cudaKernelSetAttributeForDevice(NULL, 8, 1024, 5)` | 400 | 400 | 400 |
+| `cudaLaunchHostFunc(s, fn, ud)` | 0（**fn 被调用**） | 0（被调用） | 同 |
+| `cudaLaunchHostFunc(s, NULL, ud)` | 0（**不校验**） | 0 | 0 |
+
+> 98 = `cudaErrorInvalidDeviceFunction`；400 = `cudaErrorInvalidResourceHandle`；
+> 401 = `cudaErrorIllegalState`；801 = `cudaErrorNotSupported`。
+>
+> ⚠ **`cudaKernelSetAttributeForDevice` 的校验顺序**：官方**先**校验 attr
+> （合法范围 = `cudaFuncAttribute` 枚举的 8..15），**再**碰 kernel；
+> 驱动是**先**碰 kernel → 我们**先**校验 attr → 与官方一致。
+
+### E1.3 dispatch 族
+
+| 场景 | 官方 | 驱动（`cuGetProcAddress_v2`, ver=13000） | 我们 |
+| --- | --- | --- | --- |
+| `cudaGetDriverEntryPoint("cuMemAlloc", &p, 0, &st)` | 0 / st=0 / p≠NULL | 0 / st=0 / **同一个 p** | 同 |
+| `cudaGetDriverEntryPoint("cuMemAlloc_v2", …)` | 0 / st=1 / p=NULL | 0 / st=1 / p=NULL | 同 |
+| `cudaGetDriverEntryPoint("cuNoSuchSymbolAtAll", …)` | 0 / st=1 / p=NULL | 0 / st=1 / p=NULL | 同 |
+| flags = 0 / 1 / 2 | 三档结果**完全相同** | 同 | 同 |
+| `driverStatus == NULL` | 0 | 0 | 0 |
+| `cudaGetExportTable(&t, &零UUID)` | 1 | 1 | 转发 → 1 |
+
+> ⚠ 驱动的 `cuGetProcAddress_v2` 与 runtime 的 `cudaGetDriverEntryPoint`
+> **只差一个「版本号」参数** → 我们传 `CUDART_VERSION`（= 13000，与 runtime 的
+> `cudaVersion` 同值）→ **连返回的函数指针都逐位相同**（实测：两侧给出同一个地址）。
+> ⚠ 基名 `cuGetProcAddress` 是 **v1 ABI** → 必须取 `_v2`。
+
+### E1.4 event 族
+
+| 场景 | 官方 | 驱动 | 我们 |
+| --- | --- | --- | --- |
+| `cudaEventCreateWithFlags(&e, 0 / 1 / 2)` | 0 | 0 | 0 |
+| `cudaEventCreateWithFlags(&e, 4 / 8 / 0xFFFFFFFF)` | 1 | 1 | 1 |
+| `cudaEventCreateWithFlags(NULL, 0)` | 1 | 1 | 1 |
+| `cudaEventRecordWithFlags(e, s, 0)` | 0 | 0 | 0 |
+| `cudaEventRecordWithFlags(e, s, 1)` | 401 | 401 | 401 |
+| `cudaEventRecordWithFlags(e, s, 2 / 4 / 0xFFFFFFFF)` | 1 | 1 | 1 |
+| `cudaEventRecordWithFlags(NULL, s, 0)` | 400 | 400 | 400 |
+| `cudaEventRecordWithFlags(e, NULL, 0)` | 0 | 0 | 0 |
+| `cudaEventCreateFromEGLSync(&e, NULL, 0)` | 801 | — | 转发 → 801 |
+
+> ⚠ **驱动建的事件与 runtime 建的事件可以互相用**（实测：驱动建的事件被官方
+> `cudaEventRecord` 记录 → 0；runtime 建的事件被驱动记录 → 0）→
+> 所以 `cudaEventCreateWithFlags` 走驱动**不会**产生「句柄不兼容」的问题。
+
+## E2. 出参的**写入字节数**：runtime 与驱动**不一样**（唯一的一处字节级差异）
+
+`cudaStreamGetAttribute` 的出参是**联合体** `cudaLaunchAttributeValue`
+（= `cudaStreamAttrValue`），64 字节。实测（出参先填 0xAB，看前多少字节被改）：
+
+| attr | 官方写入字节数 | 驱动写入字节数 |
+| --- | --- | --- |
+| 1（AccessPolicyWindow） | **28** | **32** |
+| 3（SynchronizationPolicy） | 4 | 4 |
+| 8（Priority） | 4 | 4 |
+| 9（MemSyncDomainMap） | 2 | 2 |
+| 10（MemSyncDomain） | 4 | 4 |
+
+→ 官方写的是 `cudaAccessPolicyWindow` 的**内容**
+（base_ptr 8 + num_bytes 8 + hitRatio 4 + hitProp 4 + missProp 4 = **28 字节**），
+**不动**尾部 4 字节填充；驱动写的是 `CUaccessPolicyWindow`（32 字节，含填充）→ **多写 4 字节**。
+Set→Get 回读实测：官方出参第 28..31 字节仍是调用方的 `0xAB`，驱动那里是 `05750000`。
+
+→ **我们必须复刻官方的 28 字节**：**不能**把调用方的缓冲区直接交给驱动。
+做法：用**局部** 64 字节缓冲接住驱动的结果，再**按 attr 逐字段搬**回去
+（搬 5 个字段 = 恰好 28 字节）→ 与官方**逐字节一致**。
+
+## E3. 三个**转发**的符号（**不是**偷懒，是技术上做不到自研）
+
+| 符号 | 理由 |
+| --- | --- |
+| `cudaLaunchCooperativeKernel` | runtime 的 `func` 是**宿主侧符号**（nvcc 生成的 stub），驱动的 `cuLaunchCooperativeKernel` 要的是 **CUfunction**（设备侧句柄）。实测 `libcuda.so.1` **没有** `cuFuncGetHandle` / `cuKernelGetHandle` → **没有任何 driver API 能把前者转成后者**。而且错误码本来就不同（func==NULL → 官方 98 / 驱动 400）→ 直通**必然**产生行为差异。 |
+| `cudaGetExportTable` | 导出表的 **UUID 与表布局都不是公开接口**。NVIDIA 官方论坛的答复（Robert Crovella，2023-07-07）明确说：*"cuGetExportTable is undocumented by NVIDIA"*。实测：官方与驱动在**零 UUID** 下都返回 1 → **没有公开途径**拿到那张表。复刻它 = 逆向（AGENTS.md §7.2 禁止）。 |
+| `cudaEventCreateFromEGLSync` | 实测：`libcuda.so.1`（驱动 130.40）**根本不导出** `cuEventCreateFromEGLSync`（`nm -D` 0 个命中；只有 `cuda_egl_interop.h` 里有它的声明）→ **驱动侧没有可调用的等价物**。 |
+
+> ⚠ 任务书 §8.1 写「`cudaEventCreateWithFlags` → **无驱动等价物**」→
+> **不准确**：驱动的 `cuEventCreate(CUevent*, unsigned int Flags)` **是带 flags 的**
+> （`CU_EVENT_DEFAULT=0` / `BLOCKING_SYNC=1` / `DISABLE_TIMING=2` 与 runtime 逐个同值）
+> → 本批**走驱动直通**。
+> 任务书 §8.1 写「`cudaLaunchCooperativeKernel` 的驱动版**多一个 `void** extra`**」→
+> **不准确**：CUDA 13.0 的 `cuda.h:17913` 里 `cuLaunchCooperativeKernel` **没有** `extra`
+> （`cuLaunchKernel` 才有）→ 本批按 `cuda.h` 的实际原型写。
+
+## E4. 官方**会段错误**的 6 个路径 —— 我们返回错误码，**不崩**
+
+一个库因为参数为空就段错误是**内存安全缺陷**，不是值得复刻的「行为」。
+差分测试若覆盖这些路径，期望值应写「官方崩 / 我们返回 1」。
+
+| 场景 | 官方 | 驱动 | 我们 |
+| --- | --- | --- | --- |
+| `cudaStreamGetAttribute(s, 1, NULL)` | **段错误** | — | 1 |
+| `cudaStreamSetAttribute(s, 1, NULL)` | **段错误** | — | 1 |
+| `cudaStreamGetDevice(s, NULL)` | **段错误** | — | 1 |
+| `cudaStreamAttachMemAsync(s, p, 4096, 0)` | **段错误** | **段错误** | 1 |
+| `cudaGetDriverEntryPoint(NULL, &p, 0, &st)` | **段错误** | — | 1 |
+| `cudaGetDriverEntryPoint(sym, NULL, 0, &st)` | **段错误** | — | 1 |
+
+> ⚠ `cudaStreamAttachMemAsync` 的 flags==0：**驱动也段错误** → 这一条**必须**
+> 由我们挡（不能靠驱动兜底）。合法值只有 1 / 2 / 4。
+> ⚠ `cudaStreamAttachMemAsync` 的**校验顺序**：官方**先**判 devPtr==NULL（返回 1，
+> **不崩**），**再**用 flags 查表 → 我们按同样的顺序挡。
+
+## E5. 默认流的映射（**实测**，不是按文档措辞推断）
+
+runtime 的 stream == 0（`cudaStreamDefault`）在**非 _ptsz 入口**里指的是
+**legacy 默认流** → 必须映射成 `CU_STREAM_LEGACY(0x1)`。
+实测佐证：`cudaStreamGetId(NULL)` → id = **7**，驱动的 `cuStreamGetId(CU_STREAM_LEGACY)`
+→ id = **7**（逐位相同）。
+（与 SA-0032 / SA-0035 的 `TranslateStream` 保持一致。）
+
+⚠ `cudaStreamGetId` 的具体数值（普通流 13 / legacy 7）是**实现定义**的，
+官方与驱动一致，但**跨版本 / 跨进程不保证相同** → 差分测试只能比「两侧相等」，
+不能钉死数值。
+
+## E6. 实现方式：驱动 API 直通
+
+### E6.1 驱动 API 全 dlsym
+
+构建期**绝不**引用 `cuStream*` / `cuLaunch*` / `cuEvent*` / `cuKernel*` /
+`cuGetProcAddress*` —— 那会给产物新增 `NEEDED libcuda.so.1` → 违反 ADR-002
+「产物不得 NEEDED 任何可被替换的库」。
+→ 运行时 `dlopen("libcuda.so.1")`（**库名**，不是绝对路径）+ `dlsym`，进程内只解析一次
+（与 `graph_capture_chain.cc`、`runtime_memcpy_2d3d.cc` 同一套）。
+
+⚠ **版本后缀**：`cuGetProcAddress` 的基名是 **v1 ABI** → 必须取 `cuGetProcAddress_v2`。
+
+### E6.2 布局钉死
+
+`cudaAccessPolicyWindow` ↔ `CUaccessPolicyWindow`、
+`cudaLaunchMemSyncDomainMap` ↔ `CUlaunchMemSyncDomainMap` 是**两组不同的结构体类型**
+→ **逐字段搬** + `static_assert(sizeof/offsetof)` 钉死；
+`cudaLaunchAttributeValue` ↔ `CUlaunchAttributeValue` 是**两个不同的 union 类型**
+→ 按 `attr` 决定搬哪个成员（union 的成员都从偏移 0 开始，逐个赋值会互相覆盖）。
+
+### E6.3 ABI 守卫
+
+19 个入口**逐个**配 `static_assert`：「参数类型 == 官方声明的类型」→
+抄错字段就是**编译错误**，不会变成静默的 ABI 漂移。
+
+⚠ `cudaEventCreateFromEGLSync` 的官方声明在 `cuda_egl_interop.h`，
+但那个头会连带 `#include <EGL/egl.h>`（→ 没装 EGL 开发头的机器上**编译失败**）
+与 `#include "cuda_runtime.h"`（→ C++ 函数模板让 `cudaLaunchCooperativeKernel` /
+`cudaStreamAttachMemAsync` 变成**重载**，`decltype(&::…)` 解析不了）→
+本批**自己声明**它（`EGLSyncKHR` 是 `void *`，见 `EGL/eglext.h:42`）。
+
+## E7. 验证
+
+| # | 观察点 | 结果 |
+| --- | --- | --- |
+| 1 | 单元测试 | **352 通过 / 0 失败 / 2 跳过**（基线 342/0/2 + 本批 10 个用例） |
+| 2 | `nm -D --defined-only` 里这 19 个 | **各一条 `T`**（词边界匹配） |
+| 3 | `generated/opencuda_forwarders_cudart.cc` 里这 19 个 | **各 0 次**（没有弱桩残留） |
+| 4 | `readelf -d` 的 NEEDED | `libstdc++.so.6` / `libgcc_s.so.1` / `libc.so.6` / `ld-linux-x86-64.so.2` → **没有 `libcuda.so.1`** |
+| 5 | `nm -D --undefined-only` 里的驱动符号 | **0 个** |
+| 6 | 差分（PM 跑） | 待跑 |
+
+## E8. 已知差异（**实测记录**）
+
+1. **6 个官方会段错误的入参组合** → 我们返回 `cudaErrorInvalidValue(1)`（§E4）。
+2. **`cudaLaunchCooperativeKernel`** → 转发官方 → 返回码与官方**逐位相同**
+   （含 func==NULL 时的 98）。
+3. **`cudaGetExportTable`** → 转发官方 → 返回码与官方**逐位相同**。
+4. **`cudaEventCreateFromEGLSync`** → 转发官方 → 返回码与官方**逐位相同**。
+5. **其余 16 个** → 驱动直通，**逐项**与官方一致（§E1 的每一行都有实测数据支撑）。
+
+## E9. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/libcudart/stream/stream_launch_dispatch_event.cc` | 19 个入口（16 个驱动直通 + 3 个转发）+ 驱动 API 的 dlsym + 错误码映射 + 布局/ABI static_assert |
+| `src/libcudart/stream/stream_launch_dispatch_event.h` | 内部接口（观测钩子） |
+| `tests/unit/cudart/test_cudart_stream_launch_dispatch_event.cc` | 10 个用例（含与官方的逐项比对、出参逐字节比对、NULL 入参不崩） |

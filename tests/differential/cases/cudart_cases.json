@@ -379,6 +379,462 @@
       ]
     },
     {
+      "id": "runtime.stream_create_with_flags_ok",
+      "symbol": "cudaStreamCreateWithFlags",
+      "title": "stream 族：建流（cudaStreamNonBlocking=1）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0；flags 值 runtime 与驱动**逐个相同**（0/1）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_create_with_flags_bad",
+      "symbol": "cudaStreamCreateWithFlags",
+      "title": "stream 族：建流（flags=2 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**（cudaErrorInvalidValue）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_create_with_priority_clamped",
+      "symbol": "cudaStreamCreateWithPriority",
+      "title": "stream 族：建流（优先级 -100000 越界）→ 0，优先级被**钳位**",
+      "purpose": [
+        "**实测**：官方把越界优先级**钳**到合法范围（least -5 / greatest 0），**返回码仍是 0**。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_get_attribute_ok",
+      "symbol": "cudaStreamGetAttribute",
+      "title": "stream 族：取属性（AccessPolicyWindow=1）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0。",
+        "⚠️ 官方只写 **28** 字节（5 个字段的内容），**不动**尾部 4 字节填充；驱动写满 32 字节 → 直接把调用方缓冲区交给驱动就**多写 4 字节**。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_get_attribute_bad_attr",
+      "symbol": "cudaStreamGetAttribute",
+      "title": "stream 族：取属性（attr=9999 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**（cudaErrorInvalidValue）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_set_attribute_bad_attr",
+      "symbol": "cudaStreamSetAttribute",
+      "title": "stream 族：设属性（attr=9999 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_copy_attributes",
+      "symbol": "cudaStreamCopyAttributes",
+      "title": "stream 族：复制属性（dst, src）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0（`(a,a)` / `(a,NULL)` / `(NULL,b)` 也都是 0）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_get_device",
+      "symbol": "cudaStreamGetDevice",
+      "title": "stream 族：取流所属设备 → 0，device=0",
+      "purpose": [
+        "**实测**：官方返回 0，device=**0**（本机单卡）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "device", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.stream_get_id",
+      "symbol": "cudaStreamGetId",
+      "title": "stream 族：取流 id → 0",
+      "purpose": [
+        "**实测**：官方返回 0。",
+        "⚠️ **id 的数值是实现定义的**（普通流 13 / legacy 7，官方与驱动一致但跨进程不保证相同）→ 这里**只断言 rc**，钉死数值会造成**假红**。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_get_priority",
+      "symbol": "cudaStreamGetPriority",
+      "title": "stream 族：取流优先级 → 0，priority=0",
+      "purpose": [
+        "**实测**：官方返回 0，priority=**0**（本机默认优先级）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "priority", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.stream_wait_event_ok",
+      "symbol": "cudaStreamWaitEvent",
+      "title": "stream 族：等事件（flags=0）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_wait_event_bad_flags",
+      "symbol": "cudaStreamWaitEvent",
+      "title": "stream 族：等事件（flags=1 非法）→ 401",
+      "purpose": [
+        "**实测**：官方返回 **401**（cudaErrorStreamCaptureInvalidation）—— 驱动同值。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 401,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_wait_event_null_event",
+      "symbol": "cudaStreamWaitEvent",
+      "title": "stream 族：等事件（事件句柄为空）→ 400",
+      "purpose": [
+        "**实测**：官方返回 **400**（cudaErrorInvalidResourceHandle）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 400,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_add_callback_null_cb",
+      "symbol": "cudaStreamAddCallback",
+      "title": "stream 族：加回调（回调为空）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。",
+        "⚠️ CUDA 13.0 **仍完整支持**这个（已废弃的）API：官方 rc=0 且**回调确实被调用**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_add_callback_bad_flags",
+      "symbol": "cudaStreamAddCallback",
+      "title": "stream 族：加回调（flags=1 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_attach_mem_async_ok",
+      "symbol": "cudaStreamAttachMemAsync",
+      "title": "stream 族：挂**托管内存**（cudaMemAttachGlobal=1）→ 0",
+      "purpose": [
+        "**实测**：**托管内存**（cudaMallocManaged）+ flags=1 → 官方返回 0。",
+        "⚠️ **必须是托管内存**：设备内存 / 固定页宿主内存 / 可分页宿主内存 → 全部返回 **1**",
+        "（挂的是 managed 内存的 residency，不是普通设备内存）→ 见下一条。",
+        "⚠️ 官方**先判 devPtr == NULL**（返回 1，不崩）**再**崩在 flags 上 → 校验顺序要照抄。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_attach_mem_async_device_mem",
+      "symbol": "cudaStreamAttachMemAsync",
+      "title": "stream 族：挂**设备内存** → 1（与上一条**同一函数、不同内存种类**）",
+      "purpose": [
+        "**实测**：**设备内存**（cudaMalloc）+ flags=1 → 官方返回 **1**。",
+        "→ **只有托管内存能被挂** → 这条把「内存种类决定结果」钉成差分事实。",
+        "（差分的基线自检抓到过这个：探针用设备内存、期望值照抄「托管内存」的表 → 官方返 1 → FAIL。）"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.stream_attach_mem_async_bad_flags",
+      "symbol": "cudaStreamAttachMemAsync",
+      "title": "stream 族：挂内存（flags=3 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。",
+        "⚠️ 官方**先判 devPtr == NULL**（返回 1，不崩）**再**崩在 flags 上 → 校验顺序要照抄。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.launch_cooperative_kernel_null_func",
+      "symbol": "cudaLaunchCooperativeKernel",
+      "title": "launch 族：协作式启动（func 为空）→ 98",
+      "purpose": [
+        "**实测**：官方返回 **98**（cudaErrorInvalidDeviceFunction）。",
+        "⚠️ 这个符号是**转发**的：runtime 的 func 是**宿主侧符号**，驱动的 cuLaunchCooperativeKernel 要 **CUfunction**，而 libcuda **没有**任何「宿主符号 → CUfunction」的转换 API → 自研不可能；转发 = 与官方**逐位一致**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 98,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.kernel_set_attribute_for_device_null_kernel",
+      "symbol": "cudaKernelSetAttributeForDevice",
+      "title": "launch 族：给 kernel 设属性（kernel 句柄为空）→ 400",
+      "purpose": [
+        "**实测**：官方返回 **400**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 400,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.kernel_set_attribute_for_device_bad_attr",
+      "symbol": "cudaKernelSetAttributeForDevice",
+      "title": "launch 族：给 kernel 设属性（attr=99 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。",
+        "⚠️ **官方先校验 attr**（不合法 → 1），驱动是**先碰 kernel**（NULL → 400）→ 官方与驱动的错误码**不同** → 必须**先校验 attr**才能与官方一致。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.launch_host_func_ok",
+      "symbol": "cudaLaunchHostFunc",
+      "title": "launch 族：把 host 函数排进流 → 0",
+      "purpose": [
+        "**实测**：官方返回 0（函数**被排进流**，不在本进程立刻跑）。",
+        "⚠️ host 函数是**异步**的 → 这里只断言返回值；「回调确实被调用」由单元测试覆盖。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.get_driver_entry_point_found",
+      "symbol": "cudaGetDriverEntryPoint",
+      "title": "dispatch 族：取驱动入口（存在的符号）→ 0 / status=0 / 指针非空",
+      "purpose": [
+        "**实测**：官方返回 0、status=**0**、指针非空；**官方与驱动返回的是同一个指针地址**。",
+        "⚠️ 驱动符号必须是 **cuGetProcAddress_v2**（基名是 v1 ABI）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "status", "kind": "numeric" },
+        { "name": "ptr_nonnull", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.get_driver_entry_point_not_found",
+      "symbol": "cudaGetDriverEntryPoint",
+      "title": "dispatch 族：取驱动入口（不存在的符号）→ **0** / status=1 / 指针为空",
+      "purpose": [
+        "**实测**：官方**返回码是 0**（不是错误）——「符号没找到」是通过 `driverStatus` 表达的（cudaDriverEntryPointSymbolNotFound = 1）。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "status", "kind": "numeric" },
+        { "name": "ptr_null", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.get_export_table_zero_uuid",
+      "symbol": "cudaGetExportTable",
+      "title": "dispatch 族：取导出表（零 UUID）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**（cudaErrorInvalidValue）——零 UUID 不是有效 UUID。",
+        "⚠️ 这个符号是**转发**的：导出表的 UUID 与布局**都不是公开接口**（NVIDIA 官方论坛明确答复 cuGetExportTable is undocumented）→ 复刻 = 逆向。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.event_create_with_flags_ok",
+      "symbol": "cudaEventCreateWithFlags",
+      "title": "event 族：建带 flags 的事件（cudaEventDisableTiming=2）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0。",
+        "⚠️ 驱动的 `cuEventCreate` **也带 flags**（值逐个相同）→ 本批走**驱动直通**，不是只转发。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.event_create_with_flags_bad",
+      "symbol": "cudaEventCreateWithFlags",
+      "title": "event 族：建带 flags 的事件（flags=4 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.event_record_with_flags_ok",
+      "symbol": "cudaEventRecordWithFlags",
+      "title": "event 族：带 flags 记录事件（flags=0）→ 0",
+      "purpose": [
+        "**实测**：官方返回 0。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.event_record_with_flags_bad",
+      "symbol": "cudaEventRecordWithFlags",
+      "title": "event 族：带 flags 记录事件（flags=2 非法）→ 1",
+      "purpose": [
+        "**实测**：官方返回 **1**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.event_record_with_flags_null_event",
+      "symbol": "cudaEventRecordWithFlags",
+      "title": "event 族：带 flags 记录事件（事件句柄为空）→ 400",
+      "purpose": [
+        "**实测**：官方返回 **400**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 400,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.event_create_from_egl_sync_null",
+      "symbol": "cudaEventCreateFromEGLSync",
+      "title": "event 族：从 EGL sync 建事件（eglSync 为空）→ 801",
+      "purpose": [
+        "**实测**：官方返回 **801**（cudaErrorInvalidResourceHandle）。",
+        "⚠️ 这个符号是**转发**的：**libcuda.so.1 根本不导出** cuEventCreateFromEGLSync → 驱动侧没有可调用的等价物 → 只能转发（与官方**逐位一致**）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 801,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
       "id": "runtime.graph_begin_capture_legacy",
       "symbol": "cudaStreamBeginCapture",
       "title": "Graph 捕获链：legacy 默认流不可捕获 → 900",

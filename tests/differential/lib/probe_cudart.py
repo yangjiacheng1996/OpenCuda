@@ -1024,6 +1024,537 @@ def case_graph_capture_chain_memcpy_node(api: Api) -> List[Tuple[str, str, Any]]
         api.cudaFree()(dev)
 
 
+# ── stream / launch / dispatch / event（SA-0036）────────────────────────────
+#
+# ⚠️ 官方在 6 个 NULL/非法入参上**段错误**（GetAttribute/SetAttribute 的 value=NULL、
+#    GetDevice 的 device=NULL、AttachMemAsync 的 flags==0、GetDriverEntryPoint 的
+#    symbol/funcPtr=NULL）→ 刻意**不写进差分**（整个探针进程会崩）。
+#    那几条由单元测试覆盖（我们返回 1，不崩 —— 有意的差异，见 registry）。
+#
+# ⚠️ `cudaStreamGetId` 的**数值是实现定义的**（普通流 13 / legacy 7）→
+#    差分**只比 rc**，不钉死数值。
+
+
+# 合规的回调占位：签名必须是 `void (*)(CUstream stream, CUresult status, void *userData)`
+# ⚠️ **绝不能**拿 `ctypes.pythonapi.Py_IncRef` 之类的当回调指针 ——
+#    驱动会按上面的签名去调它，而 Py_IncRef 的原型是 `PyObject*(PyObject*)`
+#    → 它会把 CUstream 当 PyObject* 递增引用计数 → **破坏 Python 堆状态**。
+_HOST_FN = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p)
+
+
+def _host_fn():
+    """返回一个合规的 host 回调（**空实现**，什么都不做）。
+
+    必须保留引用 → 挂在模块级列表上，否则会被 GC 掉 → 驱动回调时崩。
+    """
+    def _noop(stream, status, user_data):
+        return None
+
+    cb = _HOST_FN(_noop)
+    _HOST_FN_KEEP.append(cb)
+    return ctypes.cast(cb, ctypes.c_void_p)
+
+
+_HOST_FN_KEEP = []
+
+
+class _Dim3(ctypes.Structure):
+    """`dim3`（3 个 unsigned int，按值传）。"""
+    _fields_ = [("x", ctypes.c_uint), ("y", ctypes.c_uint), ("z", ctypes.c_uint)]
+
+
+def _mk_stream(api: Api):
+    fn = api.fn("cudaStreamCreate", [ctypes.POINTER(ctypes.c_void_p)], ctypes.c_int)
+    stream = ctypes.c_void_p()
+    rc = fn(ctypes.byref(stream))
+    return stream, rc
+
+
+def _mk_event(api: Api):
+    fn = api.fn("cudaEventCreate", [ctypes.POINTER(ctypes.c_void_p)], ctypes.c_int)
+    ev = ctypes.c_void_p()
+    rc = fn(ctypes.byref(ev))
+    return ev, rc
+
+
+def case_stream_create_with_flags_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking=1) → **0**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaStreamCreateWithFlags",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint], ctypes.c_int)
+    stream = ctypes.c_void_p()
+    rc = fn(ctypes.byref(stream), 1)
+    try:
+        return [err("rc", rc)]
+    finally:
+        if stream.value:
+            api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_create_with_flags_bad(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamCreateWithFlags(&s, 2) → **1**（flags 非法）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaStreamCreateWithFlags",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint], ctypes.c_int)
+    stream = ctypes.c_void_p()
+    rc = fn(ctypes.byref(stream), 2)
+    try:
+        return [err("rc", rc)]
+    finally:
+        if stream.value:
+            api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_create_with_priority_clamped(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamCreateWithPriority(&s, 0, -100000) → **0**（优先级被**钳位**）。
+
+    **实测**：官方把越界优先级钳到合法范围（least -5 / greatest 0）→ rc 仍是 0。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaStreamCreateWithPriority",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint, ctypes.c_int], ctypes.c_int)
+    stream = ctypes.c_void_p()
+    rc = fn(ctypes.byref(stream), 0, -100000)
+    try:
+        return [err("rc", rc)]
+    finally:
+        if stream.value:
+            api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_get_attribute_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetAttribute(s, cudaStreamAttributeAccessPolicyWindow=1, &v) → **0**。"""
+    api.clear_last_error()
+    stream, create_rc = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamGetAttribute",
+                    [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+        value = (ctypes.c_byte * 64)()
+        rc = fn(stream, 1, ctypes.byref(value))
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_get_attribute_bad_attr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetAttribute(s, 9999, &v) → **1**（attr 非法）。"""
+    api.clear_last_error()
+    stream, create_rc = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamGetAttribute",
+                    [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+        value = (ctypes.c_byte * 64)()
+        rc = fn(stream, 9999, ctypes.byref(value))
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_set_attribute_bad_attr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamSetAttribute(s, 9999, &v) → **1**。"""
+    api.clear_last_error()
+    stream, create_rc = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamSetAttribute",
+                    [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+        value = (ctypes.c_byte * 64)()
+        rc = fn(stream, 9999, ctypes.byref(value))
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_copy_attributes(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamCopyAttributes(dst, src) → **0**。"""
+    api.clear_last_error()
+    dst, rc1 = _mk_stream(api)
+    src, rc2 = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamCopyAttributes", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+        rc = fn(dst, src)
+        return [err("rc", rc)]
+    finally:
+        for s in (dst, src):
+            if s.value:
+                api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(s)
+
+
+def case_stream_get_device(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetDevice(s, &d) → **0**，d=**0**。"""
+    api.clear_last_error()
+    stream, create_rc = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamGetDevice",
+                    [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)], ctypes.c_int)
+        dev = ctypes.c_int(-1)
+        rc = fn(stream, ctypes.byref(dev))
+        return [err("rc", rc), num("device", dev.value)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_get_id(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetId(s, &id) → **0**。
+
+    ⚠️ **只比 rc**：id 的**数值是实现定义的**（官方与驱动一致，但跨进程不保证相同）
+    → 钉死数值会造成**假红**。
+    """
+    api.clear_last_error()
+    stream, create_rc = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamGetId",
+                    [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64)], ctypes.c_int)
+        sid = ctypes.c_uint64(0)
+        rc = fn(stream, ctypes.byref(sid))
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_get_priority(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetPriority(s, &p) → **0**，p=**0**。"""
+    api.clear_last_error()
+    stream, create_rc = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamGetPriority",
+                    [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)], ctypes.c_int)
+        prio = ctypes.c_int(-99)
+        rc = fn(stream, ctypes.byref(prio))
+        return [err("rc", rc), num("priority", prio.value)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_wait_event_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamWaitEvent(s, e, 0) → **0**。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    ev, _ = _mk_event(api)
+    try:
+        fn = api.fn("cudaStreamWaitEvent",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+        rc = fn(stream, ev, 0)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaEventDestroy", [ctypes.c_void_p], ctypes.c_int)(ev)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_wait_event_bad_flags(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamWaitEvent(s, e, 1) → **401**（flags 非法）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    ev, _ = _mk_event(api)
+    try:
+        fn = api.fn("cudaStreamWaitEvent",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+        rc = fn(stream, ev, 1)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaEventDestroy", [ctypes.c_void_p], ctypes.c_int)(ev)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_wait_event_null_event(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamWaitEvent(s, NULL, 0) → **400**（空事件句柄）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamWaitEvent",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+        rc = fn(stream, None, 0)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_add_callback_null_cb(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamAddCallback(s, NULL, ud, 0) → **1**。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamAddCallback",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint],
+                    ctypes.c_int)
+        rc = fn(stream, None, None, 0)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_add_callback_bad_flags(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamAddCallback(s, cb, ud, 1) → **1**（flags 非法）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaStreamAddCallback",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint],
+                    ctypes.c_int)
+        # 用一个**合规**的回调指针，flags 才是被测的那一项
+        rc = fn(stream, _host_fn(), None, 1)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_attach_mem_async_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamAttachMemAsync(s, **托管内存**, 4096, cudaMemAttachGlobal=1) → **0**。
+
+    ⚠️ **必须是托管内存**（`cudaMallocManaged`）—— 实测：
+    托管内存 → 0；**设备内存 / 固定页宿主内存 / 可分页宿主内存 → 1**。
+    （挂的是 managed 内存的 residency，不是普通设备内存。）
+    """
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    mem = ctypes.c_void_p()
+    alloc_rc = api.fn("cudaMallocManaged",
+                      [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint],
+                      ctypes.c_int)(ctypes.byref(mem), ctypes.c_size_t(4096), 1)
+    try:
+        fn = api.fn("cudaStreamAttachMemAsync",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint],
+                    ctypes.c_int)
+        rc = fn(stream, mem, 4096, 1)
+        return [err("rc", rc)]
+    finally:
+        if mem.value:
+            api.cudaFree()(mem)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_attach_mem_async_device_mem(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamAttachMemAsync(s, **设备内存**, 4096, 1) → **1**。
+
+    ⚠️ 与上一条**同一函数、不同内存种类** → 结果不同：
+    **只有托管内存能被挂** → 这条把「内存种类决定结果」钉成差分事实。
+    """
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    dev = ctypes.c_void_p()
+    malloc_rc = api.cudaMalloc()(ctypes.byref(dev), ctypes.c_size_t(4096))
+    try:
+        fn = api.fn("cudaStreamAttachMemAsync",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint],
+                    ctypes.c_int)
+        rc = fn(stream, dev, 4096, 1)
+        return [err("rc", rc)]
+    finally:
+        if dev.value:
+            api.cudaFree()(dev)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_stream_attach_mem_async_bad_flags(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamAttachMemAsync(s, p, 4096, 3) → **1**（flags 非法）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    dev = ctypes.c_void_p()
+    malloc_rc = api.cudaMalloc()(ctypes.byref(dev), ctypes.c_size_t(4096))
+    try:
+        fn = api.fn("cudaStreamAttachMemAsync",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint],
+                    ctypes.c_int)
+        rc = fn(stream, dev, 4096, 3)
+        return [err("rc", rc)]
+    finally:
+        if dev.value:
+            api.cudaFree()(dev)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_launch_cooperative_kernel_null_func(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaLaunchCooperativeKernel(NULL, …) → **98**。
+
+    ⚠️ 这个符号是**转发**的（runtime 的 func 是宿主符号，驱动要 CUfunction，
+    且 libcuda 没有「宿主符号 → CUfunction」的转换 API）→ 与官方**逐位一致**。
+    """
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn(
+            "cudaLaunchCooperativeKernel",
+            [ctypes.c_void_p, _Dim3, _Dim3, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p],
+            ctypes.c_int)
+        grid = _Dim3(1, 1, 1)
+        block = _Dim3(1, 1, 1)
+        rc = fn(None, grid, block, None, 0, stream)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_kernel_set_attribute_for_device_null_kernel(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaKernelSetAttributeForDevice(NULL, 8, 1024, 0) → **400**（空 kernel 句柄）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaKernelSetAttributeForDevice",
+                [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 8, 1024, 0)
+    return [err("rc", rc)]
+
+
+def case_kernel_set_attribute_for_device_bad_attr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaKernelSetAttributeForDevice(NULL, 99, 1, 0) → **1**。
+
+    ⚠️ **官方先校验 attr**（不合法 → 1），驱动是**先碰 kernel**（NULL → 400）
+    → 官方与驱动的错误码**不同** → 我们必须**先校验 attr**才能与官方一致。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaKernelSetAttributeForDevice",
+                [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int], ctypes.c_int)
+    rc = fn(None, 99, 1, 0)
+    return [err("rc", rc)]
+
+
+def case_launch_host_func_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaLaunchHostFunc(s, fn, ud) → **0**（函数**被排进流**，不在本进程立刻跑）。
+
+    ⚠️ host 函数是**异步**的 → 这里只断言返回值；「回调确实被调用」由单元测试覆盖。
+    """
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaLaunchHostFunc",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+        rc = fn(stream, _host_fn(), None)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamSynchronize", [ctypes.c_void_p], ctypes.c_int)(stream)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_get_driver_entry_point_found(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGetDriverEntryPoint("cuMemAlloc", &p, flags=0, &status) → **0** / status=**0**。
+
+    ⚠️ 官方与驱动返回的是**同一个指针地址**（实测逐位相同）。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaGetDriverEntryPoint",
+                [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint64,
+                 ctypes.POINTER(ctypes.c_int)], ctypes.c_int)
+    ptr = ctypes.c_void_p()
+    status = ctypes.c_int(-1)
+    rc = fn(b"cuMemAlloc", ctypes.byref(ptr), 0, ctypes.byref(status))
+    return [err("rc", rc), num("status", status.value),
+            num("ptr_nonnull", 1 if ptr.value else 0)]
+
+
+def case_get_driver_entry_point_not_found(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGetDriverEntryPoint("cuNoSuchSymbolAtAll", …) → **0** / status=**1** / 指针为空。
+
+    ⚠️ 注意：**返回码是 0**（不是错误）—— 「符号没找到」是通过 `driverStatus` 表达的。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaGetDriverEntryPoint",
+                [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint64,
+                 ctypes.POINTER(ctypes.c_int)], ctypes.c_int)
+    ptr = ctypes.c_void_p(0xDEADBEEF)
+    status = ctypes.c_int(-1)
+    rc = fn(b"cuNoSuchSymbolAtAll", ctypes.byref(ptr), 0, ctypes.byref(status))
+    return [err("rc", rc), num("status", status.value),
+            num("ptr_null", 1 if not ptr.value else 0)]
+
+
+def case_get_export_table_zero_uuid(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaGetExportTable(&t, 零 UUID) → **1**。
+
+    ⚠️ 这个符号是**转发**的（导出表的 UUID 与布局**都不是公开接口**
+    → NVIDIA 官方论坛明确说 cuGetExportTable is undocumented → 复刻 = 逆向）。
+    → 与官方**逐位一致**。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaGetExportTable",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p], ctypes.c_int)
+    table = ctypes.c_void_p(0xDEADBEEF)
+    uuid = (ctypes.c_byte * 16)()
+    rc = fn(ctypes.byref(table), ctypes.byref(uuid))
+    return [err("rc", rc)]
+
+
+def case_event_create_with_flags_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaEventCreateWithFlags(&e, cudaEventDisableTiming=2) → **0**。"""
+    api.clear_last_error()
+    fn = api.fn("cudaEventCreateWithFlags",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint], ctypes.c_int)
+    ev = ctypes.c_void_p()
+    rc = fn(ctypes.byref(ev), 2)
+    try:
+        return [err("rc", rc)]
+    finally:
+        if ev.value:
+            api.fn("cudaEventDestroy", [ctypes.c_void_p], ctypes.c_int)(ev)
+
+
+def case_event_create_with_flags_bad(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaEventCreateWithFlags(&e, 4) → **1**（flags 非法）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaEventCreateWithFlags",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint], ctypes.c_int)
+    ev = ctypes.c_void_p()
+    rc = fn(ctypes.byref(ev), 4)
+    try:
+        return [err("rc", rc)]
+    finally:
+        if ev.value:
+            api.fn("cudaEventDestroy", [ctypes.c_void_p], ctypes.c_int)(ev)
+
+
+def case_event_record_with_flags_ok(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaEventRecordWithFlags(e, s, 0) → **0**。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    ev, _ = _mk_event(api)
+    try:
+        fn = api.fn("cudaEventRecordWithFlags",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+        rc = fn(ev, stream, 0)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaEventDestroy", [ctypes.c_void_p], ctypes.c_int)(ev)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_event_record_with_flags_bad(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaEventRecordWithFlags(e, s, 2) → **1**（flags 非法）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    ev, _ = _mk_event(api)
+    try:
+        fn = api.fn("cudaEventRecordWithFlags",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+        rc = fn(ev, stream, 2)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaEventDestroy", [ctypes.c_void_p], ctypes.c_int)(ev)
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_event_record_with_flags_null_event(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaEventRecordWithFlags(NULL, s, 0) → **400**（空事件句柄）。"""
+    api.clear_last_error()
+    stream, _ = _mk_stream(api)
+    try:
+        fn = api.fn("cudaEventRecordWithFlags",
+                    [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+        rc = fn(None, stream, 0)
+        return [err("rc", rc)]
+    finally:
+        api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)(stream)
+
+
+def case_event_create_from_egl_sync_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaEventCreateFromEGLSync(&e, NULL, 0) → **801**。
+
+    ⚠️ 这个符号是**转发**的（**libcuda.so.1 根本不导出** `cuEventCreateFromEGLSync`
+    → 驱动侧没有可调用的等价物）→ 与官方**逐位一致**。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaEventCreateFromEGLSync",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint], ctypes.c_int)
+    ev = ctypes.c_void_p()
+    rc = fn(ctypes.byref(ev), None, 0)
+    return [err("rc", rc)]
+
+
 def case_memcpy2d_h2h(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaMemcpy2D：宿主→宿主，kind=H2H(=0) → rc=0，且**拷贝的字节**逐字节相同。
 
@@ -1268,6 +1799,38 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.ptsz_stream_query": case_ptsz_stream_query,
     # CUDA Graph 捕获链（SA-0035）
     "runtime.graph_begin_capture_legacy": case_graph_begin_capture_legacy,
+    # stream / launch / dispatch / event（SA-0036）
+    "runtime.stream_create_with_flags_ok": case_stream_create_with_flags_ok,
+    "runtime.stream_create_with_flags_bad": case_stream_create_with_flags_bad,
+    "runtime.stream_create_with_priority_clamped": case_stream_create_with_priority_clamped,
+    "runtime.stream_get_attribute_ok": case_stream_get_attribute_ok,
+    "runtime.stream_get_attribute_bad_attr": case_stream_get_attribute_bad_attr,
+    "runtime.stream_set_attribute_bad_attr": case_stream_set_attribute_bad_attr,
+    "runtime.stream_copy_attributes": case_stream_copy_attributes,
+    "runtime.stream_get_device": case_stream_get_device,
+    "runtime.stream_get_id": case_stream_get_id,
+    "runtime.stream_get_priority": case_stream_get_priority,
+    "runtime.stream_wait_event_ok": case_stream_wait_event_ok,
+    "runtime.stream_wait_event_bad_flags": case_stream_wait_event_bad_flags,
+    "runtime.stream_wait_event_null_event": case_stream_wait_event_null_event,
+    "runtime.stream_add_callback_null_cb": case_stream_add_callback_null_cb,
+    "runtime.stream_add_callback_bad_flags": case_stream_add_callback_bad_flags,
+    "runtime.stream_attach_mem_async_ok": case_stream_attach_mem_async_ok,
+    "runtime.stream_attach_mem_async_device_mem": case_stream_attach_mem_async_device_mem,
+    "runtime.stream_attach_mem_async_bad_flags": case_stream_attach_mem_async_bad_flags,
+    "runtime.launch_cooperative_kernel_null_func": case_launch_cooperative_kernel_null_func,
+    "runtime.kernel_set_attribute_for_device_null_kernel": case_kernel_set_attribute_for_device_null_kernel,
+    "runtime.kernel_set_attribute_for_device_bad_attr": case_kernel_set_attribute_for_device_bad_attr,
+    "runtime.launch_host_func_ok": case_launch_host_func_ok,
+    "runtime.get_driver_entry_point_found": case_get_driver_entry_point_found,
+    "runtime.get_driver_entry_point_not_found": case_get_driver_entry_point_not_found,
+    "runtime.get_export_table_zero_uuid": case_get_export_table_zero_uuid,
+    "runtime.event_create_with_flags_ok": case_event_create_with_flags_ok,
+    "runtime.event_create_with_flags_bad": case_event_create_with_flags_bad,
+    "runtime.event_record_with_flags_ok": case_event_record_with_flags_ok,
+    "runtime.event_record_with_flags_bad": case_event_record_with_flags_bad,
+    "runtime.event_record_with_flags_null_event": case_event_record_with_flags_null_event,
+    "runtime.event_create_from_egl_sync_null": case_event_create_from_egl_sync_null,
     "runtime.graph_begin_capture_bad_mode": case_graph_begin_capture_bad_mode,
     "runtime.graph_end_capture_not_capturing": case_graph_end_capture_not_capturing,
     "runtime.graph_capture_info_status_only": case_graph_capture_info_status_only,
