@@ -837,15 +837,17 @@
     {
       "id": "runtime.ipc_get_mem_handle_null_ptr",
       "symbol": "cudaIpcGetMemHandle",
-      "title": "IPC：取显存句柄（指针为空）→ 1",
+      "title": "IPC：取显存句柄（指针为空）→ 1，且**不写**出参",
       "purpose": [
-        "**实测**：官方返回 **1**（cudaErrorInvalidValue）。"
+        "**实测**：官方返回 **1**（cudaErrorInvalidValue），且句柄**保持调用方的原值**",
+        "（预置 64 字节哨兵值 0xAB → 整块都没被改写）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": ["error_code", "edge_case", "failure", "data"],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        { "name": "rc", "kind": "error_code" },
+        { "name": "handle_untouched", "kind": "numeric" }
       ]
     },
     {
