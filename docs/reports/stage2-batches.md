@@ -112,7 +112,9 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | **E2c** UVM / 批量 | `SA-0042` | 13 | 🟡 **在途** | `cudaMemAdvise` `cudaMemPrefetch{,Batch}Async` `cudaMemDiscard{,AndPrefetch}BatchAsync` `cudaMemRangeGetAttribute(s)` `cudaMemcpyBatchAsync` + 5 个 `_ptsz` |
 | **E2d** `_ptsz` 收口 + 符号拷贝 + peer | `SA-0043` | 15 | 🟡 **在途** | mempool / memset / array 拷贝的 `_ptsz` · `cudaMemcpy{To,From}SymbolAsync(+_ptsz)` · `cudaMemcpyPeer(Async)` |
 | **E2e** 修 `ISSUE-0002`（校验顺序） | `SA-0044` | 5（已 `T`） | ⚪ **待发** | 只改 5 个入口的校验顺序（官方 **21** / 我们 **400**） |
-| **E3** device 22 | 待发 | 22 | ⚪ | 拆两批 |
+| **E3a** device 的 limit/cache/flags/PCI/指针属性 | `SA-0045` | 12 | ⚪ **待发**（任务书已写好） | `cudaDevice{Get,Set}Limit` `cudaDevice{Get,Set}CacheConfig` `cudaDevice{Get,Set}SharedMemConfig` `cudaGet/SetDeviceFlags` `cudaInitDevice` `cudaDeviceGetPCIBusId` `cudaDeviceGetByPCIBusId` `cudaPointerGetAttributes` |
+| **E3p** `cudaGetDeviceProperties` + `cudaChooseDevice` | `SA-0046` | 2 | ⚪ **待发**（任务书已写好） | **工作量最大的一批**：`cudaDeviceProp` 上百字段逐个填 + 逐字段与官方比对；框架启动必读 |
+| **E3m** device 零散能力 + 「驱动没导出」的那几个 | `SA-0047` | 11 | ⚪ **待发**（等 SA-0043 的 B 组结论） | 6 个自研（纹理宽度 / 图显存属性 / 原子能力 / NvSciSync）+ 5 个**显式转发并记录原因** |
 | **E4** 外部内存/信号量 8 + 指针属性 4 + host 2 | 待发 | 14 | ⚪ | — |
 | **E5** library 8 + array/纹理 7 | 待发 | 15 | ⚪ | — |
 | **A** 图族 102 | 待发 | 102 | ⚪ | 拆 A1/A2/A3 |
@@ -123,6 +125,19 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 > （**不共用** `docs/runtime-surface.md`，否则三个 Agent 改同一个文件必冲突）；
 > ③ GPU 单测用 `flock /tmp/opencuda-gpu.lock` 串行化 —— **不靠 Agent 之间通信**（守住 R2），
 > 也**不**替换官方库（守住 R5/R7/R8）。
+
+**写 E3 任务书时取证到的驱动事实**（`nm -D /usr/lib/wsl/lib/libcuda.so.1` + `cuda.h` 行号）：
+
+| 事实 | 影响 |
+| --- | --- |
+| **驱动侧没有 `cuDeviceGetLimit` / `cuDeviceSetLimit` / `cuDeviceGetCacheConfig` / `cuDeviceGetSharedMemConfig`** —— 只有 **context 级**的 `cuCtxGetLimit` / `cuCtxSetLimit` / `cuCtxGetCacheConfig` / `cuCtxSetCacheConfig` / `cuCtxGet|SetSharedMemConfig`（后两个驱动侧也标了 `__CUDA_DEPRECATED`） | runtime 是 **device 级**、驱动是 **context 级** → **语义不对等**，与 §3 第 14 条（peer）同一类坑 → 必须实测「查的是哪个 context」 |
+| `cuCtxGetLimit(size_t*, CUlimit)` 与 `cuCtxSetLimit(CUlimit, size_t)` **参数顺序相反** | 抄错就是静默错位 → 单测要覆盖 |
+| `CUlimit` 有 **10** 个成员（`0x00..0x09` + `CU_LIMIT_MAX`），**`cudaLimit` 只有 7 个**（`0x00..0x06`），且 `0x07/0x08/0x09`（`SHMEM_SIZE` / `CIG_ENABLED` / `CIG_SHMEM_FALLBACK_ENABLED`）**只能查不能设** | 越界与「只读 limit 去 set」的返回码必须实测 |
+| **没有** `cuChooseDevice` | `cudaChooseDevice` 只能**自己按 `cudaDeviceProp` 比较** → 必须与 `cudaGetDeviceProperties` **同批**做 |
+| **没有** `cuDeviceFlushGPUDirectRDMAWrites`、**没有** `cuDeviceRegister/UnregisterAsyncNotification` | 只能**显式转发 + 记录原因**（AGENTS.md §3.4 第 5 条） |
+| `cuDeviceGetProperties` 存在但 **`__CUDA_DEPRECATED`** 且填的是老结构 `CUdevprop` | **不能**用它做 `cudaGetDeviceProperties` → 主路径是 **`cuDeviceGetAttribute`**（`cuda.h` 里 265 个 `CU_DEVICE_ATTRIBUTE_*`）+ `cuDeviceGetUuid_v2` + `cuDeviceGetName` |
+| `struct cudaPointerAttributes` 在 **`cuda_runtime_api.h:8397`**（**不在** `driver_types.h`） | 布局靠 `static_assert` 钉死，别按 CUDA 11 的记忆写 |
+
 
 ### 4.2 供应商与闸门（2026-12-04 起）
 
