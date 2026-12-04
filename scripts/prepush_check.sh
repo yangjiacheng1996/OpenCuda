@@ -158,6 +158,7 @@ docs/adr/ADR-006-全量实现的三阶段路线与矩阵口径.md \
 docs/adr/ADR-007-承载清单数据化.md \
 docs/versions/manifest.lock docs/versions/carriers.toml \
 tools/forward/carriers.py \
+tools/coverage/full_surface.py \
 scripts/setup_env.sh scripts/run_all.sh scripts/run_container.sh \
 scripts/new_version_branch.sh scripts/build.sh scripts/integration.sh \
 scripts/prepush_check.sh scripts/accept_m2_gemm.sh \

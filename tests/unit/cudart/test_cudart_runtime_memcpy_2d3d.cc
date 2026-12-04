@@ -614,6 +614,16 @@ TEST(RuntimeMemcpy2D3D, Memcpy2DArrayVariantsMatchOfficialExactly) {
   std::vector<unsigned char> host(row_bytes * rows, 0);
   FillPattern(host.data(), host.size(), 29);
 
+  // ⚠️ **array 的内存不保证是零，而且驱动会复用已释放的 array**（SA-0034 实测踩到）：
+  //    别的用例往 array 写过 pattern 再释放 → 驱动把那块内存复用给我们 →
+  //    我们与官方拿到的是**两份内容不同**的旧数据 → 比对整个 array 时失败（实测差 669 字节）。
+  // → 分配后**立刻清零**（让「没被拷贝覆盖」的区域两边都是 0），
+  //   释放前**再清零**（不给后来者留脏数据）。
+  const size_t array_bytes = row_bytes * rows;
+  for (cudaArray_t a : {our_array, official_array, our_array2, official_array2}) {
+    helpers.memset_fn(a, 0, array_bytes);
+  }
+
   // ① ToArray：宿主 → array
   {
     const size_t width = 16;   // 字节

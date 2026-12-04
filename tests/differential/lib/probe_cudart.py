@@ -585,6 +585,156 @@ def _memcpy2d_fn(api: Api):
     )
 
 
+def _pt_stream_probe(api: Api, name: str, argtypes, args, expect):
+    """跑一个「默认流变体」并返回 rc（只测返回值；流语义由单元测试覆盖）。"""
+    api.clear_last_error()
+    fn = api.fn(name, argtypes, ctypes.c_int)
+    return fn(*args)
+
+
+def case_ptsz_stream_query(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamQuery_ptsz(0) → 0（默认流空闲）。
+
+    ⚠️ 基名 cudaStreamQuery(0) 在 legacy 有活时返回 600(NotReady)，而 `_ptsz` 把默认流
+    解释成 per-thread → 语义**不同**（SA-0034 实测）。这里只测「空闲时两边都返回 0」。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaStreamQuery_ptsz", [ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None)
+    return [err("rc", rc)]
+
+
+def case_ptsz_stream_get_flags(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamGetFlags_ptsz(0) → 0（默认流的 flags 是 0）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaStreamGetFlags_ptsz", [ctypes.POINTER(ctypes.c_uint), ctypes.c_void_p],
+                ctypes.c_int)
+    flags = ctypes.c_uint(0xFFFFFFFF)
+    rc = fn(ctypes.byref(flags), None)
+    return [err("rc", rc), num("flags", flags.value)]
+
+
+def case_ptsz_stream_is_capturing(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaStreamIsCapturing_ptsz(0) → 0（status = None，没在捕获）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaStreamIsCapturing_ptsz",
+                [ctypes.POINTER(ctypes.c_int), ctypes.c_void_p], ctypes.c_int)
+    status = ctypes.c_int(-1)
+    rc = fn(ctypes.byref(status), None)
+    return [err("rc", rc), num("status", status.value)]
+
+
+def case_ptsz_event_record_null(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaEventRecord_ptsz(NULL, 0) → 1（空事件句柄）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaEventRecord_ptsz", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None, None)
+    return [err("rc", rc)]
+
+
+def case_ptsz_memcpy_async_kind_invalid(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyAsync_ptsz(kind=99) → 21（kind 越界）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemcpyAsync_ptsz",
+                [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+                 ctypes.c_void_p], ctypes.c_int)
+    src = ctypes.create_string_buffer(b"\x00" * 64, 64)
+    dst = ctypes.create_string_buffer(b"\x00" * 64, 64)
+    rc = fn(dst, src, 64, 99, None)
+    return [err("rc", rc)]
+
+
+def case_ptsz_memcpy_async_null_dst(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpyAsync_ptsz(dst=NULL) → 1。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemcpyAsync_ptsz",
+                [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+                 ctypes.c_void_p], ctypes.c_int)
+    src = ctypes.create_string_buffer(b"\x00" * 64, 64)
+    rc = fn(None, src, 64, 1, None)   # kind=1 = HostToDevice
+    return [err("rc", rc)]
+
+
+def case_ptsz_memset_async_null_ptr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemsetAsync_ptsz(ptr=NULL) → 1。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemsetAsync_ptsz",
+                [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t, ctypes.c_void_p],
+                ctypes.c_int)
+    rc = fn(None, 0, 64, None)
+    return [err("rc", rc)]
+
+
+def case_ptsz_memcpy2d_async_bad_pitch(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy2DAsync_ptsz(pitch < width) → 12（InvalidPitchValue）。
+
+    ⚠️ runtime **自己先查 pitch**（不是靠驱动报错）→ 与驱动的 1 不同 → 必须逐位对齐。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemcpy2DAsync_ptsz",
+                [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                 ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p],
+                ctypes.c_int)
+    src = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    dst = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    rc = fn(dst, 16, src, 16, 64, 4, 1, None)   # pitch(16) < width(64)
+    return [err("rc", rc)]
+
+
+def case_ptsz_memcpy3d_async_null_parms(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy3DAsync_ptsz(parms=NULL) → 1。"""
+    api.clear_last_error()
+    fn = api.fn("cudaMemcpy3DAsync_ptsz",
+                [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None, None)
+    return [err("rc", rc)]
+
+
+def case_ptsz_launch_kernel_null_func(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaLaunchKernel_ptsz(func=NULL) → 98（InvalidDeviceFunction）。
+
+    ⚠️ 官方对**野指针** func 直接段错误 → 只能探 nullptr。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaLaunchKernel_ptsz",
+                [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                 ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p,
+                 ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None, 1, 1, 1, 1, 1, 1, None, None, None)
+    return [err("rc", rc)]
+
+
+def case_ptds_memcpy_h2h(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemcpy_ptds：宿主→宿主（kind=H2H=0）→ rc=0，且**拷贝的字节**逐字节相同。
+
+    ⚠️ `_ptds` 变体是**转发**官方的（CUDA 13.0 没有 per-device 默认流的公开句柄
+    → 复现不了它的排队语义，见 docs/runtime-surface.md §C2.3）。
+    → 这一条是那条转发路径的**自动化守卫**：
+       自递归 → 无限递归 → 栈溢出 → 崩；转发错符号 → 字节不一致 → FAIL。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemcpy_ptds",
+                [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int],
+                ctypes.c_int)
+    pattern = bytes((i * 19 + 11) & 0xFF for i in range(256))
+    src = ctypes.create_string_buffer(pattern, len(pattern))
+    dst = ctypes.create_string_buffer(b"\x00" * 256, 256)
+    rc = fn(dst, src, 256, 0)   # kind=HostToHost
+    return [err("rc", rc), byt("dst", dst.raw[:256])]
+
+
+def case_ptds_memset_null_ptr(api: Api) -> List[Tuple[str, str, Any]]:
+    """cudaMemset_ptds：ptr=NULL → 官方返回 **1**（cudaErrorInvalidValue）。
+
+    ⚠️ 走的是**转发**路径 → 错误码必须与官方**逐位一致**。
+    """
+    api.clear_last_error()
+    fn = api.fn("cudaMemset_ptds",
+                [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t], ctypes.c_int)
+    rc = fn(None, 0, 64)
+    return [err("rc", rc)]
+
+
 def case_memcpy2d_h2h(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaMemcpy2D：宿主→宿主，kind=H2H(=0) → rc=0，且**拷贝的字节**逐字节相同。
 
@@ -825,6 +975,20 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     # 「2D/3D 拷贝」这一族（SA-0032）：只测 2D —— 3D 的 parms 结构体布局不好在 ctypes 里复刻，
     # 且 BatchAsync 不接受默认流、Peer 需要多卡 → 那两条留给单元测试（与官方并排、逐字节）
     "runtime.memcpy2d_h2h": case_memcpy2d_h2h,
+    # 「默认流变体」这一族（SA-0034）：只测**返回值**；流语义由单元测试覆盖
+    "runtime.ptsz_stream_query": case_ptsz_stream_query,
+    # `_ptds` 族（SA-0034）：转发路径的自递归守卫
+    "runtime.ptds_memcpy_h2h": case_ptds_memcpy_h2h,
+    "runtime.ptds_memset_null_ptr": case_ptds_memset_null_ptr,
+    "runtime.ptsz_stream_get_flags": case_ptsz_stream_get_flags,
+    "runtime.ptsz_stream_is_capturing": case_ptsz_stream_is_capturing,
+    "runtime.ptsz_event_record_null": case_ptsz_event_record_null,
+    "runtime.ptsz_memcpy_async_kind_invalid": case_ptsz_memcpy_async_kind_invalid,
+    "runtime.ptsz_memcpy_async_null_dst": case_ptsz_memcpy_async_null_dst,
+    "runtime.ptsz_memset_async_null_ptr": case_ptsz_memset_async_null_ptr,
+    "runtime.ptsz_memcpy2d_async_bad_pitch": case_ptsz_memcpy2d_async_bad_pitch,
+    "runtime.ptsz_memcpy3d_async_null_parms": case_ptsz_memcpy3d_async_null_parms,
+    "runtime.ptsz_launch_kernel_null_func": case_ptsz_launch_kernel_null_func,
     "runtime.memcpy2d_default_kind": case_memcpy2d_default_kind,
     "runtime.memcpy2d_pitch_invalid": case_memcpy2d_pitch_invalid,
     "runtime.memcpy2d_null_dst": case_memcpy2d_null_dst,

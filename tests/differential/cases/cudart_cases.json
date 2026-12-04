@@ -350,6 +350,177 @@
       ]
     },
     {
+      "id": "runtime.ptds_memcpy_h2h",
+      "symbol": "cudaMemcpy_ptds",
+      "title": "默认流变体：`_ptds` 宿主→宿主拷贝 → rc=0 且字节相同",
+      "purpose": [
+        "`_ptds` 变体是**转发**官方的（CUDA 13.0 没有 per-device 默认流的公开句柄 → 复现不了排队语义）。",
+        "这一条是那条转发路径的**自动化守卫**：自递归 → 无限递归 → 栈溢出 → 崩；",
+        "转发错符号 → 拷贝的字节不一致 → FAIL。"
+      ],
+      "tags": ["numeric", "bytes"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "dst", "kind": "bytes" }
+      ]
+    },
+    {
+      "id": "runtime.ptds_memset_null_ptr",
+      "symbol": "cudaMemset_ptds",
+      "title": "默认流变体：`_ptds` ptr=NULL → 1",
+      "purpose": "走**转发**路径 → 错误码必须与官方**逐位一致**（官方返回 1）。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_stream_query",
+      "symbol": "cudaStreamQuery_ptsz",
+      "title": "默认流变体：查询默认流（空闲 → 0）",
+      "purpose": [
+        "SA-0034：`_ptsz` 把「默认流」解释成 **per-thread**（无后缀版是 legacy，SA-0031 实测）。",
+        "⚠️ 这里只测**返回值**；**流语义**（与哪个默认流排序）需要「自旋内核标尺」，",
+        "由单元测试（与官方改名副本同进程并排、64 项测量）覆盖。"
+      ],
+      "tags": ["numeric"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_stream_get_flags",
+      "symbol": "cudaStreamGetFlags_ptsz",
+      "title": "默认流变体：取**默认流**（legacy）的 flags → 1",
+      "purpose": [
+        "**实测**：官方对**默认流（legacy）**返回 **1**（cudaErrorInvalidValue）—— legacy 流没有 flags。",
+        "⚠️ 与 SA-0034 单测的差别：那里查的是**新建的流**（flags=0），这里传的是**默认流** → 官方返回值不同。",
+        "→ 期望值必须以「**官方在同样输入下**的返回值」为准（差分的基线自检就是这么判的）。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "flags", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_stream_is_capturing",
+      "symbol": "cudaStreamIsCapturing_ptsz",
+      "title": "默认流变体：查**默认流**的捕获状态 → 1",
+      "purpose": [
+        "**实测**：官方对**默认流（legacy）**返回 **1**（cudaErrorInvalidValue）。",
+        "⚠️ 与 SA-0034 单测的差别：那里查的是**新建的流**（status=0），这里传的是**默认流**。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" },
+        { "name": "status", "kind": "numeric" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_event_record_null",
+      "symbol": "cudaEventRecord_ptsz",
+      "title": "默认流变体：空事件句柄 → 400",
+      "purpose": [
+        "**实测**：官方返回 **400**（cudaErrorInvalidResourceHandle）—— 事件句柄为空。",
+        "⚠️ 与 SA-0034 单测的差别：那里测的是**别的事件**路径 → 这里事件与流都是空。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 400,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_memcpy_async_kind_invalid",
+      "symbol": "cudaMemcpyAsync_ptsz",
+      "title": "默认流变体：kind 越界（99）→ 21",
+      "purpose": "**实测**：官方返回 21（cudaErrorInvalidValue）。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 21,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_memcpy_async_null_dst",
+      "symbol": "cudaMemcpyAsync_ptsz",
+      "title": "默认流变体：dst=NULL → 1",
+      "purpose": "**实测**：官方返回 1（cudaErrorInvalidValue）。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_memset_async_null_ptr",
+      "symbol": "cudaMemsetAsync_ptsz",
+      "title": "默认流变体：ptr=NULL → 1",
+      "purpose": "**实测**：官方返回 1（cudaErrorInvalidValue）。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_memcpy2d_async_bad_pitch",
+      "symbol": "cudaMemcpy2DAsync_ptsz",
+      "title": "默认流变体：pitch < width → 12",
+      "purpose": [
+        "**实测**：官方在 pitch 非法时返回 **12**（cudaErrorInvalidPitchValue）。",
+        "⚠️ runtime **自己先查 pitch**（不靠驱动报错）→ 与驱动的 1 不同 → 必须逐位对齐。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 12,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_memcpy3d_async_null_parms",
+      "symbol": "cudaMemcpy3DAsync_ptsz",
+      "title": "默认流变体：parms=NULL → 1",
+      "purpose": "**实测**：官方返回 1（cudaErrorInvalidValue）。",
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
+      "id": "runtime.ptsz_launch_kernel_null_func",
+      "symbol": "cudaLaunchKernel_ptsz",
+      "title": "默认流变体：func=NULL → 98",
+      "purpose": [
+        "**实测**：官方返回 98（cudaErrorInvalidDeviceFunction）。",
+        "⚠️ 官方对**野指针** func 直接段错误 → 只能探 nullptr。"
+      ],
+      "tags": ["error_code", "edge_case", "failure"],
+      "expect": "error",
+      "expect_error_code": 98,
+      "checks": [
+        { "name": "rc", "kind": "error_code" }
+      ]
+    },
+    {
       "id": "runtime.memcpy2d_h2h",
       "symbol": "cudaMemcpy2D",
       "title": "2D 拷贝：宿主→宿主，kind=H2H(=0)",

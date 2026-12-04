@@ -740,4 +740,340 @@ runtime 的 `kind`；`CUDA_MEMCPY2D` / `CUDA_MEMCPY3D` 的
 | `src/libcudart/runtime/runtime_memcpy_2d3d.h` | 内部接口（观测钩子） |
 | `tests/unit/cudart/test_cudart_runtime_memcpy_2d3d.cc` | 16 个用例（含与官方的**逐字节**比对） |
 
+---
 
+# 附加三节 · 「默认流变体」这一族：26 个 `_ptsz` / `_ptds`
+
+> 任务：`T-m7-runtime-default-stream-variants` · 登记 ID `SA-0034`
+> 分支：`13_0` · 基线：CUDA 13.0（官方 `libcudart.so.13`，sha256 `96c42e41…`）
+> 落点：`src/libcudart/runtime/runtime_default_stream_variants.cc` / `.h`
+> 实测环境：WSL2 Ubuntu-24.04 · CUDA 13.0（`/usr/local/cuda-13.0`）·
+> GPU RTX 4070 Laptop（sm_89）· 官方库 = **改名副本**（`libcudart.so.13.real`，
+> DT_SONAME 已改）· **未替换任何官方文件**。
+
+## C0. 这一批在解决什么
+
+CUDA 13.0 的 runtime 为每个「可能隐式用默认流」的函数导出了**两个额外变体**。
+官方头文件（`cuda_runtime_api.h:158-236`）在 `CUDA_API_PER_THREAD_DEFAULT_STREAM`
+打开时把它们展开出来：
+
+| 后缀 | 覆盖的函数形态 | 官方头文件里的展开 |
+| --- | --- | --- |
+| `_ptsz` | **带 stream 参数**的 | `#define cudaMemcpyAsync __CUDART_API_PTSZ(cudaMemcpyAsync)` |
+| `_ptds` | **不带 stream 参数**的同步函数 | `#define cudaMemcpy __CUDART_API_PTDS(cudaMemcpy)` |
+
+基名（无后缀）用的是 **legacy 默认流**（SA-0031 实测）。变体改的是「默认流」的含义。
+
+| 符号 | 之前 | 之后 |
+| --- | --- | --- |
+| 16 个 `_ptsz` | W（弱桩） | **T**（15 个自研 + 1 个转发） |
+| 10 个 `_ptds` | W（弱桩） | **T**（转发官方的同名变体，见 §C2.3） |
+
+> 另有 **42 个变体**（`cudaFreeAsync_ptsz` / `cudaMallocAsync_ptsz` /
+> `cudaGraphLaunch_ptsz` / …）的**基名还没自研** → 不在本批，等基名落地后跟进。
+
+## C1. 官方实测行为（不是推测）
+
+> ⚠ 任务书 §二 问「`_ptds` 到底改了什么」「驱动常量是哪个？—— **要测，别猜**」。
+> 下面每一条都是**实测**得到的（探针程序跑在官方**改名副本**上，只链接、不替换）。
+
+### C1.1 测法（复用 SA-0031 的自旋内核标尺）
+
+- **自旋内核必须带全局写副作用**（`st.global`）：纯计数循环会被驱动的 JIT
+  **优化掉**（SA-0031 实测 3e8 次与 2e10 次耗时都是 ~1 ms → 循环根本没跑）。
+- **标尺**：自旋内核约 **170 ms**；门槛取 **50 ms**（噪声约 1 ms → 区分度足够）。
+- **每个测量独立进程**：sticky error 只能取走不能还原 → 一次污染毁掉后续测量。
+- 测量程序用 `setvbuf(_IONBF)`：stdout 管道缓冲会在段错误时吞掉全部输出。
+
+### C1.2 实测表（**PM 拿这张表做差分期望值**）
+
+| 场景（自旋内核排在哪条流上） | 基名(stream=0) | `_ptsz`(stream=0) | `_ptds` |
+| --- | --- | --- | --- |
+| legacy 默认流 | **170 ms（被阻塞）** | 0.01 ms（不被阻塞） | — |
+| 阻塞流（`cudaStreamCreate`） | **170 ms（被阻塞）** | 0.01 ms（不被阻塞） | — |
+| per-thread 默认流 | 170 ms（被阻塞） | 170 ms（被阻塞） | — |
+| non-blocking  | 0.00 ms | 0.00 ms | — |
+| **别的线程**的 per-thread 流 | 219 ms（被阻塞） | — | **0.09 ms（不被阻塞）** |
+| 查询 legacy 是否有活（`cudaStreamQuery`） | **600**（NotReady） | **0**（Success） | — |
+
+`_ptds` 单独测（`cudaMemcpy_ptds`，**固定内存** / **可分页内存** 两条路径）：
+
+| 场景 | 基名 `cudaMemcpy` | `_ptds` `cudaMemcpy_ptds` |
+| --- | --- | --- |
+| legacy 流上有活（**固定**内存） | 189 ms（被阻塞） | **165 ms（被阻塞）** |
+| 阻塞流上有活（**固定**内存） | 190 ms（被阻塞） | **0.07 ms（不被阻塞）** |
+| per-thread 流上有活（**固定**内存） | 172 ms（被阻塞） | 167 ms（被阻塞） |
+| legacy 流上有活（**可分页**内存） | 227 ms（被阻塞） | **0.04 ms（不被阻塞）** |
+| 阻塞流上有活（**可分页**内存） | 164 ms（被阻塞） | 0.03 ms（不被阻塞） |
+| per-thread 流上有活（**可分页**内存） | 165 ms（被阻塞） | 165 ms（被阻塞） |
+| **别的线程**的 per-thread 流 | 165 ms（被阻塞） | 0.03 ms（不被阻塞） |
+
+**⇒ 三条结论：**
+
+1. **`_ptsz` 的规则 = 「把 `stream == cudaStreamDefault(0)` 换成
+   `cudaStreamPerThread(0x2)`，其余原样透传」。**
+   四个场景逐项吻合「`_ptsz`(0) ≡ 基名 + `cudaStreamPerThread`」。
+2. **`cudaStreamLegacy(0x1)` 被原样透传**：实测 `_ptsz`(stream=cudaStreamLegacy)
+   仍被阻塞流拖住（165 ms）→ 与「基名 + `cudaStreamLegacy`」相同。
+3. **`_ptds` 的排队语义 = 「与调用线程自己的 per-thread 默认流排序」**：
+   等 legacy 上的活、等本线程 per-thread 上的活；**不等**阻塞流上的活、
+   **不等**别的线程的 per-thread 流上的活。
+
+### C1.3 CUDA 13.0 **没有**「per-device 默认流」的公开句柄
+
+> 任务书问「驱动常量是哪个？」→ **答案是：不存在。**
+
+实测 `grep -rn "PerDevice" /usr/local/cuda-13.0/targets/x86_64-linux/include/*.h`
+→ **0 命中**。CUDA 13.0 只有：
+
+| 头文件 | 常量 | 值 |
+| --- | --- | --- |
+| `driver_types.h` | `cudaStreamDefault` / `cudaStreamLegacy` / `cudaStreamPerThread` | `0x00` / `0x1` / `0x2` |
+| `cuda.h` | `CU_STREAM_DEFAULT` / `CU_STREAM_LEGACY` / `CU_STREAM_PER_THREAD` | `0x0` / `0x1` / `0x2` |
+
+→ **没有 `cudaStreamPerDevice`** → 「per-device 默认流」在用户程序里**无法命名**。
+
+### C1.4 其它实测事实
+
+| 事实 | 实测 |
+| --- | --- |
+| `cudaStreamGetFlags` 对三条特殊流 | 全是 `0x0`（`_ptsz` 与基名相同） |
+| `cudaStreamBeginCapture(0)` | **900**（legacy 不可捕获） |
+| `cudaStreamBeginCapture(cudaStreamPerThread)` | **0** |
+| `cudaStreamIsCapturing_ptsz(0)` | `rc=0`，status=`0`（None） |
+| `cudaGetDriverEntryPointByVersion` 与其 `_ptsz` 变体 | **逐项相同**（正常符号 `rc=0`/指针非空/status=0；不存在的符号 `rc=0`/指针为空/status=1） |
+| `cudaMemcpy3DBatchAsync` 与其 `_ptsz` 变体（stream=0） | **都返回 1** → 官方的 `_ptsz` 变体**也拒绝默认流**（而基名接受 `cudaStreamPerThread`） |
+| `cudaMemcpy_ptds` / `cudaMemcpyAsync` 的错误码 | 完全一致（NULL 目的 → 1；kind 越界 → 21；count=0 + NULL 指针 → 0；D2D 重叠 → 1） |
+| `cudaLaunchKernelExC(nullptr, …)` | **直接段错误**（基名与 `_ptsz` 变体**都**段错误 → 官方没有空指针检查） |
+
+## C2. 实现
+
+### C2.1 `_ptsz`（15 个，自研）：**基名 + 换掉默认流的含义**
+
+```
+stream == cudaStreamDefault(0)  →  cudaStreamPerThread(0x2)
+其余（含 cudaStreamLegacy(0x1)） →  原样透传
+```
+
+实现 = **翻译参数后调用我们自己的基名实现**（基名再转发给官方）。
+这就是任务书 §3.2「每个变体 = 基名实现 + 换掉「默认流」的含义」的字面实现。
+
+`cudaLaunchKernelExC_ptsz` 的流在 **`cudaLaunchConfig_t::stream`** 里面 →
+翻译的是它；而且**不改调用方的结构体**（`config` 是 `const` 指针 → 复制一份改副本）。
+
+### C2.2 `cudaMemcpy3DBatchAsync_ptsz`（1 个，转发）
+
+官方对这个 API 的 `_ptsz` 变体**仍然拒绝默认流**（实测 stream=0 → 1，与基名一致）。
+若按规则把 0 翻译成 per-thread → 会与官方**分道扬镳** → 这个符号**转发**官方的
+`_ptsz`（保证逐位一致）。
+
+### C2.3 `_ptds`（10 个，转发）——**为什么不能自研**
+
+`_ptds` 的排队语义（§C1.2）要用**公开 API**复现，唯一能表达它的写法是
+「在 `cudaStreamPerThread` 上下发 + 等它」。但实测这条路**与官方不同**：
+
+| 场景 | 官方 `cudaMemcpy_ptds` | 公开写法（`cudaMemcpyAsync(…, cudaStreamPerThread)` + 同步） |
+| --- | --- | --- |
+| legacy 流上有活（**可分页**内存） | **0.04 ms（不等）** | **170 ms（要等）** |
+
+原因：CUDA 对「**可分页**主机内存的异步拷贝」会先做一次**流同步**（公开文档口径：
+"For transfers from pageable host memory to device memory, a stream sync is performed
+before the copy is initiated"）→ 公开写法会等 legacy；而官方 `_ptds` 在可分页内存上
+**不等**。
+
+⇒ 自研会引入**可观测的排队语义差异**（任务书 §4.5 要求「与官方**完全一致**」）
+⇒ 这一族**转发**官方的 `_ptds` 符号。
+
+另有一条**独立**的理由：**「per-device 默认流」在 CUDA 13.0 没有公开句柄**
+（§C1.3）→ 用户程序无法命名它，我们也就无法在公开 API 里表达「与它排序」。
+
+### C2.4 ABI 守卫
+
+变体的参数列表与对应基名**逐字相同**（官方只是 `#define api api##_ptsz` 改名），
+但官方头文件**只在 `CUDA_API_PER_THREAD_DEFAULT_STREAM` 打开时**才声明它们，
+而那个宏一旦打开**基名就被 `#define` 掉了** → 同一个 TU 里拿不到「基名 + 变体」
+两套声明。
+
+本项目的做法（`runtime_default_stream_variants.h`）：
+
+- 变体的声明由我们**补**（参数列表 = 对应基名，逐字照抄）；
+- `.cc` 里 **26 条 `static_assert`** 断言「变体类型 == 基名类型」
+  → **抄错一个字段就是编译错误**，不会变成静默的 ABI 漂移。
+
+## C3. 实现细节
+
+| 事项 | 做法 |
+| --- | --- |
+| 签名**必须写在一行** | `gen_forwarders.py` 的 `discover_implemented()` 靠行扫描识别强定义；写成多行会被当成「没实现」→ 又生成一份弱桩 → 排查时极易误判（本项目已有三个 Agent 踩过）。实测：生成器已把这 26 个列入「已由本项目实现（不生成弱桩）」 |
+| 计数 | 变体走**本地路径** → `RecordCall(..., forwarded=false)` + 观测钩子 `opencuda_cudart_default_stream_variant_local_count`；转发的那 11 个由转发层自动计数（`forwarded=true`） |
+| 转发不自递归 | 转发一律走 `opencuda::forward::ForwardCallInLibrary` / `ResolveAs` |
+| 错误码透传 | 不改写、不预填、不兜底；官方返回什么就返回什么 |
+
+## C4. 验证
+
+| 验证 | 结果 |
+| --- | --- |
+| 26 个符号在产物里的绑定 | **各有一条 `T`**（`nm -D --defined-only` 实测） |
+| 生成的兜底桩文件里这 26 个符号 | **各 0 次** |
+| 产物 `DT_NEEDED` | 只有 `libstdc++` / `libgcc_s` / `libc` / `ld-linux` —— **没有 `libcuda.so.1`** |
+| libcudart 的 T/W | T **106**（原 79，+26 符号 +1 观测钩子）· W **320**（原 346，-26） |
+| 单元测试 | **333 通过 / 0 失败 / 2 跳过**（基线 274/0/2 → **+59 通过**） |
+| **官方 vs 我们**的 64 项测量对比（同一条件、同一探针） | **逐项一致**：返回码全部相同；「被阻塞 / 不被阻塞」的判定**全部相同**（绝对耗时有噪声，分类无差异） |
+| 官方 4 件 sha256 | **未变**（与 PM 基线逐字节一致） |
+
+单元测试清单（`tests/unit/cudart/test_cudart_runtime_default_stream_variants.cc`，59 个用例）：
+
+| 用例 | 判据 |
+| --- | --- |
+| `ProductExportsTwentySixStrongDefinitions` | 26 个符号都 `STB_GLOBAL`（强定义，不是弱桩） |
+| `ProductSymbolsBelongToUsNotToOfficialCopy` | 产物里这 26 个符号的归属是**我们**，不是官方那一份 |
+| 每个变体的 `…NormalPath`（26 个） | 与官方**并排调用**：返回码完全相等；能比数据的**逐字节相等** |
+| 每个变体的 `…ErrorPath`（26 个） | 错误路径的返回码**精确等于**官方（NULL 参数 / 非法 pitch / kind 越界 / NULL 句柄 / 越界偏移 …） |
+| `PtszDefaultStreamIsPerThreadNotLegacy` | `_ptsz`(0) **不被**阻塞流拖住（< 50 ms），而基名(0) **被**拖住（> 50 ms）→ 证明「变体 ≠ 基名」 |
+| `PtszLegacyStreamIsPassedThrough` | `_ptsz`(cudaStreamLegacy) **仍被**阻塞流拖住 → 证明 legacy 是原样透传 |
+| `PtdsIsNotOrderedWithBlockingStreams` | `_ptds` 不被阻塞流拖住（与官方一致），基名被拖住（对照组） |
+| `PtdsIsOrderedWithCallingThreadPerThreadStream` | `_ptds` **被**本线程 per-thread 流上的活拖住（与官方一致） |
+| `LocalCounterProvesSelfImplementedPtszPath` | 观测钩子计数 +1 → 证明走的是**本地路径**（翻译 + 调基名）而不是转发官方的 `_ptsz` |
+
+## C5. 已知限制（如实记录）
+
+| 场景 | 说明 |
+| --- | --- |
+| **`_ptds` 这一族是转发** | 10 个符号里的排队语义**无法用公开 API 逐位复现**（§C2.3）→ 转发是当前唯一能保证「与官方逐位一致」的做法。ADR-006 要求终局「全部自研」→ **这一族需要后续专门处理**（可能的方向：驱动 API 层面自己实现 per-device 默认流 + 复刻官方的可分页内存暂存路径）。 |
+| **launch 族的「成功路径」未验证** | 本项目是**纯 g++** 编译（CMake 刻意不 `enable_language(CUDA)`），拿不到合法的 **host 端 kernel 桩** → `cudaLaunchKernel_ptsz` / `cudaLaunchKernelExC_ptsz` 只能用 `nullptr` 探（两边都返回 98）。**流翻译本身**由共享的 `TranslateDefaultStream()` 保证，并由 stream 族的语义用例间接覆盖。 |
+| **`cudaMemcpyToSymbol_ptds` / `cudaMemcpyFromSymbol_ptds` 只比了返回码** | 同样因为没有 `.cu` 通道 → 拿不到合法的 `__device__` 符号 → 只能比「同一个非法符号 → 同一个错误码」。 |
+| **peer 族的成功路径** | 本机只有 **1 张卡** → 无法开 peer access → 只能比错误码（与 SA-0032 同一限制）。 |
+| **`_ptds` 的「per-device」命名** | 官方头文件用 `_ptds` 这个名字，但**实测**它的排队语义 = 「与调用线程自己的 per-thread 默认流排序」（§C1.2）。本项目**按实测**实现，不按名字推断。 |
+| **`cudaLaunchKernelExC(nullptr, …)` 会段错误** | 官方**没有**空指针检查（基名与 `_ptsz` 变体都段错误）→ 我们也**不**加检查（加了就会与官方不一致）。 |
+
+## C6. 相关文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `src/libcudart/runtime/runtime_default_stream_variants.cc` | 26 个入口（15 自研 + 11 转发）+ 默认流翻译 + 26 条 ABI `static_assert` |
+| `src/libcudart/runtime/runtime_default_stream_variants.h` | 变体声明（类型 = 对应基名）+ `TranslateDefaultStream()` + 观测钩子 |
+| `tests/unit/cudart/test_cudart_runtime_default_stream_variants.cc` | 59 个用例（含与官方的**逐字节**比对 + **自旋内核标尺**的流语义用例） |
+
+---
+
+# 附加四节 · 「默认流变体」的**权威清单**（PM 补）
+
+> 记录于 2026-12-04。来源：**CUDA 13.0 公开头文件**（`cuda_runtime_api.h` 第 158-165 行
+> 的宏定义 + 后续逐个 `#define`）—— **公开信息，非逆向**。
+
+## C7. 官方头文件里的改名机制
+
+```c
+#if defined(CUDA_API_PER_THREAD_DEFAULT_STREAM) || defined(__CUDA_API_VERSION_INTERNAL)
+    #define __CUDART_API_PER_THREAD_DEFAULT_STREAM
+    #define __CUDART_API_PTDS(api) api ## _ptds
+    #define __CUDART_API_PTSZ(api) api ## _ptsz
+#else
+    #define __CUDART_API_PTDS(api) api
+    #define __CUDART_API_PTSZ(api) api
+#endif
+```
+
+随后逐个 `#define <基名> __CUDART_API_PTDS(<基名>)` / `__CUDART_API_PTSZ(<基名>)`。
+
+**所以「官方导出了哪些变体」这件事，头文件里有权威答案** —— 不用靠数导出表来猜口径。
+
+| 后缀 | 覆盖的函数形态 | 计数（去重） |
+| --- | --- | --- |
+| `_ptds` | **不带 stream 参数**的同步函数（内部用的「默认流」改成 per-device） | **15** |
+| `_ptsz` | **带 stream 参数**的函数（`stream == cudaStreamDefault(0)` 解释成 per-thread） | **53** |
+| **合计** | | **68** |
+
+> ⚠️ `cudaLaunchKernel` 与 `cudaLaunchKernelExC` 在改名表里**各出现两次**
+> （模板版 + C 版）→ 去重后是 **68 个变体**，不是 68。
+
+## C8. 清单与当前进度
+
+### C8.1 `_ptds`（15 个）
+
+| 变体 | 当前 |
+| --- | --- |
+| `cudaMemcpy_ptds` | **T** |
+| `cudaMemcpy2D_ptds` | **T** |
+| `cudaMemcpy2DArrayToArray_ptds` | **T** |
+| `cudaMemcpy2DFromArray_ptds` | **T** |
+| `cudaMemcpy2DToArray_ptds` | **T** |
+| `cudaMemcpy3D_ptds` | **T** |
+| `cudaMemcpy3DPeer_ptds` | **T** |
+| `cudaMemcpyArrayToArray_ptds` | — |
+| `cudaMemcpyFromArray_ptds` | — |
+| `cudaMemcpyFromSymbol_ptds` | **T** |
+| `cudaMemcpyToArray_ptds` | — |
+| `cudaMemcpyToSymbol_ptds` | **T** |
+| `cudaMemset_ptds` | **T** |
+| `cudaMemset2D_ptds` | — |
+| `cudaMemset3D_ptds` | — |
+
+### C8.2 `_ptsz`（53 个）
+
+| 变体 | 当前 |
+| --- | --- |
+| `cudaEventRecord_ptsz` | **T** |
+| `cudaEventRecordWithFlags_ptsz` | — |
+| `cudaFreeAsync_ptsz` | — |
+| `cudaGetDriverEntryPoint_ptsz` | — |
+| `cudaGetDriverEntryPointByVersion_ptsz` | **T** |
+| `cudaGraphInstantiateWithParams_ptsz` | — |
+| `cudaGraphLaunch_ptsz` | — |
+| `cudaGraphUpload_ptsz` | — |
+| `cudaLaunchCooperativeKernel_ptsz` | — |
+| `cudaLaunchHostFunc_ptsz` | — |
+| `cudaLaunchKernel_ptsz` | **T** |
+| `cudaLaunchKernelExC_ptsz` | **T** |
+| `cudaMallocAsync_ptsz` | — |
+| `cudaMallocFromPoolAsync_ptsz` | — |
+| `cudaMemDiscardAndPrefetchBatchAsync_ptsz` | — |
+| `cudaMemDiscardBatchAsync_ptsz` | — |
+| `cudaMemPrefetchAsync_ptsz` | — |
+| `cudaMemPrefetchBatchAsync_ptsz` | — |
+| `cudaMemcpy2DAsync_ptsz` | **T** |
+| `cudaMemcpy2DFromArrayAsync_ptsz` | **T** |
+| `cudaMemcpy2DToArrayAsync_ptsz` | **T** |
+| `cudaMemcpy3DAsync_ptsz` | **T** |
+| `cudaMemcpy3DBatchAsync_ptsz` | **T** |
+| `cudaMemcpy3DPeerAsync_ptsz` | **T** |
+| `cudaMemcpyAsync_ptsz` | **T** |
+| `cudaMemcpyBatchAsync_ptsz` | — |
+| `cudaMemcpyFromArrayAsync_ptsz` | — |
+| `cudaMemcpyFromSymbolAsync_ptsz` | — |
+| `cudaMemcpyToArrayAsync_ptsz` | — |
+| `cudaMemcpyToSymbolAsync_ptsz` | — |
+| `cudaMemset2DAsync_ptsz` | — |
+| `cudaMemset3DAsync_ptsz` | — |
+| `cudaMemsetAsync_ptsz` | **T** |
+| `cudaSignalExternalSemaphoresAsync_ptsz` | — |
+| `cudaStreamAddCallback_ptsz` | — |
+| `cudaStreamAttachMemAsync_ptsz` | — |
+| `cudaStreamBeginCapture_ptsz` | — |
+| `cudaStreamBeginCaptureToGraph_ptsz` | — |
+| `cudaStreamCopyAttributes_ptsz` | — |
+| `cudaStreamEndCapture_ptsz` | — |
+| `cudaStreamGetAttribute_ptsz` | — |
+| `cudaStreamGetCaptureInfo_ptsz` | — |
+| `cudaStreamGetDevice_ptsz` | — |
+| `cudaStreamGetFlags_ptsz` | **T** |
+| `cudaStreamGetId_ptsz` | — |
+| `cudaStreamGetPriority_ptsz` | — |
+| `cudaStreamIsCapturing_ptsz` | **T** |
+| `cudaStreamQuery_ptsz` | **T** |
+| `cudaStreamSetAttribute_ptsz` | — |
+| `cudaStreamSynchronize_ptsz` | **T** |
+| `cudaStreamUpdateCaptureDependencies_ptsz` | — |
+| `cudaStreamWaitEvent_ptsz` | — |
+| `cudaWaitExternalSemaphoresAsync_ptsz` | — |
+
+> **T** = 我们自己有强定义；**—** = 仍是转发（基名尚未自研，或本批未覆盖）。
+
+## C9. 这份清单怎么用
+
+1. **下一批的清单直接从这里取** —— 不再靠「数导出表里带 `_ptsz`/`_ptds` 的符号」来猜口径；
+2. 每个变体的**基名**落地后，变体就是「翻译默认流 → 调我们的基名」；
+3. **例外**：`cudaMemcpy3DBatchAsync_ptsz`（官方对它**仍拒绝**默认流 → 不能套用
+   「`_ptsz` 一律把 0 翻译成 per-thread」这条规则，见 §C2.2）；
+4. **`_ptds` 的 10 个符号无法自研**（CUDA 13.0 没有 per-device 默认流的公开句柄，
+   且唯一可行的公开写法在「可分页主机内存」路径上排队语义不同）→ 见 §C2.3 与 §C5。
