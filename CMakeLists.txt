@@ -173,144 +173,160 @@ message(STATUS "OpenCuda · CUDA 公开头文件：${OPENCUDA_CUDA_INCLUDE_DIR}"
 #
 # 与上面同样的坑：`find_file` 在缓存变量已存在时跳过搜索 —— 所以**不预置**空串。
 #
-# 探测顺序（与 docs/versions/manifest.lock 一致）：
-#   1. pip 落位（框架真正加载的那份：nvidia/cu13/lib）
-#   2. apt 落位（cuda_toolkit_prefix）
-#   3. 环境变量 OPENCUDA_SITE_PACKAGES 指定的 site-packages
+# ── 承载库清单 → 构建事实（ADR-007）─────────────────────────────────────────
 #
-# ⚠️ **必须用 `$ENV{HOME}` 而不是 `$HOME`**：CMake 只展开 `$ENV{...}` 形式，
+# 清单 = `docs/versions/carriers.toml`（**共享规范**）→ 读取器 = `tools/forward/carriers.py`
+# → **本文件不再硬编码**每个承载的 soname / 落位 / 导出规则。
+# 「加一个承载」从此 = **加一段清单**（工具侧不用改本文件）。
+#
+# ⚠️ 清单在**配置期**读一次 → 改了清单要重新 configure（或清构建目录）。
+if(NOT OPENCUDA_PYTHON3)
+  message(FATAL_ERROR
+    "找不到 python3 —— 承载清单的读取器 tools/forward/carriers.py 需要它。")
+endif()
+execute_process(
+  COMMAND "${OPENCUDA_PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/carriers.py"
+          --emit-cmake --output "${CMAKE_CURRENT_BINARY_DIR}/carriers.cmake"
+  RESULT_VARIABLE _oc_carriers_rc
+  OUTPUT_VARIABLE _oc_carriers_out
+  ERROR_VARIABLE _oc_carriers_err)
+if(NOT _oc_carriers_rc EQUAL 0)
+  message(FATAL_ERROR
+    "读不到承载清单（docs/versions/carriers.toml）：\n${_oc_carriers_err}")
+endif()
+include("${CMAKE_CURRENT_BINARY_DIR}/carriers.cmake")
+message(STATUS
+  "OpenCuda · 承载库（清单）：${OPENCUDA_CARRIER_NAMES}")
+
+# site-packages 的两个候选根（环境变量优先；默认是本项目约定的 venv）。
+# ⚠️ **必须用 `$ENV{...}` 而不是 `$HOME`**：CMake 只展开 `$ENV{...}` 形式，
 #    裸的 `$HOME` 会被当成**字面字符串**（实测：find_file 用 `$HOME/...` 直接
 #    返回 X-NOTFOUND；用 `$ENV{HOME}/...` 才命中）。
-#    之前写成 `$HOME` 时，靠后面的 apt 落位兜底才没暴露 —— 属于「恰好能用」，
-#    一旦机器上只有 pip 落位就会找不到。
-#
-# 三份落位实测**逐字节相同**（sha256 96c42e41…），所以取哪一份对产物无影响。
-find_file(OPENCUDA_OFFICIAL_CUDART
-  NAMES libcudart.so.13
-  HINTS
-    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cu13/lib
-    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib
-    /usr/local/cuda-13.0/targets/x86_64-linux/lib
-    /usr/local/cuda/lib64
-  DOC "官方 libcudart.so.13 的绝对路径（只读其公开导出符号表）")
-# 同上：用户用 -D 指定时 find_file 不校验存在性 —— 在 configure 期就查清楚。
-if(OPENCUDA_OFFICIAL_CUDART AND NOT EXISTS "${OPENCUDA_OFFICIAL_CUDART}")
-  message(FATAL_ERROR
-    "指定的官方 libcudart.so.13 不存在：\n"
-    "  OPENCUDA_OFFICIAL_CUDART = ${OPENCUDA_OFFICIAL_CUDART}\n"
-    "请改成真实存在的绝对路径，或删掉该 -D 让构建自动探测。")
-endif()
-if(OPENCUDA_OFFICIAL_CUDART)
-  message(STATUS "OpenCuda · 官方 libcudart：${OPENCUDA_OFFICIAL_CUDART}")
-endif()
+set(OPENCUDA_SITE_PACKAGES_ROOT "$ENV{OPENCUDA_SITE_PACKAGES}")
+set(OPENCUDA_SITE_PACKAGES_FALLBACK "$ENV{HOME}/opencuda-venv/lib/python3.12/site-packages")
 
-# ── 官方 libcublas.so.13 / libcublasLt.so.13 的定位 ──────────────────────────
+# ── 每个承载：官方库 + 公开头文件目录 + 「能不能做这个产物」──────────────────
 #
-# 用途：与 libcudart 相同 —— ① 生成对应库的转发兜底桩（只**读**公开导出符号表）；
-#        ② official 模式的对照侧。
+# 变量名按「承载名去掉开头的 lib、其余大写」推导（与旧的硬编码变量名**逐字一致**）：
+#   libcudart → OPENCUDA_OFFICIAL_CUDART · OPENCUDA_SONAME
+#   cublas    → OPENCUDA_OFFICIAL_CUBLAS
+#   cublasLt  → OPENCUDA_OFFICIAL_CUBLASLT
+#   cudnn     → OPENCUDA_OFFICIAL_CUDNN · OPENCUDA_CUDNN_INCLUDE_DIR
 #
-# ⚠️ **cuBLASLt 有 541 MB**（实测）→ 每次读取它的符号表都要几秒。
-#    这是无法回避的成本：兜底桩必须按**官方导出的符号集**生成，
-#    否则会漏掉框架真正引用的符号（AGENTS.md §3.1）。
-find_file(OPENCUDA_OFFICIAL_CUBLAS
-  NAMES libcublas.so.13
-  HINTS
-    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cu13/lib
-    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib
-    /usr/local/cuda-13.0/targets/x86_64-linux/lib
-    /usr/local/cuda/lib64
-  DOC "官方 libcublas.so.13 的绝对路径（只读其公开导出符号表）")
-if(OPENCUDA_OFFICIAL_CUBLAS AND NOT EXISTS "${OPENCUDA_OFFICIAL_CUBLAS}")
-  message(FATAL_ERROR
-    "指定的官方 libcublas.so.13 不存在：\n"
-    "  OPENCUDA_OFFICIAL_CUBLAS = ${OPENCUDA_OFFICIAL_CUBLAS}\n"
-    "请改成真实存在的绝对路径，或删掉该 -D 让构建自动探测。")
-endif()
-if(OPENCUDA_OFFICIAL_CUBLAS)
-  message(STATUS "OpenCuda · 官方 libcublas：${OPENCUDA_OFFICIAL_CUBLAS}")
-endif()
+# ⚠️ **可选依赖**：清单里 `optional = ON` 的承载（cuDNN）探测不到时**跳过该产物**、
+#    **不 FATAL_ERROR** —— 没装 cuDNN 的机器不该连 configure 都过不去；
+#    其它承载（optional = OFF）探测不到 → FATAL_ERROR（它们是本项目的地基）。
+foreach(_c IN LISTS OPENCUDA_CARRIER_NAMES)
+  string(TOUPPER "${_c}" _K0)
+  string(REGEX REPLACE "^LIB" "" _K "${_K0}")          # libcudart → CUDART
+  string(TOLOWER "${_K}" _fname)                        # CUDART → cudart（目标名/文件名用）
+  set(_soname "${OPENCUDA_CARRIER_${_K0}_SONAME}")
 
-find_file(OPENCUDA_OFFICIAL_CUBLASLT
-  NAMES libcublasLt.so.13
-  HINTS
-    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cu13/lib
-    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cu13/lib
-    /usr/local/cuda-13.0/targets/x86_64-linux/lib
-    /usr/local/cuda/lib64
-  DOC "官方 libcublasLt.so.13 的绝对路径（只读其公开导出符号表）")
-if(OPENCUDA_OFFICIAL_CUBLASLT AND NOT EXISTS "${OPENCUDA_OFFICIAL_CUBLASLT}")
-  message(FATAL_ERROR
-    "指定的官方 libcublasLt.so.13 不存在：\n"
-    "  OPENCUDA_OFFICIAL_CUBLASLT = ${OPENCUDA_OFFICIAL_CUBLASLT}\n"
-    "请改成真实存在的绝对路径，或删掉该 -D 让构建自动探测。")
-endif()
-if(OPENCUDA_OFFICIAL_CUBLASLT)
-  message(STATUS "OpenCuda · 官方 libcublasLt：${OPENCUDA_OFFICIAL_CUBLASLT}")
-endif()
-
-# ── cuDNN 的公开头文件 / 官方库 ───────────────────────────────────────────────
-#
-# ⚠️ **cuDNN 的头文件不在 CUDA toolkit 里**（实测）：
-#    `/usr/local/cuda-13.0/targets/x86_64-linux/include/` 下**没有任何**
-#    `cudnn*.h` → 它们只随 **pip 包** `nvidia-cudnn-cu13` 落位在
-#    `<site-packages>/nvidia/cudnn/include/`。
-#    → 必须**单独探测**（不能复用 OPENCUDA_CUDA_INCLUDE_DIR）。
-#
-# ⚠️ **探测不到时【不得】FATAL_ERROR**：
-#    cuDNN 是**可选**依赖 —— 没装 cuDNN 的机器连 configure 都过不去的话，
-#    连「构建 libcudart」这种最基本的事都做不了。
-#    → 探测不到就**跳过 cuDNN 产物**并打印提示（与 CUDA 头文件探测的
-#      「找不到就明确报错」不同，理由见上面的「可选依赖」）。
-#
-# 与 CUDA 头文件探测同样的坑（见上文）：**不预置**空串的 CACHE 变量，
-# 否则 find_path 会跳过搜索、变成死代码。
-#
-# ⚠️ **先定位官方库，再定头文件目录** —— 顺序有讲究：
-#    头文件与库**必须来自同一个 cuDNN 版本**（cuDNN 8 与 9 的 API 布局不同，
-#    拿 8 的头去声明 9 的符号 → 签名错 → ABI 漂移）。
-#    所以头文件目录的**首选**是「官方库旁边的 include/」（同一个 pip 包里），
-#    而不是系统里随便一个 cudnn.h。
-find_file(OPENCUDA_OFFICIAL_CUDNN
-  NAMES libcudnn.so.9
-  HINTS
-    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cudnn/lib
-    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/lib
-    /usr/local/cuda-13.0/targets/x86_64-linux/lib
-    /usr/local/cuda/lib64
-  DOC "官方 libcudnn.so.9 的绝对路径（只读其公开导出符号表）")
-
-find_path(OPENCUDA_CUDNN_INCLUDE_DIR
-  NAMES cudnn.h
-  HINTS
-    # 首选：官方库同级的 include/（同一个 pip 包 → 版本必然一致）
-    $ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cudnn/include
-    $ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/include
-  DOC "cuDNN 公开头文件目录（含 cudnn.h）；cuDNN 的头【不在】CUDA toolkit 里")
-if(OPENCUDA_OFFICIAL_CUDNN)
-  get_filename_component(_oc_cudnn_lib_dir "${OPENCUDA_OFFICIAL_CUDNN}" DIRECTORY)
-  get_filename_component(_oc_cudnn_pkg_dir "${_oc_cudnn_lib_dir}" DIRECTORY)
-  if(EXISTS "${_oc_cudnn_pkg_dir}/include/cudnn.h"
-     AND NOT "${OPENCUDA_CUDNN_INCLUDE_DIR}" STREQUAL "${_oc_cudnn_pkg_dir}/include")
-    message(STATUS "OpenCuda · cuDNN 头文件：改用官方库同级的 include/（版本一致优先）")
-    set(OPENCUDA_CUDNN_INCLUDE_DIR "${_oc_cudnn_pkg_dir}/include" CACHE PATH
-        "cuDNN 公开头文件目录（含 cudnn.h）；cuDNN 的头【不在】CUDA toolkit 里" FORCE)
+  # 探测顺序（与清单一致）：pip 落位（框架真正加载的那份）→ site-packages 默认 →
+  # 清单里的其它绝对落位（apt 落位）。
+  # ⚠️ 三份落位实测**逐字节相同**（sha256 96c42e41…），所以取哪一份对产物无影响。
+  #
+  # ⚠️ **HINTS 里给的是「目录」，不是文件路径**（实测踩到）：
+  #    find_file 会在每个 hint **目录**下按 NAMES 去找 → 把完整文件路径塞进 HINTS
+  #    会变成「找 …/libcudart.so.13/libcudart.so.13」→ NOTFOUND（而且**不报错**，很隐蔽）。
+  set(_hints "")
+  if(OPENCUDA_SITE_PACKAGES_ROOT)
+    list(APPEND _hints
+      "${OPENCUDA_SITE_PACKAGES_ROOT}/${OPENCUDA_CARRIER_${_K0}_PIP_PATH}")
   endif()
-endif()
+  list(APPEND _hints
+    "${OPENCUDA_SITE_PACKAGES_FALLBACK}/${OPENCUDA_CARRIER_${_K0}_PIP_PATH}")
+  foreach(_p IN LISTS OPENCUDA_CARRIER_${_K0}_OFFICIAL_ABS_PATHS)
+    list(APPEND _hints "${_p}")
+  endforeach()
 
-# 「能不能做 cuDNN 产物」的两个前提：头文件（要抄声明）+ 官方库（要抄符号表）。
-set(OPENCUDA_HAVE_CUDNN OFF)
-if(OPENCUDA_CUDNN_INCLUDE_DIR AND EXISTS "${OPENCUDA_CUDNN_INCLUDE_DIR}/cudnn.h"
-   AND OPENCUDA_OFFICIAL_CUDNN AND EXISTS "${OPENCUDA_OFFICIAL_CUDNN}")
-  set(OPENCUDA_HAVE_CUDNN ON)
-  message(STATUS "OpenCuda · cuDNN 公开头文件：${OPENCUDA_CUDNN_INCLUDE_DIR}")
-  message(STATUS "OpenCuda · 官方 libcudnn：${OPENCUDA_OFFICIAL_CUDNN}")
-else()
-  message(STATUS
-    "OpenCuda · 未找到 cuDNN 头文件或官方 libcudnn.so.9 → **跳过 libcudnn.so.9 产物**\n"
-    "           （cuDNN 是可选依赖；不影响 libcudart / libcublas / libcublasLt 三个产物）\n"
-    "           已探测：$ENV{OPENCUDA_SITE_PACKAGES}/nvidia/cudnn/{include,lib}、"
-    "$ENV{HOME}/opencuda-venv/lib/python3.12/site-packages/nvidia/cudnn/{include,lib}")
-endif()
+  find_file(OPENCUDA_OFFICIAL_${_K}
+    NAMES ${_soname}
+    HINTS ${_hints}
+    DOC "官方 ${_soname} 的绝对路径（只读其公开导出符号表）")
+  # 同上：用户用 -D 指定时 find_file 不校验存在性 —— 在 configure 期就查清楚。
+  if(OPENCUDA_OFFICIAL_${_K} AND NOT EXISTS "${OPENCUDA_OFFICIAL_${_K}}")
+    message(FATAL_ERROR
+      "指定的官方 ${_soname} 不存在：\n"
+      "  OPENCUDA_OFFICIAL_${_K} = ${OPENCUDA_OFFICIAL_${_K}}\n"
+      "请改成真实存在的绝对路径，或删掉该 -D 让构建自动探测。")
+  endif()
+
+  # 公开头文件目录：只有清单里 include_dir 非空的承载才需要
+  # （cuDNN 的头**不在** CUDA toolkit 里 → 必须单独指，见 AGENTS.md §3.1）。
+  set(OPENCUDA_${_K}_INCLUDE_DIR "")
+  if(OPENCUDA_CARRIER_${_K0}_INCLUDE_DIR)
+    list(GET OPENCUDA_CARRIER_${_K0}_HEADERS 0 _probe_header)
+    set(_inc_hints "")
+    if(OPENCUDA_SITE_PACKAGES_ROOT)
+      list(APPEND _inc_hints
+        "${OPENCUDA_SITE_PACKAGES_ROOT}/${OPENCUDA_CARRIER_${_K0}_INCLUDE_DIR}")
+    endif()
+    list(APPEND _inc_hints
+      "${OPENCUDA_SITE_PACKAGES_FALLBACK}/${OPENCUDA_CARRIER_${_K0}_INCLUDE_DIR}")
+    find_path(OPENCUDA_${_K}_INCLUDE_DIR
+      NAMES ${_probe_header}
+      HINTS ${_inc_hints}
+      DOC "${_c} 的公开头文件目录（含 ${_probe_header}）")
+    # ⚠️ **先定位官方库，再定头文件目录** —— 顺序有讲究：
+    #    头文件与库**必须来自同一个版本**（cuDNN 8 与 9 的 API 布局不同，
+    #    拿 8 的头去声明 9 的符号 → 签名错 → ABI 漂移）。
+    #    所以头文件目录的**首选**是「官方库旁边的 include/」（同一个 pip 包里）。
+    if(OPENCUDA_OFFICIAL_${_K})
+      get_filename_component(_oc_lib_dir "${OPENCUDA_OFFICIAL_${_K}}" DIRECTORY)
+      get_filename_component(_oc_pkg_dir "${_oc_lib_dir}" DIRECTORY)
+      if(EXISTS "${_oc_pkg_dir}/include/${_probe_header}"
+         AND NOT "${OPENCUDA_${_K}_INCLUDE_DIR}" STREQUAL "${_oc_pkg_dir}/include")
+        message(STATUS "OpenCuda · ${_c} 头文件：改用官方库同级的 include/（版本一致优先）")
+        set(OPENCUDA_${_K}_INCLUDE_DIR "${_oc_pkg_dir}/include" CACHE PATH
+            "${_c} 的公开头文件目录（含 ${_probe_header}）" FORCE)
+      endif()
+    endif()
+  endif()
+
+  # 「能不能做这个产物」：官方库在 + （需要头文件的话）头文件在。
+  set(OPENCUDA_HAVE_${_K} OFF)
+  if(OPENCUDA_OFFICIAL_${_K} AND EXISTS "${OPENCUDA_OFFICIAL_${_K}}")
+    set(_have_headers ON)
+    if(OPENCUDA_CARRIER_${_K0}_INCLUDE_DIR)
+      if(OPENCUDA_${_K}_INCLUDE_DIR AND EXISTS "${OPENCUDA_${_K}_INCLUDE_DIR}/${_probe_header}")
+        set(_have_headers ON)
+      else()
+        set(_have_headers OFF)
+      endif()
+    endif()
+    if(_have_headers)
+      set(OPENCUDA_HAVE_${_K} ON)
+      message(STATUS "OpenCuda · 官方 ${_soname}：${OPENCUDA_OFFICIAL_${_K}}")
+      if(OPENCUDA_${_K}_INCLUDE_DIR)
+        message(STATUS "OpenCuda · ${_c} 公开头文件：${OPENCUDA_${_K}_INCLUDE_DIR}")
+      endif()
+    endif()
+  endif()
+  if(NOT OPENCUDA_HAVE_${_K})
+    if(OPENCUDA_CARRIER_${_K0}_OPTIONAL STREQUAL "ON")
+      message(STATUS
+        "OpenCuda · 未找到 ${_c} 的官方库/头文件 → **跳过**该产物（可选依赖；不影响其它产物）")
+    else()
+      message(FATAL_ERROR
+        "找不到官方 ${_soname}（必需依赖）。\n"
+        "  已探测目录：${_hints}\n"
+        "  文件名：${_soname}\n"
+        "  可用 -DOPENCUDA_OFFICIAL_${_K}=<绝对路径> 指定。")
+    endif()
+  endif()
+
+  # 兼容旧变量名（下面文件里还有地方引用它们）—— **清单是 soname 的 SSOT**。
+  if(_c STREQUAL "libcudart")
+    set(OPENCUDA_SONAME "${_soname}")
+  elseif(_c STREQUAL "cublas")
+    set(OPENCUDA_CUBLAS_SONAME "${_soname}")
+  elseif(_c STREQUAL "cublasLt")
+    set(OPENCUDA_CUBLASLT_SONAME "${_soname}")
+  elseif(_c STREQUAL "cudnn")
+    set(OPENCUDA_CUDNN_SONAME "${_soname}")
+  endif()
+endforeach()
 
 # 分支名（写进版本信息，便于现场排查产物来自哪条分支）
 execute_process(COMMAND git rev-parse --abbrev-ref HEAD
@@ -356,42 +372,39 @@ if(OPENCUDA_MODE STREQUAL "ours")
     "${OPENCUDA_CUDA_INCLUDE_DIR}")
   target_link_libraries(opencuda_core PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 
-  # ── 后续 Agent 落地的 CUDA API 实现（src/libcudart/**）──────────────────────
-  # 用 GLOB + CONFIGURE_DEPENDS：后续 Agent 只要把文件放进对应子目录即可，
+  # ── 每个承载的源（清单驱动）────────────────────────────────────────────────
+  #
+  # 用 GLOB + CONFIGURE_DEPENDS：后续 Agent 只要把文件放进对应目录即可，
   # 不需要改本文件（避免并行 Agent 争抢同一个 CMakeLists）。
   #
-  # ⚠️ **按产物切分**：M2/M3 阶段本项目要产出**四个**共享库，每个库只装**自己**的符号：
-  #     src/libcudart/**            → libcudart.so.13
-  #     src/libcudart/cublas/       → libcublas.so.13
-  #     src/libcudart/cublaslt/     → libcublasLt.so.13
-  #     src/libcudart/cudnn/        → libcudnn.so.9
-  #   切分用**独立的 GLOB**（不改目录布局）—— cuBLAS 的 Agent 可能还在写那些目录。
-  file(GLOB_RECURSE OPENCUDA_IMPL_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/*.cc")
-  list(SORT OPENCUDA_IMPL_SOURCES)
-
-  # cuBLAS / cuBLASLt 的实现源（各自一个产物）。
-  file(GLOB_RECURSE OPENCUDA_CUBLAS_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/cublas/*.cc")
-  list(SORT OPENCUDA_CUBLAS_SOURCES)
-  file(GLOB_RECURSE OPENCUDA_CUBLASLT_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/cublaslt/*.cc")
-  list(SORT OPENCUDA_CUBLASLT_SOURCES)
-
-  # cuDNN 的实现源（第四个产物）。
-  # ⚠️ **本目录当前【不存在】** —— cuDNN 的实现是下一阶段的事（描述符模型）。
-  #    GLOB 对不存在的目录返回空列表 → **不报错** → 本产物此刻只有兜底桩。
-  file(GLOB_RECURSE OPENCUDA_CUDNN_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/cudnn/*.cc")
-  list(SORT OPENCUDA_CUDNN_SOURCES)
-
-  # libcudart 产物**排除**三个子目录（否则同一批符号会出现在两个产物里）。
-  set(OPENCUDA_CUDART_SOURCES "")
-  foreach(_f IN LISTS OPENCUDA_IMPL_SOURCES)
-    if(NOT _f MATCHES "/src/libcudart/cublas/" AND NOT _f MATCHES "/src/libcudart/cublaslt/"
-       AND NOT _f MATCHES "/src/libcudart/cudnn/")
-      list(APPEND OPENCUDA_CUDART_SOURCES "${_f}")
-    endif()
+  # ⚠️ **必须扣掉别的承载的子目录**：libcudart 的目录是 src/libcudart，
+  #    而 cublas / cublasLt / cudnn 的目录在它**里面** → 不扣就会让同一批符号
+  #    出现在两个产物里 → 导出符号集重叠 → 框架解析时可能命中错的那个。
+  foreach(_c IN LISTS OPENCUDA_CARRIER_NAMES)
+    string(TOUPPER "${_c}" _K0)
+    file(GLOB_RECURSE _oc_all CONFIGURE_DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/${OPENCUDA_CARRIER_${_K0}_SOURCE_DIR}/*.cc")
+    list(SORT _oc_all)
+    set(_oc_mine "${_oc_all}")
+    foreach(_o IN LISTS OPENCUDA_CARRIER_NAMES)
+      if(NOT _o STREQUAL _c)
+        string(TOUPPER "${_o}" _O0)
+        set(_other "${OPENCUDA_CARRIER_${_O0}_SOURCE_DIR}")
+        # ⚠️ **只有「路径上在我的里面」的其它承载才需要扣掉**（实测踩到）：
+        #    libcudart 的目录是 src/libcudart，而 cublas/cublasLt/cudnn 的目录在它**里面**
+        #    → 对 libcudart 要扣；但反过来，cublas 的目录 src/libcudart/cublas 的
+        #    **父目录**是 src/libcudart → **不能**按「路径含 /src/libcudart/ 就删」，
+        #    否则会把 cublas 自己的文件全删光（产物少了 5 个强符号）。
+        if(_other MATCHES "^${OPENCUDA_CARRIER_${_K0}_SOURCE_DIR}/")
+          foreach(_f IN LISTS _oc_mine)
+            if(_f MATCHES "/${_other}/")
+              list(REMOVE_ITEM _oc_mine "${_f}")
+            endif()
+          endforeach()
+        endif()
+      endif()
+    endforeach()
+    set(OPENCUDA_SOURCES_${_K0} "${_oc_mine}")
   endforeach()
 
   # ── 转发兜底桩（自动生成；弱符号，可被本项目的强实现覆盖）──────────────────
@@ -422,92 +435,39 @@ if(OPENCUDA_MODE STREQUAL "ours")
         "可用 -DOPENCUDA_OFFICIAL_CUBLAS=<路径> / -DOPENCUDA_OFFICIAL_CUBLASLT=<路径> 显式指定；\n"
         "若只想先编译核心转发层，可加 -DOPENCUDA_GENERATE_FORWARDERS=OFF。")
     endif()
-    set(_oc_gen_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_cudart.cc")
-    add_custom_command(
-      OUTPUT "${_oc_gen_cc}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
-      COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-              --library libcudart
-              --official-lib "${OPENCUDA_OFFICIAL_CUDART}"
-              --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
-              --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
-              --out "${_oc_gen_cc}"
-      # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
-      #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
-      #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-              "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
-              ${OPENCUDA_CUDART_SOURCES}
-      COMMENT "生成 libcudart 转发兜底桩（弱符号转发到官方实现）"
-      VERBATIM)
-    list(APPEND OPENCUDA_GENERATED_SOURCES "${_oc_gen_cc}")
-
-    set(_oc_gen_cublas_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_cublas.cc")
-    add_custom_command(
-      OUTPUT "${_oc_gen_cublas_cc}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
-      COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-              --library cublas
-              --official-lib "${OPENCUDA_OFFICIAL_CUBLAS}"
-              --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
-              --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
-              --out "${_oc_gen_cublas_cc}"
-      # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
-      #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
-      #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-              "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
-              ${OPENCUDA_CUBLAS_SOURCES}
-      COMMENT "生成 libcublas 转发兜底桩（弱符号转发到官方实现）"
-      VERBATIM)
-    list(APPEND OPENCUDA_GENERATED_CUBLAS_SOURCES "${_oc_gen_cublas_cc}")
-
-    set(_oc_gen_cublaslt_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_cublaslt.cc")
-    add_custom_command(
-      OUTPUT "${_oc_gen_cublaslt_cc}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
-      COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-              --library cublasLt
-              --official-lib "${OPENCUDA_OFFICIAL_CUBLASLT}"
-              --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
-              --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
-              --out "${_oc_gen_cublaslt_cc}"
-      # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
-      #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
-      #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-              "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
-              ${OPENCUDA_CUBLASLT_SOURCES}
-      COMMENT "生成 libcublasLt 转发兜底桩（弱符号转发到官方实现）"
-      VERBATIM)
-    list(APPEND OPENCUDA_GENERATED_CUBLASLT_SOURCES "${_oc_gen_cublaslt_cc}")
-
-    # ── cuDNN 的兜底桩（第四个产物 libcudnn.so.9）──────────────────────────
-    # ⚠️ **cuDNN 是【可选】依赖** → 与上面三个库不同，这里**不 FATAL_ERROR**：
-    #    没装 cuDNN 的机器跳过这一段即可（OPENCUDA_HAVE_CUDNN 为 OFF）。
-    #    「找不到 cuDNN 就整个构建失败」是**过度反应** —— cuDNN 只是四个产物之一。
-    if(OPENCUDA_HAVE_CUDNN)
-      set(_oc_gen_cudnn_cc "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_cudnn.cc")
-      add_custom_command(
-        OUTPUT "${_oc_gen_cudnn_cc}"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
-        COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-                --library cudnn
-                --official-lib "${OPENCUDA_OFFICIAL_CUDNN}"
-                --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
-                --cudnn-include "${OPENCUDA_CUDNN_INCLUDE_DIR}"
-                --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
-                --out "${_oc_gen_cudnn_cc}"
-        # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
-      #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
-      #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
-              "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
-              ${OPENCUDA_CUDNN_SOURCES}
-        COMMENT "生成 libcudnn 转发兜底桩（弱符号转发到官方实现）"
-        VERBATIM)
-      list(APPEND OPENCUDA_GENERATED_CUDNN_SOURCES "${_oc_gen_cudnn_cc}")
-    endif()
+    # 每个承载一份：兜底桩必须按**该库官方导出的符号集**生成，
+    # 且只进该库的产品（否则两个产物的导出符号集会重叠）。
+    foreach(_c IN LISTS OPENCUDA_CARRIER_NAMES)
+      string(TOUPPER "${_c}" _K0)
+      string(REGEX REPLACE "^LIB" "" _K "${_K0}")
+      string(TOLOWER "${_K}" _fname)
+      if(OPENCUDA_HAVE_${_K})
+        set(_oc_gen "${CMAKE_CURRENT_BINARY_DIR}/generated/opencuda_forwarders_${_fname}.cc")
+        set(_oc_gen_args "")
+        if(OPENCUDA_CARRIER_${_K0}_HEADER_INCLUDE STREQUAL "cudnn")
+          list(APPEND _oc_gen_args --cudnn-include "${OPENCUDA_${_K}_INCLUDE_DIR}")
+        endif()
+        add_custom_command(
+          OUTPUT "${_oc_gen}"
+          COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+          COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+                  --library ${_c}
+                  --official-lib "${OPENCUDA_OFFICIAL_${_K}}"
+                  --cuda-include "${OPENCUDA_CUDA_INCLUDE_DIR}"
+                  ${_oc_gen_args}
+                  --repo-root "${CMAKE_CURRENT_SOURCE_DIR}"
+                  --out "${_oc_gen}"
+          # ⚠️ **必须 DEPENDS 实现源**（SA-0031 实测踩到）：只 DEPENDS 生成器的话，
+          #    新增/修改实现后**桩文件不会重新生成** → 留下一份陈旧的弱桩 →
+          #    「这个符号在桩里出现 0 次」的验收会挂 → 误判成「实现没生效」。
+          DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/forward/gen_forwarders.py"
+                  "${CMAKE_CURRENT_SOURCE_DIR}/docs/versions/carriers.toml"
+                  ${OPENCUDA_SOURCES_${_K0}}
+          COMMENT "生成 ${_c} 转发兜底桩（弱符号转发到官方实现）"
+          VERBATIM)
+        list(APPEND OPENCUDA_GENERATED_SOURCES_${_K0} "${_oc_gen}")
+      endif()
+    endforeach()
   endif()
 
   # ── 自写内核（M2 第二阶段：GEMM）────────────────────────────────────────────
@@ -585,96 +545,42 @@ if(OPENCUDA_MODE STREQUAL "ours")
   # 三个产物各带**同名**版本节点（框架的 VERNEED 实测：
   #   libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)）
   # → 节点名必须**逐字**等于官方 soname。
-  set(_oc_version_script "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cudart.map")
-  file(WRITE "${_oc_version_script}"
-"${OPENCUDA_SONAME} {
-  global:
-    cuda*;
-    __cuda*;
-    opencuda_*;
-  local:
-    *;
-};
-")
-
-  # ⚠️ **libcublas 的 global 列表不能只写 `cublas*`** —— 那会**同时**匹配
-  #    `cublasLt*`，而 libcublasLt.so.13 也要导出 `cublasLt*` → 两个产物的
-  #    导出符号集重叠 → 框架解析 `cublasLtMatmul@libcublasLt.so.13` 时可能命中错的那个。
+  # ── 版本脚本：让版本化引用（cudaMalloc@libcudart.so.13）能被满足 ───────────
+  # 框架的未定义符号带版本号（实测 libtorch_cuda.so: UND cudaMalloc@libcudart.so.13）。
+  # 若产物没有同名版本节点，动态链接器会拒绝绑定 → 框架直接起不来。
   #
-  #    实测（官方库，两个库的导出集本就**完全不重叠**，comm -12 为空）：
-  #      官方 libcublas.so.13   导出 756 个，其中 `cublasLt*` 前缀的有 **0** 个
+  # 每个产物各带**同名**版本节点（框架的 VERNEED 实测：
+  #   libcudart.so.13(v15) · libcublasLt.so.13(v14) · libcublas.so.13(v3)）
+  # → 节点名必须**逐字**等于官方 soname。
+  #
+  # 导出规则来自**承载清单**（export_patterns + hook_patterns）：
+  #   ⚠️ `libcublas` 的规则**不能**只写 `cublas*` —— 那会**同时**匹配 `cublasLt*`，
+  #      而 libcublasLt.so.13 也要导出 `cublasLt*` → 两个产物的导出符号集重叠
+  #      → 框架解析 `cublasLtMatmul@libcublasLt.so.13` 时可能命中错的那个。
+  #      实测（官方库）：官方 libcublas.so.13 导出 756 个，其中 `cublasLt*` 前缀的 **0** 个；
   #      官方 libcublasLt.so.13 导出 184 个，**全部**是 `cublasLt*`
-  #    → 我们按同样的前缀切分，就与官方一致。
-  #
-  #    GNU ld 的版本脚本 glob 支持**字符类**（实测构建通过）：
-  #      cublas[!L]*    → 开头是 "cublas" 且下一个字符**不是** 'L'
-  #      cublasL[!t]*   → 开头是 "cublasL" 且下一个字符**不是** 't'
-  #                    （覆盖 cublasLoggerConfigure 等，排除 cublasLt*）
-  #    两段合起来 = 官方 libcublas 的真实导出集（实测用 ld 验证：
-  #    导出 756 个，一个不多一个不少，且 `cublasLt*` 为 0）。
-  #    ⚠️ 不能写成 `local: cublasLt*;` —— 实测 GNU ld 里 `global:` 优先于
-  #    后面的 `local:`（同一节点内先匹配 global 的即为 global），减不掉。
-  set(_oc_version_script_cublas "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cublas.map")
-  file(WRITE "${_oc_version_script_cublas}"
-"${OPENCUDA_CUBLAS_SONAME} {
-  global:
-    cublas[!L]*;
-    cublasL[!t]*;
-    opencuda_cublas_*;
-  local:
-    *;
-};
-")
+  #      → 官方两个库的导出集本就**完全不重叠**（comm -12 为空），
+  #        我们只要按同样的规则切分，就与官方一致。清单里写的是
+  #        `cublas[!L]*` + `cublasL[!t]*`（GNU ld 的版本脚本支持**字符类**）。
+  #   ⚠️ 每个产物的 `opencuda_*` 钩子前缀**按产物收窄**（清单的 hook_patterns）：
+  #      M3 · S2 起 libcudnn.so.9 也要装 `src/kernels/`（im2col + Kahan GEMM），
+  #      于是 `gemm_launcher.cc` 的文件作用域钩子 `opencuda_gemm_fp32_launch_count`
+  #      会同时出现在 libcublasLt.so.13 与 libcudnn.so.9 里 → 两个产物导出同名符号
+  #      → 体检「导出符号集两两交集」判 FAIL（实测就是这条先炸的）。
+  foreach(_c IN LISTS OPENCUDA_CARRIER_NAMES)
+    string(TOUPPER "${_c}" _K0)
+    string(REGEX REPLACE "^LIB" "" _K "${_K0}")
+    string(TOLOWER "${_K}" _fname)
+    set(_oc_map "${CMAKE_CURRENT_BINARY_DIR}/opencuda_${_fname}.map")
+    set(_oc_map_body "${OPENCUDA_CARRIER_${_K0}_SONAME} {\n  global:\n")
+    foreach(_p IN LISTS OPENCUDA_CARRIER_${_K0}_EXPORT_PATTERNS)
+      set(_oc_map_body "${_oc_map_body}    ${_p};\n")
+    endforeach()
+    set(_oc_map_body "${_oc_map_body}  local:\n    *;\n};\n")
+    file(WRITE "${_oc_map}" "${_oc_map_body}")
+    set(OPENCUDA_VERSION_SCRIPT_${_K0} "${_oc_map}")
+  endforeach()
 
-  # ⚠️ **为什么这里的 `opencuda_*` 收窄成 `opencuda_cublas_*`**：
-  #   `src/kernels/gemm_launcher.cc` 在**文件作用域**定义了
-  #   `opencuda_gemm_fp32_launch_count`（观测钩子）。而内核现在**两个产物都带**
-  #   （libcublasLt 装 cuBLASLt 家族、libcublas 装经典 API 家族）
-  #   → 若两个产物的版本脚本都放行 `opencuda_*`，**两个产物会导出同一个符号**
-  #   → 导出符号集重叠 → 框架解析时可能命中错的那个 → 体检判 FAIL。
-  #   → 每个产物只放行**自己那侧**的钩子：
-  #       libcublasLt → opencuda_gemm_fp32_launch_count
-  #       libcublas   → opencuda_cublas_gemm_fp32_launch_count
-  #   （钩子的**定义**仍由共享的 gemm_launcher.cc 提供，只是**放行范围**按产物区分。）
-
-  set(_oc_version_script_cublaslt "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cublaslt.map")
-  file(WRITE "${_oc_version_script_cublaslt}"
-"${OPENCUDA_CUBLASLT_SONAME} {
-  global:
-    cublasLt*;
-    opencuda_*;
-  local:
-    *;
-};
-")
-
-  # ── cuDNN 的版本脚本（第四个产物）─────────────────────────────────────────
-  # 节点名必须**逐字**是 `libcudnn.so.9` —— 框架的版本化引用按它绑定
-  # （实测：libtorch_cuda.so 的 VERNEED 里有 `libcudnn.so.9`，
-  #  UND 形如 `cudnnBackendCreateDescriptor@libcudnn.so.9`）。
-  # 官方实测（readelf -V）：VERDEF 两个条目 —— BASE + `libcudnn.so.9`。
-  #
-  # 导出规则：`cudnn*`（官方 232 个导出**全部**是 cudnn* 前缀 —— 实测 comm -12 为空）。
-  # `cudnn*` 与 `cuda*` **不冲突**（"cudnn" 第 4 个字符是 'n' 不是 'a'）。
-  set(_oc_version_script_cudnn "${CMAKE_CURRENT_BINARY_DIR}/opencuda_cudnn.map")
-  file(WRITE "${_oc_version_script_cudnn}"
-"${OPENCUDA_CUDNN_SONAME} {
-  global:
-    cudnn*;
-    opencuda_cudnn_*;
-  local:
-    *;
-};
-")
-
-  # ⚠️ **为什么这里的 `opencuda_*` 收窄成 `opencuda_cudnn_*`**（与 libcublas 同一理由）：
-  #   M3 · S2 起 libcudnn.so.9 也要装 `src/kernels/`（im2col + Kahan GEMM），
-  #   于是 `gemm_launcher.cc` 的文件作用域钩子 `opencuda_gemm_fp32_launch_count`
-  #   会同时出现在 libcublasLt.so.13 与 libcudnn.so.9 里 → 两个产物导出同名符号
-  #   → 体检「导出符号集两两交集」判 FAIL（实测就是这条先炸的）。
-  #   → 每个产物只放行自己那侧的钩子：cuDNN 侧全部是 `opencuda_cudnn_*`
-  #     （实测 8 个），共享的内核钩子不再从 cuDNN 导出。
-  #   cuDNN 自己的「自算卷积」观测用 §4.4 的 `opencuda_cudnn_conv_*` 钩子，够用。
 endif()
 
 # ── 共享库（本实现）───────────────────────────────────────────────────────────
@@ -741,36 +647,36 @@ if(OPENCUDA_MODE STREQUAL "ours")
     install(TARGETS ${target} LIBRARY DESTINATION lib)
   endfunction()
 
-  opencuda_add_product(opencuda_cudart "${OPENCUDA_SONAME}" "${_oc_version_script}"
-    ${OPENCUDA_CUDART_SOURCES} ${OPENCUDA_GENERATED_SOURCES})
-
-  opencuda_add_product(opencuda_cublas "${OPENCUDA_CUBLAS_SONAME}" "${_oc_version_script_cublas}"
-    ${OPENCUDA_CUBLAS_SOURCES} ${OPENCUDA_GENERATED_CUBLAS_SOURCES}
-    ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
-
-  opencuda_add_product(opencuda_cublaslt "${OPENCUDA_CUBLASLT_SONAME}" "${_oc_version_script_cublaslt}"
-    ${OPENCUDA_CUBLASLT_SOURCES} ${OPENCUDA_GENERATED_CUBLASLT_SOURCES}
-    ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
-
-  # ── 第四个产物：libcudnn.so.9 ─────────────────────────────────────────────
-  # ⚠️ **装内核**（M3 · S2 起）：cuDNN 侧自己算卷积走「im2col + Kahan GEMM」，
-  #    两者都是 `src/kernels/` 里的内核 → 必须把 PTX 头与主机侧启动器一起链进来，
-  #    否则 libcudnn.so.9 里没有 `LaunchGemmFp32` / `LaunchIm2Col`。
+  # 每个承载一个产物（清单驱动）：
+  #   产物名   = 承载名去掉开头的 lib、其余小写（libcudart → opencuda_cudart）
+  #   soname   = 清单（与官方逐字一致 → 框架的 VERNEED 才绑得上）
+  #   源       = 该承载的实现源 + 它的兜底桩（+ 需要的话装内核）
+  #   导出规则 = 清单的 export_patterns + hook_patterns（见上面的版本脚本）
   #
-  #    代价与 cuBLAS 两个产物一样：`src/kernels/*.cu` 的 PTX 会**各嵌一份**
-  #    （三个 .so 各一份）。M3 之后若嫌大，再改成精确列表 —— 现在按「同一套内核
-  #    服务所有产物」处理，避免每个产物各维护一份文件清单。
-  #
-  # ⚠️ **可选产物**：cuDNN 的头文件 / 官方库找不到时**整体跳过**（见上面
-  #    OPENCUDA_HAVE_CUDNN）—— 不影响另外三个产物。
-  if(OPENCUDA_HAVE_CUDNN)
-    opencuda_add_product(opencuda_cudnn "${OPENCUDA_CUDNN_SONAME}" "${_oc_version_script_cudnn}"
-      ${OPENCUDA_CUDNN_SOURCES} ${OPENCUDA_GENERATED_CUDNN_SOURCES}
-      ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
-    # cuDNN 的头文件目录**只给 cuDNN 产物**（它的兜底桩 include <cudnn.h>）。
-    # cuDNN 的头不在 CUDA toolkit 里 → 必须单独加（否则 <cudnn.h> 找不到）。
-    target_include_directories(opencuda_cudnn PUBLIC "${OPENCUDA_CUDNN_INCLUDE_DIR}")
-  endif()
+  # ⚠️ **装内核**：清单里 kernels = ON 的承载要链上 `src/kernels/` 的 PTX 头与
+  #    主机侧启动器（cuDNN 侧自己算卷积走「im2col + Kahan GEMM」→ 没有它们就没有
+  #    LaunchGemmFp32 / LaunchIm2Col）。代价是同一套内核的 PTX 在各产物里**各嵌一份**。
+  #   kernels = OFF 的承载（libcudart）不装。
+  foreach(_c IN LISTS OPENCUDA_CARRIER_NAMES)
+    string(TOUPPER "${_c}" _K0)
+    string(REGEX REPLACE "^LIB" "" _K "${_K0}")
+    string(TOLOWER "${_K}" _fname)
+    if(OPENCUDA_HAVE_${_K})
+      set(_oc_extra "")
+      if(OPENCUDA_CARRIER_${_K0}_KERNELS STREQUAL "ON")
+        list(APPEND _oc_extra ${OPENCUDA_KERNEL_HOST_SOURCES} ${OPENCUDA_KERNEL_SOURCES})
+      endif()
+      opencuda_add_product(opencuda_${_fname}
+        "${OPENCUDA_CARRIER_${_K0}_SONAME}"
+        "${OPENCUDA_VERSION_SCRIPT_${_K0}}"
+        ${OPENCUDA_SOURCES_${_K0}} ${OPENCUDA_GENERATED_SOURCES_${_K0}} ${_oc_extra})
+      # 公开头文件目录**只给需要它的产物**（cuDNN 的兜底桩 include <cudnn.h>，
+      # 而 cuDNN 的头不在 CUDA toolkit 里 → 必须单独加）。
+      if(OPENCUDA_CARRIER_${_K0}_INCLUDE_DIR AND OPENCUDA_${_K}_INCLUDE_DIR)
+        target_include_directories(opencuda_${_fname} PUBLIC "${OPENCUDA_${_K}_INCLUDE_DIR}")
+      endif()
+    endif()
+  endforeach()
 
   # 生成桩里有些官方 API 已废弃：定义它们会触发 deprecation 警告，与本项目无关。
   if(OPENCUDA_GENERATED_SOURCES)
