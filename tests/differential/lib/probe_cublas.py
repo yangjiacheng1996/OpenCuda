@@ -1781,6 +1781,342 @@ def _case_err_destroy_null(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[s
     return [err("rc", rc)]
 
 
+# ── SA-0072 · 夯实已实现的 CUDA-X（T-harden-cudax-implemented）──────────────
+#
+# 下面这组用例针对 nm 实测的 T（自研强定义）符号补差分背书。错误路径的期望码
+# 全部来自 SA-0072 的官方 survey（每个探测独立子进程，确认官方不段错误）。
+# 关键前提（读 src 确认）：我们的实现一律「不满足准入就原样转发官方」
+# （ADR-003 §2.2 / cublas_sgemm_v2.cc TryBuildLocalProblem / cudnn_backend_execute.cc
+#  ForwardToOfficial）→ 错误路径转发官方、返回官方码、**不会段错误** → 可安全入差分。
+
+def _case_cublas_sgemm_ab(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """经典 cublasSgemm_v2 · alpha≠1 / beta≠0 / C 预置非零（夯实 scale+accumulate 路径）。
+
+    既有 cublas.sgemm_256 只用 alpha=1 / beta=0 / C 全零 —— **beta 分支**
+    （D = alpha·op(A)op(B) + beta·C_in，经典 API 是 in-place：C 既是输入也是输出）
+    从没被覆盖。本用例把 C 预置成非零、alpha=2.5 / beta=0.5，专门验证我们内核
+    「读旧 C + 缩放 + 累加」是否正确（beta 处理错了会立刻被差分抓到）。
+    数值走 models.cublas_lt_gemm.fp32 档（rtol=1e-5, atol=1e-4）：覆盖 fp32 GEMM
+    实测 2 ulp ≈ 1.3e-7 的累加顺序差，又不至于宽到掩盖真错误（AGENTS.md §7.3）。
+    """
+    seg = runner.seg
+    cfg = runner.cfg_by_id[spec["config"]]
+    m = n = k = int(cfg.get("m", 256))
+    alpha = float(spec.get("alpha", 2.5))
+    beta = float(spec.get("beta", 0.5))
+    h = ctypes.c_void_p(0)
+    rc = seg.cublas.cublasCreate_v2()(ctypes.byref(h))
+    out: List[Tuple[str, str, Any]] = [err("rc", rc)]
+    if rc != 0:
+        out.append(err("matmul_rc", -1))
+        out.append(inf("output", None))
+        out.append(num("out_sum", 0.0))
+        out.append(num("out_max_abs", 0.0))
+        return out
+    a = [_element(i) for i in range(m * k)]
+    b = [_element(i) for i in range(k * n)]
+    c0 = [_element(50000 + i) for i in range(m * n)]
+    drv = seg.driver
+    dA = drv.alloc(m * k * 4)
+    dB = drv.alloc(k * n * 4)
+    dC = drv.alloc(m * n * 4)
+    try:
+        drv.h2d(dA, struct.pack(f"<{m * k}f", *a))
+        drv.h2d(dB, struct.pack(f"<{k * n}f", *b))
+        drv.h2d(dC, struct.pack(f"<{m * n}f", *c0))
+        alp = ctypes.c_float(alpha)
+        bet = ctypes.c_float(beta)
+        rc2 = seg.cublas.cublasSgemm_v2()(
+            h, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k,
+            ctypes.byref(alp), ctypes.c_void_p(dA), m,
+            ctypes.c_void_p(dB), k,
+            ctypes.byref(bet), ctypes.c_void_p(dC), m)
+        drv.sync()
+        outb = bytearray(m * n * 4)
+        drv.d2h(outb, dC)
+        vals = list(struct.unpack(f"<{m * n}f", bytes(outb)))
+        out.append(err("matmul_rc", rc2))
+        out.append(inf("output", _sha(bytes(outb))))
+        out.append(num("out_sum", math.fsum(vals)))
+        out.append(num("out_max_abs", max((abs(v) for v in vals), default=0.0)))
+        seg.cublas.cublasDestroy_v2()(h)
+        return out
+    finally:
+        drv.free(dA)
+        drv.free(dB)
+        drv.free(dC)
+
+
+def _case_cublas_sgemv_beta(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """经典 cublasSgemv_v2 · beta≠0 / y 预置非零（夯实 GEMV 的 beta 路径）。
+
+    既有 cublas.sgemv_n/t 都用 beta=0（y 被整体覆盖）→ beta 分支没覆盖。
+    本用例 beta=0.5、y 预置非零：y_final = alpha·op(A)·x + beta·y_in。
+    """
+    seg = runner.seg
+    cfg = runner.cfg_by_id[spec["config"]]
+    m = int(cfg.get("m", 64))
+    n = int(cfg.get("n", 48))
+    trans = cfg.get("trans", "n") == "t"
+    beta = float(spec.get("beta", 0.5))
+    lda = m + int(cfg.get("lda_extra", 0))
+    x_len = m if trans else n
+    y_len = n if trans else m
+    h = ctypes.c_void_p(0)
+    rc = seg.cublas.cublasCreate_v2()(ctypes.byref(h))
+    out: List[Tuple[str, str, Any]] = [err("rc", rc)]
+    if rc != 0:
+        out.append(err("matmul_rc", -1))
+        out.append(inf("output", None))
+        out.append(num("out_sum", 0.0))
+        out.append(num("out_max_abs", 0.0))
+        return out
+    a_buf = _classic_col_major_pack(m, n, lda, 11)
+    x_buf = [_element(77 + i) for i in range(x_len)]
+    y_buf = [_element(9900 + i) for i in range(y_len)]
+    drv = seg.driver
+    dA = dX = dY = 0
+    try:
+        dA = drv.alloc(len(a_buf) * 4)
+        dX = drv.alloc(len(x_buf) * 4)
+        dY = drv.alloc(len(y_buf) * 4)
+        drv.h2d(dA, struct.pack(f"<{len(a_buf)}f", *a_buf))
+        drv.h2d(dX, struct.pack(f"<{len(x_buf)}f", *x_buf))
+        drv.h2d(dY, struct.pack(f"<{len(y_buf)}f", *y_buf))
+        alp = ctypes.c_float(1.0)
+        bet = ctypes.c_float(beta)
+        rc2 = seg.cublas.cublasSgemv_v2()(
+            h, CUBLAS_OP_T if trans else CUBLAS_OP_N, m, n,
+            ctypes.byref(alp), ctypes.c_void_p(dA), lda,
+            ctypes.c_void_p(dX), 1,
+            ctypes.byref(bet), ctypes.c_void_p(dY), 1)
+        drv.sync()
+        outb = bytearray(len(y_buf) * 4)
+        drv.d2h(outb, dY)
+        vals = list(struct.unpack(f"<{len(y_buf)}f", bytes(outb)))
+        out.append(err("matmul_rc", rc2))
+        out.append(inf("output", _sha(bytes(outb))))
+        out.append(num("out_sum", math.fsum(vals)))
+        out.append(num("out_max_abs", max((abs(v) for v in vals), default=0.0)))
+        seg.cublas.cublasDestroy_v2()(h)
+        return out
+    finally:
+        drv.free(dA)
+        drv.free(dX)
+        drv.free(dY)
+
+
+def _case_err_cublas_sgemm_params(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasSgemm_v2 错误路径（官方实测码 · SA-0072 survey，全部确认官方不崩）。
+
+    覆盖任务要求的三类：出参 NULL / 非法 enum / 两个同时非法。
+    我们的实现对这些都「原样转发官方」→ 返回官方码 → 不段错误。
+    """
+    seg = runner.seg
+    cb = seg.cublas
+    h = ctypes.c_void_p(0)
+    rc = cb.cublasCreate_v2()(ctypes.byref(h))
+    out: List[Tuple[str, str, Any]] = [err("rc", rc)]
+    if rc != 0:
+        return out
+    drv = seg.driver
+    m = n = k = 16
+    dA = drv.alloc(m * k * 4)
+    dB = drv.alloc(k * n * 4)
+    dC = drv.alloc(m * n * 4)
+    for d, sz in ((dA, m * k * 4), (dB, k * n * 4), (dC, m * n * 4)):
+        drv.h2d(d, b"\x00" * sz)
+    alp = ctypes.c_float(1.0)
+    bet = ctypes.c_float(0.0)
+    f = cb.cublasSgemm_v2()
+    NUL = ctypes.c_void_p(0)
+    A_, B_, C_ = ctypes.c_void_p(dA), ctypes.c_void_p(dB), ctypes.c_void_p(dC)
+    al, be = ctypes.byref(alp), ctypes.byref(bet)
+    out.append(err("null_handle_rc", f(NUL, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, al, A_, m, B_, k, be, C_, m)))
+    out.append(err("null_alpha_rc", f(h, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, NUL, A_, m, B_, k, be, C_, m)))
+    out.append(err("null_beta_rc", f(h, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, al, A_, m, B_, k, NUL, C_, m)))
+    out.append(err("null_a_rc", f(h, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, al, NUL, m, B_, k, be, C_, m)))
+    out.append(err("null_b_rc", f(h, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, al, A_, m, NUL, k, be, C_, m)))
+    out.append(err("null_c_rc", f(h, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, al, A_, m, B_, k, be, NUL, m)))
+    out.append(err("bad_transa_rc", f(h, 99, CUBLAS_OP_N, m, n, k, al, A_, m, B_, k, be, C_, m)))
+    out.append(err("bad_transb_rc", f(h, CUBLAS_OP_N, 99, m, n, k, al, A_, m, B_, k, be, C_, m)))
+    out.append(err("double_invalid_rc", f(h, 99, CUBLAS_OP_N, m, n, k, al, A_, m, B_, k, be, NUL, m)))
+    out.append(err("neg_lda_rc", f(h, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, al, A_, -1, B_, k, be, C_, m)))
+    drv.free(dA)
+    drv.free(dB)
+    drv.free(dC)
+    cb.cublasDestroy_v2()(h)
+    return out
+
+
+def _case_err_cublas_sgemv_params(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasSgemv_v2 错误路径（官方实测 · SA-0072 survey）。
+
+    ⚠️ 反直觉（官方实测）：trans=99（非法 enum）→ **SUCCESS(0)**，官方在 GEMV 上
+    **不校验 trans**；我们同样原样转发 → 返回 0。NULL handle → 1；y=NULL → 7。
+    """
+    seg = runner.seg
+    cb = seg.cublas
+    h = ctypes.c_void_p(0)
+    rc = cb.cublasCreate_v2()(ctypes.byref(h))
+    out: List[Tuple[str, str, Any]] = [err("rc", rc)]
+    if rc != 0:
+        return out
+    drv = seg.driver
+    m = n = 16
+    dA = drv.alloc(m * n * 4)
+    dX = drv.alloc(m * 4)
+    dY = drv.alloc(n * 4)
+    for d, sz in ((dA, m * n * 4), (dX, m * 4), (dY, n * 4)):
+        drv.h2d(d, b"\x00" * sz)
+    alp = ctypes.c_float(1.0)
+    bet = ctypes.c_float(0.0)
+    f = cb.cublasSgemv_v2()
+    NUL = ctypes.c_void_p(0)
+    dA_, dX_, dY_ = ctypes.c_void_p(dA), ctypes.c_void_p(dX), ctypes.c_void_p(dY)
+    al, be = ctypes.byref(alp), ctypes.byref(bet)
+    out.append(err("null_handle_rc", f(NUL, CUBLAS_OP_N, m, n, al, dA_, m, dX_, 1, be, dY_, 1)))
+    out.append(err("bad_trans_rc", f(h, 99, m, n, al, dA_, m, dX_, 1, be, dY_, 1)))
+    out.append(err("null_y_rc", f(h, CUBLAS_OP_N, m, n, al, dA_, m, dX_, 1, be, NUL, 1)))
+    drv.free(dA)
+    drv.free(dX)
+    drv.free(dY)
+    cb.cublasDestroy_v2()(h)
+    return out
+
+
+def _case_err_cublas_sbatch_params(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasSgemmStridedBatched 错误路径（官方实测 · SA-0072 survey）。
+
+    ⚠️ 反直觉（官方实测）：batch_count=0 → **SUCCESS(0)**（0 批是合法空操作）；
+    我们同样原样转发 → 返回 0。NULL handle → 1；transa=99 → 7（参数 1）。
+    """
+    seg = runner.seg
+    cb = seg.cublas
+    h = ctypes.c_void_p(0)
+    rc = cb.cublasCreate_v2()(ctypes.byref(h))
+    out: List[Tuple[str, str, Any]] = [err("rc", rc)]
+    if rc != 0:
+        return out
+    drv = seg.driver
+    m = n = k = 16
+    batch = 2
+    stride_a = m * k
+    stride_b = k * n
+    stride_c = m * n
+    dA = drv.alloc(m * k * 4 * batch)
+    dB = drv.alloc(k * n * 4 * batch)
+    dC = drv.alloc(m * n * 4 * batch)
+    for d, sz in ((dA, m * k * 4 * batch), (dB, k * n * 4 * batch), (dC, m * n * 4 * batch)):
+        drv.h2d(d, b"\x00" * sz)
+    alp = ctypes.c_float(1.0)
+    bet = ctypes.c_float(0.0)
+    f = cb.cublasSgemmStridedBatched()
+    NUL = ctypes.c_void_p(0)
+    dA_, dB_, dC_ = ctypes.c_void_p(dA), ctypes.c_void_p(dB), ctypes.c_void_p(dC)
+    al, be = ctypes.byref(alp), ctypes.byref(bet)
+    out.append(err("null_handle_rc", f(NUL, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, al, dA_, m, stride_a, dB_, k, stride_b, be, dC_, m, stride_c, batch)))
+    out.append(err("zero_batch_rc", f(h, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, al, dA_, m, stride_a, dB_, k, stride_b, be, dC_, m, stride_c, 0)))
+    out.append(err("bad_transa_rc", f(h, 99, CUBLAS_OP_N, m, n, k, al, dA_, m, stride_a, dB_, k, stride_b, be, dC_, m, stride_c, batch)))
+    drv.free(dA)
+    drv.free(dB)
+    drv.free(dC)
+    cb.cublasDestroy_v2()(h)
+    return out
+
+
+def _case_err_cublas_handle_null(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublas handle 生命周期的 NULL/边界路径（官方实测 · SA-0072 survey，多处反直觉）。
+
+    · cublasCreate_v2(NULL)   → 7 (INVALID_VALUE)
+    · cublasDestroy_v2(NULL)  → **1 (NOT_INITIALIZED)** —— 不是 0！（反直觉）
+    · cublasGetVersion_v2(NULL,&v) → **0 (SUCCESS) 且真把版本写进 v** ——
+      官方在 GetVersion 上**不校验 handle**（反直觉）；我们原样转发 → 同样 0 + 写值。
+    """
+    seg = runner.seg
+    cb = seg.cublas
+    out: List[Tuple[str, str, Any]] = []
+    out.append(err("rc", cb.cublasCreate_v2()(None)))
+    out.append(err("destroy_null_rc", cb.cublasDestroy_v2()(None)))
+    v = ctypes.c_int(0)
+    out.append(err("getversion_null_rc", cb.cublasGetVersion_v2()(None, ctypes.byref(v))))
+    out.append(num("getversion_null_val", v.value))
+    return out
+
+
+def _case_lt_desc_pref_layout_destroy(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cuBLASLt desc/pref/layout 生命周期：有效 创建→销毁 + NULL 销毁（成功路径）。
+
+    夯实三个 T 符号：MatmulDescDestroy / MatmulPreferenceDestroy / MatrixLayoutDestroy。
+    官方实测（SA-0072 survey）：有效 destroy→0；**三者 NULL destroy 都→0**（与
+    edge.destroy_null 钉的 MatmulDescDestroy(NULL)→0 一致的反直觉行为）。
+    注：这三个 Destroy 在产物里是 T 强符号但实现是薄转发壳 → 转发官方 → 返回官方码。
+    """
+    seg = runner.seg
+    lt = seg.lt
+    out: List[Tuple[str, str, Any]] = [err("rc", 0)]
+    desc = ctypes.c_void_p(0)
+    rc_c = lt.cublasLtMatmulDescCreate()(ctypes.byref(desc), CUBLAS_COMPUTE_32F, CUDA_R_32F)
+    out.append(err("desc_create_rc", rc_c))
+    out.append(err("desc_destroy_rc", lt.cublasLtMatmulDescDestroy()(desc) if desc else -1))
+    pref = ctypes.c_void_p(0)
+    rc_p = lt.cublasLtMatmulPreferenceCreate()(ctypes.byref(pref))
+    out.append(err("pref_create_rc", rc_p))
+    out.append(err("pref_destroy_rc", lt.cublasLtMatmulPreferenceDestroy()(pref) if pref else -1))
+    lay = ctypes.c_void_p(0)
+    rc_l = lt.cublasLtMatrixLayoutCreate()(ctypes.byref(lay), CUDA_R_32F, 16, 16, 16)
+    out.append(err("layout_create_rc", rc_l))
+    out.append(err("layout_destroy_rc", lt.cublasLtMatrixLayoutDestroy()(lay) if lay else -1))
+    out.append(err("desc_destroy_null_rc", lt.cublasLtMatmulDescDestroy()(None)))
+    out.append(err("pref_destroy_null_rc", lt.cublasLtMatmulPreferenceDestroy()(None)))
+    out.append(err("layout_destroy_null_rc", lt.cublasLtMatrixLayoutDestroy()(None)))
+    return out
+
+
+def _case_err_lt_desc_set_attr_invalid(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasLtMatmulDescSetAttribute 错误路径（官方实测 · SA-0072 survey，全部 →7）。
+
+    · NULL desc → 7 · 非法 attr(999999) → 7 · 两个同时非法(NULL+非法attr) → 7 · buf=NULL → 7。
+    我们的 MatmulDescSetAttribute 是薄转发壳 → 转发官方 → 返回官方码 → 不崩。
+    """
+    seg = runner.seg
+    lt = seg.lt
+    desc = ctypes.c_void_p(0)
+    rc_c = lt.cublasLtMatmulDescCreate()(ctypes.byref(desc), CUBLAS_COMPUTE_32F, CUDA_R_32F)
+    out: List[Tuple[str, str, Any]] = [err("rc", rc_c)]
+    if rc_c != 0 or not desc:
+        return out
+    v = ctypes.c_int32(CUBLAS_COMPUTE_32F)
+    f = lt.cublasLtMatmulDescSetAttribute()
+    out.append(err("null_desc_rc", f(None, CUBLASLT_MATMUL_DESC_COMPUTE_TYPE, ctypes.byref(v), 4)))
+    out.append(err("bad_attr_rc", f(desc, 999999, ctypes.byref(v), 4)))
+    out.append(err("double_invalid_rc", f(None, 999999, ctypes.byref(v), 4)))
+    out.append(err("null_buf_rc", f(desc, CUBLASLT_MATMUL_DESC_COMPUTE_TYPE, None, 4)))
+    lt.cublasLtMatmulDescDestroy()(desc)
+    return out
+
+
+def _case_err_lt_pref_set_attr_invalid(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasLtMatmulPreferenceSetAttribute 错误路径（官方实测 · SA-0072 survey，全部 →7）。
+
+    · NULL pref → 7 · 非法 attr(999999) → 7 · 两个同时非法(NULL+非法attr) → 7。
+    """
+    seg = runner.seg
+    lt = seg.lt
+    pref = ctypes.c_void_p(0)
+    rc_p = lt.cublasLtMatmulPreferenceCreate()(ctypes.byref(pref))
+    out: List[Tuple[str, str, Any]] = [err("rc", rc_p)]
+    if rc_p != 0 or not pref:
+        return out
+    v = ctypes.c_uint64(1 << 20)
+    f = lt.cublasLtMatmulPreferenceSetAttribute()
+    out.append(err("null_pref_rc", f(None, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, ctypes.byref(v), 8)))
+    out.append(err("bad_attr_rc", f(pref, 999999, ctypes.byref(v), 8)))
+    out.append(err("double_invalid_rc", f(None, 999999, ctypes.byref(v), 8)))
+    lt.cublasLtMatmulPreferenceDestroy()(pref)
+    return out
+
+
 CASE_IMPLS = {
     "iso.symbol_ownership": _case_isolation,
     "iso.lt_version": _case_lt_version,
@@ -1800,6 +2136,17 @@ CASE_IMPLS = {
     "err.pref_set_attr_bad_size": _case_err_pref_set_attr_bad_size,
     "err.layout_set_attr_bad_size": _case_err_layout_set_attr_bad_size,
     "err.matmul_null_handle": _case_err_matmul_null_handle,
+    # SA-0072 · 夯实已实现的 CUDA-X（经典 cuBLAS T 符号）
+    "cublas.sgemm_ab": _case_cublas_sgemm_ab,
+    "cublas.sgemv_beta": _case_cublas_sgemv_beta,
+    "err.cublas_sgemm_params": _case_err_cublas_sgemm_params,
+    "err.cublas_sgemv_params": _case_err_cublas_sgemv_params,
+    "err.cublas_sbatch_params": _case_err_cublas_sbatch_params,
+    "err.cublas_handle_null": _case_err_cublas_handle_null,
+    # SA-0072 · 夯实已实现的 CUDA-X（cuBLASLt T 符号）
+    "life.lt_desc_pref_layout_destroy": _case_lt_desc_pref_layout_destroy,
+    "err.lt_desc_set_attr_invalid": _case_err_lt_desc_set_attr_invalid,
+    "err.lt_pref_set_attr_invalid": _case_err_lt_pref_set_attr_invalid,
 }
 
 

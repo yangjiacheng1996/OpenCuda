@@ -1652,6 +1652,91 @@ def _case_num_backend_graph(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[
     return out
 
 
+# ── SA-0072 · 夯实已实现的 CUDA-X（cuDNN T 符号）───────────────────────────
+#
+# 针对 nm 实测的 cuDNN T 符号补差分背书：cudnnBackendSetAttribute /
+# cudnnBackendDestroyDescriptor / cudnnBackendExecute。错误码全部来自 SA-0072
+# 官方 survey（独立子进程，确认官方不段错误）。读 src 确认：我们的 SetAttribute /
+# DestroyDescriptor 是转发壳（ADR-005），Execute 重建失败即原样转发官方
+# （cudnn_backend_execute.cc ForwardToOfficial）→ 错误路径不崩、返回官方码。
+
+def _case_err_set_attr_invalid_combo(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cudnnBackendSetAttribute 错误路径补充（SA-0072 survey）：两个同时非法 + 错属性族。
+
+    · NULL desc + 非法 attr(999999) → 2002（BAD_PARAM_NULL_POINTER，NULL 检查优先）
+    · tensor desc 上设 CONV 属性(100) → 2000（BAD_PARAM，属性不属于该描述符类型）
+    既有 err.set_attr 覆盖了 null_desc / bad_attr 单独情形，本用例补「同时非法」与
+    「错属性族」两类组合。
+    """
+    r = runner
+    api = r.seg.api
+    rc, d = r._create(CUDNN_BACKEND_TENSOR_DESCRIPTOR)
+    out: List[Tuple[str, str, Any]] = [err("rc", rc)]
+    if not d.value:
+        return out
+    i64 = ctypes.c_int64(16)
+    i32 = ctypes.c_int32(CUDNN_DATA_FLOAT)
+    out.append(err("null_desc_bad_attr_rc", api.cudnnBackendSetAttribute()(
+        None, 999999, CUDNN_TYPE_INT64, 1, ctypes.byref(i64))))
+    out.append(err("wrong_family_rc", api.cudnnBackendSetAttribute()(
+        d, CUDNN_ATTR_CONVOLUTION_COMP_TYPE, CUDNN_TYPE_INT32, 1, ctypes.byref(i32))))
+    out.append(err("destroy_rc", api.cudnnBackendDestroyDescriptor()(d)))
+    return out
+
+
+def _case_err_execute_paths(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cudnnBackendExecute 错误路径（SA-0072 survey）——Execute 的首批差分覆盖。
+
+    · Execute(NULL, NULL, NULL) → 2000（BAD_PARAM）
+    · Execute(H, NULL, NULL)    → 2000
+    我们的 Execute：plan=NULL → 重建失败 → 原样转发官方 → 返回官方码 → 不崩。
+
+    ⚠️ 成功路径在本机**不可达**（heuristics 返回 0 个可用 engine，README §18.5
+       已知限制 #19）→ 这里只测错误路径。基于 opgraph 的错误路径
+       （Execute(H,og,NULL)→2000、Execute(H,og,空variant_pack)→2004）需要完整
+       opgraph 夹具，记为已知限制（见交付说明），不在本用例内。
+    """
+    r = runner
+    api = r.seg.api
+    hrc = r.seg.ensure_handle()
+    out: List[Tuple[str, str, Any]] = [err("rc", hrc)]
+    if hrc != 0:
+        return out
+    out.append(err("all_null_rc", api.cudnnBackendExecute()(None, None, None)))
+    out.append(err("null_graph_rc", api.cudnnBackendExecute()(r.seg.handle, None, None)))
+    return out
+
+
+def _case_life_backend_destroy_valid(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cudnnBackendDestroyDescriptor 成功路径：多类型有效描述符 创建→销毁（SA-0072 survey）。
+
+    官方实测：conv/tensor/op_conv_fwd/opgraph/variant_pack/pointwise/heur 七类
+    create→0、destroy→0。desc.create_types 虽也创建+销毁这些类型，但**没断言
+    destroy 返回码**；本用例专门断言 destroy_rc=0（夯实 T 符号 DestroyDescriptor
+    的有效路径）。
+
+    ⚠️ **双重销毁**（同一描述符 destroy 两次）官方会**段错误**（SA-0072 survey 实测
+       SIGSEGV）→ 按 §19.3 **不进**差分用例。
+    """
+    r = runner
+    api = r.seg.api
+    out: List[Tuple[str, str, Any]] = [err("rc", 0)]
+    for label, dtype in (
+        ("conv", CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR),
+        ("tensor", CUDNN_BACKEND_TENSOR_DESCRIPTOR),
+        ("op_conv_fwd", CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR),
+        ("opgraph", CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR),
+        ("variant_pack", CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR),
+        ("pointwise", CUDNN_BACKEND_POINTWISE_DESCRIPTOR),
+        ("heur", CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR),
+    ):
+        rc, d = r._create(dtype)
+        out.append(err(f"create_{label}_rc", rc))
+        drc = api.cudnnBackendDestroyDescriptor()(d) if d.value else -1
+        out.append(err(f"destroy_{label}_rc", drc))
+    return out
+
+
 CASE_IMPLS = {
     "iso.symbol_ownership": _case_isolation,
     "iso.version": _case_version,
@@ -1666,6 +1751,10 @@ CASE_IMPLS = {
     "err.destroy_null": _case_err_destroy_null,
     "num.conv_forward": _case_num_conv,
     "num.backend_graph": _case_num_backend_graph,
+    # SA-0072 · 夯实已实现的 CUDA-X（cuDNN T 符号）
+    "err.set_attr_invalid_combo": _case_err_set_attr_invalid_combo,
+    "err.execute_paths": _case_err_execute_paths,
+    "life.backend_destroy_valid": _case_life_backend_destroy_valid,
 }
 
 

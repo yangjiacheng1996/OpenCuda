@@ -2873,6 +2873,432 @@
           "artifact": "fp32"
         }
       ]
+    },
+    {
+      "id": "cublas.sgemm_alpha_beta",
+      "symbol": "cublasSgemm_v2",
+      "library": "libcublas.so.13",
+      "title": "经典 cublasSgemm_v2 · alpha=2.5 / beta=0.5 / C 预置非零（scale+accumulate 路径）",
+      "purpose": [
+        "既有 cublas.sgemm_256 只用 alpha=1 / beta=0 / C 全零 —— beta 分支",
+        "（D = alpha·op(A)op(B) + beta·C_in，经典 API 是 in-place：C 既是输入也是输出）",
+        "从没被覆盖。本用例把 C 预置成非零、alpha=2.5 / beta=0.5，专门验证我们内核",
+        "「读旧 C + 缩放 + 累加」是否正确（beta 处理错了会立刻被差分抓到）。",
+        "数值走 models.cublas_lt_gemm.fp32 档（rtol=1e-5, atol=1e-4）：覆盖 fp32 GEMM",
+        "实测 2 ulp ≈ 1.3e-7 的累加顺序差，又不至于宽到掩盖真错误（AGENTS.md §7.3）。"
+      ],
+      "tags": [
+        "numeric",
+        "gemm",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.sgemm_ab",
+      "config": "sgemm_256",
+      "model": "cublas_lt_gemm",
+      "alpha": 2.5,
+      "beta": 0.5,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        }
+      ]
+    },
+    {
+      "id": "cublas.sgemv_beta",
+      "symbol": "cublasSgemv_v2",
+      "library": "libcublas.so.13",
+      "title": "经典 cublasSgemv_v2 · beta=0.5 / y 预置非零（GEMV beta 路径）",
+      "purpose": [
+        "既有 cublas.sgemv_n/t 都用 beta=0（y 被整体覆盖）→ beta 分支没覆盖。",
+        "本用例 beta=0.5、y 预置非零：y_final = alpha·op(A)·x + beta·y_in。"
+      ],
+      "tags": [
+        "numeric",
+        "gemv",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "cublas.sgemv_beta",
+      "config": "sgemv_64x48_n",
+      "model": "cublas_lt_gemm",
+      "beta": 0.5,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "matmul_rc",
+          "kind": "error_code",
+          "artifact": "exact"
+        },
+        {
+          "name": "output",
+          "kind": "informational",
+          "artifact": "exact"
+        },
+        {
+          "name": "out_sum",
+          "kind": "numeric",
+          "artifact": "fp32"
+        },
+        {
+          "name": "out_max_abs",
+          "kind": "numeric",
+          "artifact": "fp32"
+        }
+      ]
+    },
+    {
+      "id": "err.cublas_sgemm_params",
+      "symbol": "cublasSgemm_v2",
+      "library": "libcublas.so.13",
+      "title": "[失败用例] cublasSgemm_v2 错误路径（出参 NULL / 非法 enum / 两个同时非法）",
+      "purpose": [
+        "官方实测码（SA-0072 survey，每个探测独立子进程确认官方不段错误）：",
+        "  NULL handle → 1 (NOT_INITIALIZED)",
+        "  alpha/beta/A/B/C = NULL → 7 (INVALID_VALUE)",
+        "  transa/transb = 99（非法 enum）→ 7",
+        "  两个同时非法（transa=99 + C=NULL）→ 7（官方先报参数 1）",
+        "  lda = -1 → 7（参数 8）",
+        "我们的实现「不满足准入就原样转发官方」（ADR-003 §2.2）→ 转发官方 → 返回官方码 → 不崩。"
+      ],
+      "tags": [
+        "error_code",
+        "failure",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "err.cublas_sgemm_params",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_handle_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_alpha_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_beta_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_a_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_b_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_c_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad_transa_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad_transb_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "double_invalid_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "neg_lda_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.cublas_sgemv_params",
+      "symbol": "cublasSgemv_v2",
+      "library": "libcublas.so.13",
+      "title": "[失败用例] cublasSgemv_v2 错误路径（含反直觉：非法 trans 仍返回成功）",
+      "purpose": [
+        "官方实测（SA-0072 survey）：",
+        "  NULL handle → 1",
+        "  trans=99（非法 enum）→ 0 (SUCCESS) —— 官方在 GEMV 上不校验 trans（反直觉）",
+        "  y=NULL（出参 NULL）→ 7",
+        "我们同样原样转发 → 返回相同码。"
+      ],
+      "tags": [
+        "error_code",
+        "failure",
+        "edge_case",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "err.cublas_sgemv_params",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_handle_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad_trans_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_y_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.cublas_sbatch_params",
+      "symbol": "cublasSgemmStridedBatched",
+      "library": "libcublas.so.13",
+      "title": "[失败用例] cublasSgemmStridedBatched 错误路径（含反直觉：batch=0 仍返回成功）",
+      "purpose": [
+        "官方实测（SA-0072 survey）：",
+        "  NULL handle → 1",
+        "  batch_count=0 → 0 (SUCCESS)（0 批是合法空操作，反直觉）",
+        "  transa=99 → 7（参数 1）",
+        "我们同样原样转发 → 返回相同码。"
+      ],
+      "tags": [
+        "error_code",
+        "failure",
+        "edge_case",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "err.cublas_sbatch_params",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_handle_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "zero_batch_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad_transa_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.cublas_handle_null",
+      "symbol": "cublasCreate_v2",
+      "library": "libcublas.so.13",
+      "title": "[边界用例] cublas handle 生命周期 NULL 路径（多处反直觉）",
+      "purpose": [
+        "官方实测（SA-0072 survey）：",
+        "  cublasCreate_v2(NULL) → 7 (INVALID_VALUE)",
+        "  cublasDestroy_v2(NULL) → 1 (NOT_INITIALIZED) —— 不是 0！（反直觉）",
+        "  cublasGetVersion_v2(NULL,&v) → 0 (SUCCESS) 且真把版本号写进 v ——",
+        "    官方在 GetVersion 上不校验 handle（反直觉）",
+        "我们原样转发 → 返回相同码 + 相同版本值。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "hardening"
+      ],
+      "expect": "error",
+      "expect_error_code": 7,
+      "impl": "err.cublas_handle_null",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "destroy_null_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "getversion_null_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "getversion_null_val",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "life.lt_desc_pref_layout_destroy",
+      "symbol": "cublasLtMatmulDescDestroy",
+      "title": "cuBLASLt desc/pref/layout 生命周期：有效 创建→销毁 + NULL 销毁（成功路径）",
+      "purpose": [
+        "夯实三个 T 符号：MatmulDescDestroy / MatmulPreferenceDestroy / MatrixLayoutDestroy。",
+        "官方实测（SA-0072 survey）：有效 destroy→0；三者 NULL destroy 都→0",
+        "（与 edge.destroy_null 钉的 MatmulDescDestroy(NULL)→0 一致的反直觉行为）。",
+        "注：这三个 Destroy 在产物里是 T 强符号但实现是薄转发壳 → 转发官方 → 返回官方码。"
+      ],
+      "tags": [
+        "error_code",
+        "lifecycle",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "life.lt_desc_pref_layout_destroy",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "desc_create_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "desc_destroy_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "pref_create_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "pref_destroy_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "layout_create_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "layout_destroy_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "desc_destroy_null_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "pref_destroy_null_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "layout_destroy_null_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.lt_desc_set_attr_invalid",
+      "symbol": "cublasLtMatmulDescSetAttribute",
+      "title": "[失败用例] cublasLtMatmulDescSetAttribute 错误路径（全部 →7）",
+      "purpose": [
+        "官方实测（SA-0072 survey）：NULL desc → 7；非法 attr(999999) → 7；",
+        "两个同时非法（NULL desc + 非法 attr）→ 7；buf=NULL → 7。",
+        "我们的 MatmulDescSetAttribute 是薄转发壳 → 转发官方 → 返回官方码 → 不崩。"
+      ],
+      "tags": [
+        "error_code",
+        "failure",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "err.lt_desc_set_attr_invalid",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_desc_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad_attr_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "double_invalid_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_buf_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "err.lt_pref_set_attr_invalid",
+      "symbol": "cublasLtMatmulPreferenceSetAttribute",
+      "title": "[失败用例] cublasLtMatmulPreferenceSetAttribute 错误路径（全部 →7）",
+      "purpose": [
+        "官方实测（SA-0072 survey）：NULL pref → 7；非法 attr(999999) → 7；",
+        "两个同时非法（NULL pref + 非法 attr）→ 7。"
+      ],
+      "tags": [
+        "error_code",
+        "failure",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "err.lt_pref_set_attr_invalid",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_pref_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad_attr_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "double_invalid_rc",
+          "kind": "error_code"
+        }
+      ]
     }
   ]
 }
