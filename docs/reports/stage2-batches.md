@@ -113,17 +113,22 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | --- | --- | --- | --- | --- |
 | **E1** 显存池 | `SA-0038` | 20 | ✅ 验收 | 全部自研；libcudart **T 148→159** |
 | **E2a** 2D/3D memset + array 拷贝 | `SA-0040` | 9 | ✅ 验收 | 全部自研（3D memset 与 array 拷贝**自己拼**）；**T 159→168** |
-| **E2b** array / mipmapped 对象 | `SA-0041` → **`SA-0048`** | 13 | 🟡 **在途**（重派） | `cudaMallocArray` `cudaMalloc3DArray` `cudaFreeArray` `cudaMalloc{,3D}Array` 的 mipmapped 版 · `cudaGetChannelDesc` `cudaArrayGetInfo` `cudaArrayGetPlane` `cuda{,Mipmapped}ArrayGet{MemoryRequirements,SparseProperties}` `cudaGetMipmappedArrayLevel` |
-| **E2c** UVM / 批量 | `SA-0042` → **`SA-0049`** | 13 | 🟡 **在途**（续派） | `cudaMemAdvise` `cudaMemPrefetch{,Batch}Async` `cudaMemDiscard{,AndPrefetch}BatchAsync` `cudaMemRangeGetAttribute(s)` `cudaMemcpyBatchAsync` + 5 个 `_ptsz`；**盘上已有 767 行未验证实现** → 新 Agent 先复核再收尾 |
-| **E2d** `_ptsz` 收口 + 符号拷贝 + peer | `SA-0043` → **`SA-0050`** | 15 | 🟡 **在途**（续派） | mempool / memset / array 拷贝的 `_ptsz` · `cudaMemcpy{To,From}SymbolAsync(+_ptsz)` · `cudaMemcpyPeer(Async)`；**盘上只有头文件**（9 个声明），无 `.cc` |
-| **E2e** 修 `ISSUE-0002`（校验顺序） | `SA-0044` | 5（已 `T`） | ⚪ **待发** | 只改 5 个入口的校验顺序（官方 **21** / 我们 **400**） |
-| **E3a** device 的 limit/cache/flags/PCI/指针属性 | `SA-0045` | 12 | ⚪ **待发**（任务书已写好） | `cudaDevice{Get,Set}Limit` `cudaDevice{Get,Set}CacheConfig` `cudaDevice{Get,Set}SharedMemConfig` `cudaGet/SetDeviceFlags` `cudaInitDevice` `cudaDeviceGetPCIBusId` `cudaDeviceGetByPCIBusId` `cudaPointerGetAttributes` |
-| **E3p** `cudaGetDeviceProperties` + `cudaChooseDevice` | `SA-0046` | 2 | ⚪ **待发**（任务书已写好） | **工作量最大的一批**：`cudaDeviceProp` 上百字段逐个填 + 逐字段与官方比对；框架启动必读 |
+| **E2b** array / mipmapped 对象 | `SA-0041` → **`SA-0048`** | 13 | ✅ 验收 | 全部自研（分配族**自己拼**：自建 channel↔`(format,channels)` 两张映射表，48 种 desc 无损 round-trip）；**T 194→207** |
+| **E2c** UVM / 批量 | `SA-0042` → **`SA-0049`** | 13 | ✅ 验收 | 13 个全自研（驱动直通）；**T 168→181**；⚠️ 本机**无 UVM** → 行为验证只到返回码 |
+| **E2d** `_ptsz` 收口 + 符号拷贝 + peer | `SA-0043` → **`SA-0050`** | 15 | ✅ 验收 | 13 个 `T`（B 组两个基名**显式转发 + 记录原因**）；**T 181→194** |
+| **E2e** 修 `ISSUE-0002`（校验顺序） | `SA-0044` | 5（已 `T`） | 🟡 **在途** | 只改 5 个入口的校验顺序（官方 **21** / 我们 **400**） |
+| **E3a** device 的 limit/cache/flags/PCI/指针属性 | `SA-0045` | 12 | 🟡 **在途** | `cudaDevice{Get,Set}Limit` `cudaDevice{Get,Set}CacheConfig` `cudaDevice{Get,Set}SharedMemConfig` `cudaGet/SetDeviceFlags` `cudaInitDevice` `cudaDeviceGetPCIBusId` `cudaDeviceGetByPCIBusId` `cudaPointerGetAttributes` |
+| **E3p** `cudaGetDeviceProperties` + `cudaChooseDevice` | `SA-0046` | 2 | 🟡 **在途** | **工作量最大的一批**：`cudaDeviceProp` 上百字段逐个填 + 逐字段与官方比对；框架启动必读 |
 | **E3m** device 零散能力 + 「驱动没导出」的那几个 | `SA-0047` | 11 | ⚪ **待发**（等 **`SA-0050`** 的 B 组结论） | 6 个自研（纹理宽度 / 图显存属性 / 原子能力 / NvSciSync）+ 5 个**显式转发并记录原因** |
 | **E4** 外部内存/信号量 8 + 指针属性 4 + host 2 | 待发 | 14 | ⚪ | — |
 | **E5** library 8 + array/纹理 7 | 待发 | 15 | ⚪ | — |
 | **A** 图族 102 | 待发 | 102 | ⚪ | 拆 A1/A2/A3 |
 | **F** logs 5 + profiler 2 | 待发 | 7 | ⚪ | 只转发（原因逐个记） |
+
+> **E2 三批验收后的事实（2026-12-05）**：libcudart **T 207 / W 215 / missing 0**；
+> 四库合计 T **221**、已实现率 **13.9%**；差分 **cudart 338/338 用例 · 574/574 检查项**、
+> cublas 47/47、cudnn 14/14（全 PASS）；全量单测 **483 / 0 / 5**。
+> 提交链：`98249aa`（E2c）→ `b400093`（E2d）→ `47120ef`（E2b + 差分 + 全量表）。
 
 > **E2b/E2c/E2d 是本项目第一次三个 Agent 同时在途**（AGENTS.md §0.5 / R14 的上限）。
 > 隔离手段：① 文件白名单互不重叠；② 实测表各写 `docs/reports/surface/SA-00XX.md`
