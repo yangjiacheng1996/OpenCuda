@@ -83,6 +83,19 @@
 //       ArrayToArray 两边都是 device → 只接受 D2D / Default。
 //       不满足 → cudaErrorInvalidMemcpyDirection(21)。
 //
+//   ⚠️ **array 变体的校验顺序**（SA-0044 实测，2026-12-05；修 ISSUE-0002）：
+//     官方按 **pitch → kind → array 句柄** 的顺序查（ToArray/FromArray；
+//     ArrayToArray 没有 pitch，是 **kind → src → dst**）。
+//     两个参数同时非法时，**第一个查到的说了算**：
+//       pitch 非法 + kind 非法 + array NULL → **12**（不是 21/400）；
+//       kind 非法 + array NULL（pitch 合法）→ **21**（不是 400）；
+//       kind 合法 + array NULL → **400**（A2A 的 dst=NULL 是 **1**）。
+//     ⚠️ 唯一的例外：**width==0 或 height==0 → 官方直接 0**（静默 no-op，
+//       连 kind / NULL / pitch 都不查；与 1D 族的「count==0 → 0」同构，
+//       SA-0040 实测）。本实现**没有**这条早退 —— 本批只改顺序，
+//       零维度问题已带完整实测数据报告 PM（docs/reports/surface/SA-0044.md §7）。
+//     完整四格 / 全 kind 矩阵见 docs/reports/surface/SA-0044.md。
+//
 //   ⚠️ **数组变体的 width / wOffset 单位是「字节」，不是「元素」**
 //     （官方文档 cuda_runtime_api.h:6023 明确写 "columns in bytes"，
 //      实测也一致：float 数组、wOffset=4 → 落在第 1 个 float）。
@@ -522,6 +535,12 @@ bool PitchIsValid(size_t width, size_t height, size_t dst_pitch, size_t src_pitc
 //   cudaMemcpy2DFromArray    src == NULL → 400
 //   cudaMemcpy2DArrayToArray src == NULL → 400
 //   cudaMemcpy2DArrayToArray dst == NULL → **1**（不对称！实测如此）
+//
+// ⚠ 校验顺序（SA-0044 实测，ISSUE-0002；明细见 docs/reports/surface/SA-0044.md）：
+//   这两个 NULL 检查**都排在 kind 之后**（ToArray/FromArray 还排在 pitch 之后）：
+//   「array NULL + kind 非法」官方给 kind 的码（21），**不是** 400。
+//   唯一的例外是零维度：width==0 或 height==0 → 官方直接 0（连 NULL/kind 都不查，
+//   SA-0044 实测）—— 本实现**没有**这条早退（本批只改顺序，零维度问题已报告 PM）。
 constexpr cudaError_t kNullArrayHandle = cudaErrorInvalidResourceHandle;
 
 // ── 观测钩子的计数 ──────────────────────────────────────────────────────────
@@ -1000,18 +1019,24 @@ extern "C" cudaError_t cudaMemcpy2DFromArray(void* dst, size_t dpitch, cudaArray
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
-  if (src == nullptr) {
-    // 官方实测：cudaMemcpy2DFromArray src=NULL → 400
-    return kNullArrayHandle;
+  // ⚠ 校验顺序（SA-0044 实测，ISSUE-0002）：官方的顺序是
+  //   **pitch → kind → array 句柄**。两个参数同时非法时，第一个查到的说了算：
+  //     dpitch<width + kind 非法 + array NULL → 官方 12（不是 400/21）；
+  //     kind 非法 + array NULL（pitch 合法）  → 官方 21（不是 400）；
+  //     kind 合法   + array NULL              → 官方 400。
+  //   实测明细见 docs/reports/surface/SA-0044.md。
+  if (width != 0 && height != 0 && dpitch < width) {
+    // 官方实测：cudaMemcpy2DFromArray dpitch < width → 12
+    return cudaErrorInvalidPitchValue;
   }
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyDeviceToHost &&
       kind != cudaMemcpyDeviceToDevice) {
     // 官方实测：cudaMemcpy2DFromArray kind=H2D → 21
     return cudaErrorInvalidMemcpyDirection;
   }
-  if (width != 0 && height != 0 && dpitch < width) {
-    // 官方实测：cudaMemcpy2DFromArray dpitch < width → 12
-    return cudaErrorInvalidPitchValue;
+  if (src == nullptr) {
+    // 官方实测：cudaMemcpy2DFromArray src=NULL → 400
+    return kNullArrayHandle;
   }
   MemSide src_side = MemSide::kDevice;
   MemSide dst_side = MemSide::kHost;
@@ -1049,15 +1074,16 @@ extern "C" cudaError_t cudaMemcpy2DFromArrayAsync(void* dst, size_t dpitch, cuda
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
-  if (src == nullptr) {
-    return kNullArrayHandle;
+  // ⚠ 校验顺序同 cudaMemcpy2DFromArray（SA-0044 实测）：pitch → kind → array 句柄。
+  if (width != 0 && height != 0 && dpitch < width) {
+    return cudaErrorInvalidPitchValue;
   }
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyDeviceToHost &&
       kind != cudaMemcpyDeviceToDevice) {
     return cudaErrorInvalidMemcpyDirection;
   }
-  if (width != 0 && height != 0 && dpitch < width) {
-    return cudaErrorInvalidPitchValue;
+  if (src == nullptr) {
+    return kNullArrayHandle;
   }
   MemSide dst_side = MemSide::kHost;
   if (kind == cudaMemcpyDefault) {
@@ -1093,18 +1119,20 @@ extern "C" cudaError_t cudaMemcpy2DToArray(cudaArray_t dst, size_t wOffset, size
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
-  if (dst == nullptr) {
-    // 官方实测：cudaMemcpy2DToArray dst=NULL → 400
-    return kNullArrayHandle;
+  // ⚠ 校验顺序（SA-0044 实测，ISSUE-0002）：官方的顺序是
+  //   **pitch → kind → array 句柄**（同 cudaMemcpy2DFromArray）。
+  if (width != 0 && height != 0 && spitch < width) {
+    // 官方实测：cudaMemcpy2DToArray spitch < width → 12
+    return cudaErrorInvalidPitchValue;
   }
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyHostToDevice &&
       kind != cudaMemcpyDeviceToDevice) {
     // 官方实测：cudaMemcpy2DToArray kind=H2H / D2H → 21
     return cudaErrorInvalidMemcpyDirection;
   }
-  if (width != 0 && height != 0 && spitch < width) {
-    // 官方实测：cudaMemcpy2DToArray spitch < width → 12
-    return cudaErrorInvalidPitchValue;
+  if (dst == nullptr) {
+    // 官方实测：cudaMemcpy2DToArray dst=NULL → 400
+    return kNullArrayHandle;
   }
   MemSide src_side = MemSide::kHost;
   if (kind == cudaMemcpyDefault) {
@@ -1138,15 +1166,16 @@ extern "C" cudaError_t cudaMemcpy2DToArrayAsync(cudaArray_t dst, size_t wOffset,
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
-  if (dst == nullptr) {
-    return kNullArrayHandle;
+  // ⚠ 校验顺序同 cudaMemcpy2DToArray（SA-0044 实测）：pitch → kind → array 句柄。
+  if (width != 0 && height != 0 && spitch < width) {
+    return cudaErrorInvalidPitchValue;
   }
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyHostToDevice &&
       kind != cudaMemcpyDeviceToDevice) {
     return cudaErrorInvalidMemcpyDirection;
   }
-  if (width != 0 && height != 0 && spitch < width) {
-    return cudaErrorInvalidPitchValue;
+  if (dst == nullptr) {
+    return kNullArrayHandle;
   }
   MemSide src_side = MemSide::kHost;
   if (kind == cudaMemcpyDefault) {
@@ -1182,6 +1211,15 @@ extern "C" cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t wOffsetD
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
+  // ⚠ 校验顺序（SA-0044 实测，ISSUE-0002）：官方的顺序是
+  //   **kind → src 句柄 → dst 句柄**（本符号没有 pitch 参数）。
+  //   两侧都 NULL + kind 非法 → 官方 21；两侧都 NULL + kind 合法 → 官方 400
+  //   （src 在 dst 之前）；单独 dst=NULL（kind 合法）→ 官方 1（与 src 不对称）。
+  //   实测明细见 docs/reports/surface/SA-0044.md。
+  if (kind != cudaMemcpyDefault && kind != cudaMemcpyDeviceToDevice) {
+    // 官方实测：cudaMemcpy2DArrayToArray kind=H2H → 21
+    return cudaErrorInvalidMemcpyDirection;
+  }
   if (src == nullptr) {
     // 官方实测：cudaMemcpy2DArrayToArray src=NULL → 400
     return kNullArrayHandle;
@@ -1189,10 +1227,6 @@ extern "C" cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t wOffsetD
   if (dst == nullptr) {
     // 官方实测：cudaMemcpy2DArrayToArray dst=NULL → 1（与上面不对称！）
     return cudaErrorInvalidValue;
-  }
-  if (kind != cudaMemcpyDefault && kind != cudaMemcpyDeviceToDevice) {
-    // 官方实测：cudaMemcpy2DArrayToArray kind=H2H → 21
-    return cudaErrorInvalidMemcpyDirection;
   }
   Copy2DPlan plan;
   plan.src_type = CU_MEMORYTYPE_ARRAY;

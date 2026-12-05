@@ -114,6 +114,7 @@ const char* const kTwelveSymbols[] = {
 constexpr int kInvalidValue = 1;             // cudaErrorInvalidValue
 constexpr int kInvalidPitchValue = 12;        // cudaErrorInvalidPitchValue
 constexpr int kInvalidMemcpyDirection = 21;   // cudaErrorInvalidMemcpyDirection
+constexpr int kInvalidResourceHandle = 400;   // cudaErrorInvalidResourceHandle
 constexpr int kInvalidDevice = 101;           // cudaErrorInvalidDevice
 
 // ── 官方侧的辅助函数（都从改名副本取） ────────────────────────────────────
@@ -771,6 +772,231 @@ TEST(RuntimeMemcpy2D3D, Memcpy2DArrayErrorPathsMatchOfficial) {
 
   helpers.free_array_fn(array);
   helpers.free_array_fn(array2);
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 校验顺序：两个参数同时非法时，返回码必须与官方一致（ISSUE-0002 / SA-0044）
+// ════════════════════════════════════════════════════════════════════════════
+
+// ── 背景 ─────────────────────────────────────────────────────────────────────
+//
+// SA-0032 的实现**先**判 array==NULL（400），官方**先**判 kind（21）→
+// 「array 为 NULL 且 kind 不合法」时官方 21、我们 400（ISSUE-0002）。
+//
+// SA-0044 用独立探针（每场景一个进程）实测出官方的完整顺序
+// （明细表：docs/reports/surface/SA-0044.md）：
+//
+//   ToArray / FromArray（含 Async）：**pitch → kind → array 句柄(400)**
+//   ArrayToArray（无 pitch）：       **kind → src 句柄(400) → dst 句柄(1)**
+//
+//   * pitch 非法 + kind 非法 + array NULL → **12**（pitch 最先）；
+//   * kind 非法 + array NULL（pitch 合法）→ **21**（kind 在 NULL 之前）；
+//   * kind 合法 + array NULL → **400**（A2A 的 dst=NULL 单独非法时是 **1**，不对称）；
+//   * ArrayToArray 两侧都 NULL + kind 合法 → **400**（src 在 dst 之前）。
+//
+// ⚠ 期望值全部是官方在**本用例同一输入**下的实测值（AGENTS.md §9.2.1 第 1 条），
+//   不是照抄任何记录表。
+// ⚠ 已销毁的流 + 合法拷贝会让**官方与我们一起段错误**（SA-0044 实测，
+//   探针 G.to.deadvalid1 / G.from.deadvalid2）→ 按 §9.2.1 第 3 条**不进单测**。
+// ⚠ width==0 / height==0 时官方直接 0（静默 no-op，连 kind/NULL 都不查）——
+//   本实现没有这条早退（SA-0044 已报告 PM，本批只改顺序）→ 本用例**不测**零维度。
+TEST(RuntimeMemcpy2D3D, Memcpy2DArrayValidationOrderMatchOfficial) {
+  using opencuda::cudart_test::OpenOfficialCopy;
+  using opencuda::cudart_test::OpenProduct;
+
+  if (OpenProduct() == nullptr) {
+    SKIP_TEST("找不到本项目的产物 libcudart.so.13");
+  }
+  if (OpenOfficialCopy() == nullptr) {
+    SKIP_TEST("改名副本未准备");
+  }
+  if (!EnsureRuntimeReady()) {
+    SKIP_TEST("官方 runtime 初始化失败");
+  }
+
+  Memcpy2DToArrayFn our_to = ProductSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  Memcpy2DToArrayFn official_to = OfficialSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  Memcpy2DToArrayAsyncFn our_to_async =
+      ProductSymbol<Memcpy2DToArrayAsyncFn>("cudaMemcpy2DToArrayAsync");
+  Memcpy2DToArrayAsyncFn official_to_async =
+      OfficialSymbol<Memcpy2DToArrayAsyncFn>("cudaMemcpy2DToArrayAsync");
+  Memcpy2DFromArrayFn our_from =
+      ProductSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  Memcpy2DFromArrayFn official_from =
+      OfficialSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  Memcpy2DFromArrayAsyncFn our_from_async =
+      ProductSymbol<Memcpy2DFromArrayAsyncFn>("cudaMemcpy2DFromArrayAsync");
+  Memcpy2DFromArrayAsyncFn official_from_async =
+      OfficialSymbol<Memcpy2DFromArrayAsyncFn>("cudaMemcpy2DFromArrayAsync");
+  Memcpy2DArrayToArrayFn our_a2a =
+      ProductSymbol<Memcpy2DArrayToArrayFn>("cudaMemcpy2DArrayToArray");
+  Memcpy2DArrayToArrayFn official_a2a =
+      OfficialSymbol<Memcpy2DArrayToArrayFn>("cudaMemcpy2DArrayToArray");
+  ASSERT_TRUE(our_to != nullptr);
+  ASSERT_TRUE(official_to != nullptr);
+  ASSERT_TRUE(our_to_async != nullptr);
+  ASSERT_TRUE(official_to_async != nullptr);
+  ASSERT_TRUE(our_from != nullptr);
+  ASSERT_TRUE(official_from != nullptr);
+  ASSERT_TRUE(our_from_async != nullptr);
+  ASSERT_TRUE(official_from_async != nullptr);
+  ASSERT_TRUE(our_a2a != nullptr);
+  ASSERT_TRUE(official_a2a != nullptr);
+
+  const OfficialHelpers& helpers = Official();
+  cudaChannelFormatDesc desc = {};
+  desc.x = 8;
+  desc.f = cudaChannelFormatKindSigned;
+  cudaArray_t array = nullptr;
+  if (helpers.malloc_array_fn(&array, &desc, 64, 16, 0) != cudaSuccess) {
+    SKIP_TEST("cudaMallocArray 失败");
+  }
+  std::vector<unsigned char> host(64 * 16, 0);
+  FillPattern(host.data(), host.size(), 97);
+
+  const size_t width = 16;  // 字节（数组变体的 width 单位是字节）
+  const size_t height = 4;  // 行
+  const cudaMemcpyKind kind99 = static_cast<cudaMemcpyKind>(99);
+
+  // ── cudaMemcpy2DToArray：pitch → kind → array 句柄 ────────────────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_t dst;
+      size_t spitch;
+      cudaMemcpyKind kind;
+      int expected;  // 官方实测值（SA-0044 探针 A/D 组）
+    };
+    const Case cases[] = {
+        // 两个参数同时非法 → kind 先于 array 句柄（ISSUE-0002 原始格子）：
+        {"NULL+kind99", nullptr, 64, kind99, kInvalidMemcpyDirection},
+        {"NULL+kindH2H", nullptr, 64, cudaMemcpyHostToHost, kInvalidMemcpyDirection},
+        // 回归格：单个非法（kind 合法）→ 仍是 400：
+        {"NULL+kindH2D", nullptr, 64, cudaMemcpyHostToDevice, kInvalidResourceHandle},
+        // pitch 先于 kind / 先于 array 句柄：
+        {"valid+spitch8+kind99", array, 8, kind99, kInvalidPitchValue},
+        {"NULL+spitch8+kindH2D", nullptr, 8, cudaMemcpyHostToDevice, kInvalidPitchValue},
+        {"valid+spitch8+kindH2D", array, 8, cudaMemcpyHostToDevice, kInvalidPitchValue},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc =
+          our_to(c.dst, 0, 0, host.data(), c.spitch, width, height, c.kind);
+      const cudaError_t official_rc =
+          official_to(c.dst, 0, 0, host.data(), c.spitch, width, height, c.kind);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), c.expected);
+    }
+  }
+
+  // ── cudaMemcpy2DToArrayAsync：同一顺序（stream=0；错误路径不入队） ────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_t dst;
+      cudaMemcpyKind kind;
+      int expected;  // 官方实测值（SA-0044 探针 H 组）
+    };
+    const Case cases[] = {
+        {"NULL+kind99", nullptr, kind99, kInvalidMemcpyDirection},
+        {"NULL+kindH2H", nullptr, cudaMemcpyHostToHost, kInvalidMemcpyDirection},
+        {"NULL+kindH2D", nullptr, cudaMemcpyHostToDevice, kInvalidResourceHandle},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc = our_to_async(
+          c.dst, 0, 0, host.data(), 64, width, height, c.kind, nullptr);
+      const cudaError_t official_rc = official_to_async(
+          c.dst, 0, 0, host.data(), 64, width, height, c.kind, nullptr);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), c.expected);
+    }
+  }
+
+  // ── cudaMemcpy2DFromArray：pitch → kind → array 句柄 ──────────────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_const_t src;
+      size_t dpitch;
+      cudaMemcpyKind kind;
+      int expected;
+    };
+    const Case cases[] = {
+        // FromArray 要求「源是 device」→ H2D 对它也是非法 kind：
+        {"NULL+kind99", nullptr, 64, kind99, kInvalidMemcpyDirection},
+        {"NULL+kindH2D", nullptr, 64, cudaMemcpyHostToDevice, kInvalidMemcpyDirection},
+        {"NULL+kindD2H", nullptr, 64, cudaMemcpyDeviceToHost, kInvalidResourceHandle},
+        {"valid+dpitch8+kind99", array, 8, kind99, kInvalidPitchValue},
+        {"NULL+dpitch8+kindD2H", nullptr, 8, cudaMemcpyDeviceToHost, kInvalidPitchValue},
+        {"valid+dpitch8+kindD2H", array, 8, cudaMemcpyDeviceToHost, kInvalidPitchValue},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc =
+          our_from(host.data(), c.dpitch, c.src, 0, 0, width, height, c.kind);
+      const cudaError_t official_rc =
+          official_from(host.data(), c.dpitch, c.src, 0, 0, width, height, c.kind);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), c.expected);
+    }
+  }
+
+  // ── cudaMemcpy2DFromArrayAsync：同一顺序（stream=0） ──────────────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaMemcpyKind kind;
+      int expected;  // 官方实测值（SA-0044 探针 H 组）
+    };
+    const Case cases[] = {
+        {"NULL+kind99", kind99, kInvalidMemcpyDirection},
+        {"NULL+kindH2D", cudaMemcpyHostToDevice, kInvalidMemcpyDirection},
+        {"NULL+kindD2H", cudaMemcpyDeviceToHost, kInvalidResourceHandle},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc = our_from_async(
+          host.data(), 64, nullptr, 0, 0, width, height, c.kind, nullptr);
+      const cudaError_t official_rc = official_from_async(
+          host.data(), 64, nullptr, 0, 0, width, height, c.kind, nullptr);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), c.expected);
+    }
+  }
+
+  // ── cudaMemcpy2DArrayToArray：kind → src(400) → dst(1) ────────────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_t dst;
+      cudaArray_const_t src;
+      cudaMemcpyKind kind;
+      int expected;  // 官方实测值（SA-0044 探针 A/E 组）
+    };
+    const Case cases[] = {
+        // 两个（三个）参数同时非法 → kind 最先：
+        {"bothNULL+kind99", nullptr, nullptr, kind99, kInvalidMemcpyDirection},
+        {"bothNULL+kindH2H", nullptr, nullptr, cudaMemcpyHostToHost,
+         kInvalidMemcpyDirection},
+        {"srcNULL+kindH2H", array, nullptr, cudaMemcpyHostToHost,
+         kInvalidMemcpyDirection},
+        {"dstNULL+kind99", nullptr, array, kind99, kInvalidMemcpyDirection},
+        // kind 合法 + 两侧都 NULL → src 先于 dst → 400：
+        {"bothNULL+kindD2D", nullptr, nullptr, cudaMemcpyDeviceToDevice,
+         kInvalidResourceHandle},
+        // 回归格：单个非法 → src 400 / dst 1（不对称，实测）：
+        {"srcNULL+kindD2D", array, nullptr, cudaMemcpyDeviceToDevice,
+         kInvalidResourceHandle},
+        {"dstNULL+kindD2D", nullptr, array, cudaMemcpyDeviceToDevice, kInvalidValue},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc =
+          our_a2a(c.dst, 0, 0, c.src, 0, 0, width, height, c.kind);
+      const cudaError_t official_rc =
+          official_a2a(c.dst, 0, 0, c.src, 0, 0, width, height, c.kind);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), c.expected);
+    }
+  }
+
+  helpers.free_array_fn(array);
 }
 
 // ════════════════════════════════════════════════════════════════════════════
