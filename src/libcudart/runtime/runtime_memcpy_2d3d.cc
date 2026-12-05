@@ -92,8 +92,10 @@
 //       kind 合法 + array NULL → **400**（A2A 的 dst=NULL 是 **1**）。
 //     ⚠️ 唯一的例外：**width==0 或 height==0 → 官方直接 0**（静默 no-op，
 //       连 kind / NULL / pitch 都不查；与 1D 族的「count==0 → 0」同构，
-//       SA-0040 实测）。本实现**没有**这条早退 —— 本批只改顺序，
-//       零维度问题已带完整实测数据报告 PM（docs/reports/surface/SA-0044.md §7）。
+//       SA-0040 实测）。本实现已补这条早退（ISSUE-0004 / SA-0051：5 个
+//       array 变体的入口在 EnsureDriverInitialized 之后、一切校验之前判
+//       width==0 || height==0 → cudaSuccess；SA-0051 重新实测，
+//       见 docs/reports/surface/SA-0051.md）。
 //     完整四格 / 全 kind 矩阵见 docs/reports/surface/SA-0044.md。
 //
 //   ⚠️ **数组变体的 width / wOffset 单位是「字节」，不是「元素」**
@@ -540,7 +542,7 @@ bool PitchIsValid(size_t width, size_t height, size_t dst_pitch, size_t src_pitc
 //   这两个 NULL 检查**都排在 kind 之后**（ToArray/FromArray 还排在 pitch 之后）：
 //   「array NULL + kind 非法」官方给 kind 的码（21），**不是** 400。
 //   唯一的例外是零维度：width==0 或 height==0 → 官方直接 0（连 NULL/kind 都不查，
-//   SA-0044 实测）—— 本实现**没有**这条早退（本批只改顺序，零维度问题已报告 PM）。
+//   SA-0044 实测）—— 本实现已按 SA-0051 补上这条早退（ISSUE-0004）。
 constexpr cudaError_t kNullArrayHandle = cudaErrorInvalidResourceHandle;
 
 // ── 观测钩子的计数 ──────────────────────────────────────────────────────────
@@ -1019,6 +1021,12 @@ extern "C" cudaError_t cudaMemcpy2DFromArray(void* dst, size_t dpitch, cudaArray
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
+  // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
+  // 官方直接 0，**连 pitch / kind / array 句柄都不查**（与 1D 族 count==0
+  // 早退同构，SA-0040 实测）。位置：一切校验之前。
+  if (width == 0 || height == 0) {
+    return cudaSuccess;
+  }
   // ⚠ 校验顺序（SA-0044 实测，ISSUE-0002）：官方的顺序是
   //   **pitch → kind → array 句柄**。两个参数同时非法时，第一个查到的说了算：
   //     dpitch<width + kind 非法 + array NULL → 官方 12（不是 400/21）；
@@ -1074,6 +1082,11 @@ extern "C" cudaError_t cudaMemcpy2DFromArrayAsync(void* dst, size_t dpitch, cuda
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
+  // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
+  // 官方直接 0，**连 pitch / kind / array 句柄都不查**（同 cudaMemcpy2DFromArray）。
+  if (width == 0 || height == 0) {
+    return cudaSuccess;
+  }
   // ⚠ 校验顺序同 cudaMemcpy2DFromArray（SA-0044 实测）：pitch → kind → array 句柄。
   if (width != 0 && height != 0 && dpitch < width) {
     return cudaErrorInvalidPitchValue;
@@ -1118,6 +1131,12 @@ extern "C" cudaError_t cudaMemcpy2DToArray(cudaArray_t dst, size_t wOffset, size
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
+  }
+  // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
+  // 官方直接 0，**连 pitch / kind / array 句柄都不查**（与 1D 族 count==0
+  // 早退同构，SA-0040 实测）。位置：一切校验之前。
+  if (width == 0 || height == 0) {
+    return cudaSuccess;
   }
   // ⚠ 校验顺序（SA-0044 实测，ISSUE-0002）：官方的顺序是
   //   **pitch → kind → array 句柄**（同 cudaMemcpy2DFromArray）。
@@ -1166,6 +1185,11 @@ extern "C" cudaError_t cudaMemcpy2DToArrayAsync(cudaArray_t dst, size_t wOffset,
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
   }
+  // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
+  // 官方直接 0，**连 pitch / kind / array 句柄都不查**（同 cudaMemcpy2DToArray）。
+  if (width == 0 || height == 0) {
+    return cudaSuccess;
+  }
   // ⚠ 校验顺序同 cudaMemcpy2DToArray（SA-0044 实测）：pitch → kind → array 句柄。
   if (width != 0 && height != 0 && spitch < width) {
     return cudaErrorInvalidPitchValue;
@@ -1210,6 +1234,12 @@ extern "C" cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t wOffsetD
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
     return cudaErrorInitializationError;
+  }
+  // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
+  // 官方直接 0，**连 kind / 句柄都不查**（本符号没有 pitch 参数；与 1D 族
+  // count==0 早退同构，SA-0040 实测）。位置：一切校验之前。
+  if (width == 0 || height == 0) {
+    return cudaSuccess;
   }
   // ⚠ 校验顺序（SA-0044 实测，ISSUE-0002）：官方的顺序是
   //   **kind → src 句柄 → dst 句柄**（本符号没有 pitch 参数）。

@@ -799,7 +799,8 @@ TEST(RuntimeMemcpy2D3D, Memcpy2DArrayErrorPathsMatchOfficial) {
 // ⚠ 已销毁的流 + 合法拷贝会让**官方与我们一起段错误**（SA-0044 实测，
 //   探针 G.to.deadvalid1 / G.from.deadvalid2）→ 按 §9.2.1 第 3 条**不进单测**。
 // ⚠ width==0 / height==0 时官方直接 0（静默 no-op，连 kind/NULL 都不查）——
-//   本实现没有这条早退（SA-0044 已报告 PM，本批只改顺序）→ 本用例**不测**零维度。
+//   SA-0051 已补这条早退（ISSUE-0004）→ 零维度格由下方专门的
+//   Memcpy2DArrayZeroDimension* 三个用例覆盖；本用例仍只测「非零维度」的顺序格。
 TEST(RuntimeMemcpy2D3D, Memcpy2DArrayValidationOrderMatchOfficial) {
   using opencuda::cudart_test::OpenOfficialCopy;
   using opencuda::cudart_test::OpenProduct;
@@ -997,6 +998,663 @@ TEST(RuntimeMemcpy2D3D, Memcpy2DArrayValidationOrderMatchOfficial) {
   }
 
   helpers.free_array_fn(array);
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 零维度静默 no-op（ISSUE-0004 / SA-0051）：width==0 || height==0 → 0
+// ════════════════════════════════════════════════════════════════════════════
+
+// ── 背景 ─────────────────────────────────────────────────────────────────────
+//
+// SA-0044 的探测定出：官方「width==0 或 height==0 → 直接 0（静默 no-op），
+// 连 pitch / kind / array 句柄都不查」（SA-0044.md §3.5）。SA-0032 的实现缺
+// 这条早退 → 「零维度 + 非法 kind/NULL/pitch」的格子返回 21/400（官方 0）→
+// ISSUE-0004。SA-0051 补上早退：EnsureDriverInitialized 之后、一切校验之前
+// 判 width == 0 || height == 0 → cudaSuccess（与 1D 族 count==0 早退同构，
+// SA-0040 的先例）。
+//
+// SA-0051 用独立探针重新实测（每场景一个进程；全表见
+// docs/reports/surface/SA-0051.md；原始数据 ~/sa0051/probe_results_{pre,
+// pre_supp,post}.txt）：
+//   * 官方对**所有**零维度格返回 0 —— 包括「width=SIZE_MAX + height=0 +
+//     pitch 非法 + kind=99 + array=NULL」（零维度压过一切检查，哪怕另一维
+//     巨大）；
+//   * 零维度**不写目的区**（调用前后逐字节不变，wOffset 越界时亦然）；
+//   * 零维度**不动 cudaGetLastError**：先置错误（400）→ 零维度后仍 400
+//     （不清 pending）；干净状态 → 零维度后仍 0（不写新错误）；
+//   * 这 5 个符号**没有出参**（全部参数是输入）→ §9.2.1 第 5 条「出参原样
+//     透传」不适用；「不动内存」的要求由下面的数据用例承担。
+//
+// ⚠ 期望值全部是官方在**本用例同一输入**下的实测值（AGENTS.md §9.2.1 第 1
+//   条），不是照抄任何记录表。
+// ⚠ 两类格子**不进单测**（只用探针验证，见 SA-0051.md §6）：
+//   * 「已销毁的流 + 零维度」：官方=0、我们改前段错误（SA-0051 归因实测：
+//     官方不碰流；改前我们把 Width=0 交给驱动在死流入队 → 崩）。改后我们也
+//     早退 → 0。不进单测是为了避免「若回归删掉早退，整个测试进程段错误、
+//     丢掉后面所有用例的结果」（§9.2.1 第 3 条的同一理由）；
+//   * 「SIZE_MAX 巨大维度」：可能段错误（任务书 §八 明示「不进单测」）。
+
+// ── 返回码格：零维度 → 0（无论其他参数合法与否）─────────────────────────────
+TEST(RuntimeMemcpy2D3D, Memcpy2DArrayZeroDimensionNoopMatchesOfficial) {
+  using opencuda::cudart_test::OpenOfficialCopy;
+  using opencuda::cudart_test::OpenProduct;
+
+  if (OpenProduct() == nullptr) {
+    SKIP_TEST("找不到本项目的产物 libcudart.so.13");
+  }
+  if (OpenOfficialCopy() == nullptr) {
+    SKIP_TEST("改名副本未准备");
+  }
+  if (!EnsureRuntimeReady()) {
+    SKIP_TEST("官方 runtime 初始化失败");
+  }
+
+  Memcpy2DToArrayFn our_to = ProductSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  Memcpy2DToArrayFn official_to = OfficialSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  Memcpy2DToArrayAsyncFn our_to_async =
+      ProductSymbol<Memcpy2DToArrayAsyncFn>("cudaMemcpy2DToArrayAsync");
+  Memcpy2DToArrayAsyncFn official_to_async =
+      OfficialSymbol<Memcpy2DToArrayAsyncFn>("cudaMemcpy2DToArrayAsync");
+  Memcpy2DFromArrayFn our_from =
+      ProductSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  Memcpy2DFromArrayFn official_from =
+      OfficialSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  Memcpy2DFromArrayAsyncFn our_from_async =
+      ProductSymbol<Memcpy2DFromArrayAsyncFn>("cudaMemcpy2DFromArrayAsync");
+  Memcpy2DFromArrayAsyncFn official_from_async =
+      OfficialSymbol<Memcpy2DFromArrayAsyncFn>("cudaMemcpy2DFromArrayAsync");
+  Memcpy2DArrayToArrayFn our_a2a =
+      ProductSymbol<Memcpy2DArrayToArrayFn>("cudaMemcpy2DArrayToArray");
+  Memcpy2DArrayToArrayFn official_a2a =
+      OfficialSymbol<Memcpy2DArrayToArrayFn>("cudaMemcpy2DArrayToArray");
+  ASSERT_TRUE(our_to != nullptr);
+  ASSERT_TRUE(official_to != nullptr);
+  ASSERT_TRUE(our_to_async != nullptr);
+  ASSERT_TRUE(official_to_async != nullptr);
+  ASSERT_TRUE(our_from != nullptr);
+  ASSERT_TRUE(official_from != nullptr);
+  ASSERT_TRUE(our_from_async != nullptr);
+  ASSERT_TRUE(official_from_async != nullptr);
+  ASSERT_TRUE(our_a2a != nullptr);
+  ASSERT_TRUE(official_a2a != nullptr);
+
+  const OfficialHelpers& helpers = Official();
+  cudaChannelFormatDesc desc = {};
+  desc.x = 8;
+  desc.f = cudaChannelFormatKindSigned;
+  cudaArray_t array = nullptr;
+  cudaArray_t official_array = nullptr;
+  cudaArray_t array2 = nullptr;
+  cudaArray_t official_array2 = nullptr;
+  if (helpers.malloc_array_fn(&array, &desc, 64, 16, 0) != cudaSuccess ||
+      helpers.malloc_array_fn(&official_array, &desc, 64, 16, 0) != cudaSuccess ||
+      helpers.malloc_array_fn(&array2, &desc, 64, 16, 0) != cudaSuccess ||
+      helpers.malloc_array_fn(&official_array2, &desc, 64, 16, 0) != cudaSuccess) {
+    SKIP_TEST("cudaMallocArray 失败");
+  }
+  std::vector<unsigned char> host(64 * 16, 0);
+  std::vector<unsigned char> official_host(64 * 16, 0);
+  FillPattern(host.data(), host.size(), 97);
+  official_host = host;
+
+  const size_t width = 16;  // 字节（数组变体的 width 单位是字节）
+  const size_t height = 4;  // 行
+  const cudaMemcpyKind kind99 = static_cast<cudaMemcpyKind>(99);
+
+  // ── cudaMemcpy2DToArray：8 格 ──────────────────────────────────────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_t dst_our;
+      cudaArray_t dst_official;
+      size_t woff;
+      size_t spitch;
+      size_t w;
+      size_t h;
+      cudaMemcpyKind kind;
+    };
+    const Case cases[] = {
+        // 任务书 §七.3 的四格：
+        {"w0+全合法", array, official_array, 0, 64, 0, height, cudaMemcpyHostToDevice},
+        {"h0+全合法", array, official_array, 0, 64, width, 0, cudaMemcpyHostToDevice},
+        {"w0h0+全合法", array, official_array, 0, 64, 0, 0, cudaMemcpyHostToDevice},
+        // 零维度 + 多项同时非法（官方仍 0 → 早退压过一切检查）：
+        {"w0+kind99+NULL", nullptr, nullptr, 0, 64, 0, height, kind99},
+        {"w0+kind99+NULL+pitch1", nullptr, nullptr, 0, 1, 0, height, kind99},
+        {"h0+kind99+NULL+pitch非法", nullptr, nullptr, 0, 1, width, 0, kind99},
+        {"w0h0+全非法", nullptr, nullptr, 0, 1, 0, 0, kind99},
+        // 零维度 + wOffset 越界（偏移检查也不触发；探针 Z.*.w0oob 官方=0）：
+        {"w0+wOffset越界", array, official_array, 100, 64, 0, height, cudaMemcpyHostToDevice},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc =
+          our_to(c.dst_our, c.woff, 0, host.data(), c.spitch, c.w, c.h, c.kind);
+      const cudaError_t official_rc = official_to(
+          c.dst_official, c.woff, 0, official_host.data(), c.spitch, c.w, c.h, c.kind);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), 0);  // SA-0051 实测：官方零维度格全 0
+    }
+  }
+
+  // ── cudaMemcpy2DToArrayAsync：同 8 格（stream=0；零维度不入队）────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_t dst_our;
+      cudaArray_t dst_official;
+      size_t woff;
+      size_t spitch;
+      size_t w;
+      size_t h;
+      cudaMemcpyKind kind;
+    };
+    const Case cases[] = {
+        {"w0+全合法", array, official_array, 0, 64, 0, height, cudaMemcpyHostToDevice},
+        {"h0+全合法", array, official_array, 0, 64, width, 0, cudaMemcpyHostToDevice},
+        {"w0h0+全合法", array, official_array, 0, 64, 0, 0, cudaMemcpyHostToDevice},
+        {"w0+kind99+NULL", nullptr, nullptr, 0, 64, 0, height, kind99},
+        {"w0+kind99+NULL+pitch1", nullptr, nullptr, 0, 1, 0, height, kind99},
+        {"h0+kind99+NULL+pitch非法", nullptr, nullptr, 0, 1, width, 0, kind99},
+        {"w0h0+全非法", nullptr, nullptr, 0, 1, 0, 0, kind99},
+        {"w0+wOffset越界", array, official_array, 100, 64, 0, height, cudaMemcpyHostToDevice},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc = our_to_async(
+          c.dst_our, c.woff, 0, host.data(), c.spitch, c.w, c.h, c.kind, nullptr);
+      const cudaError_t official_rc = official_to_async(
+          c.dst_official, c.woff, 0, official_host.data(), c.spitch, c.w, c.h, c.kind, nullptr);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), 0);
+    }
+  }
+
+  // ── cudaMemcpy2DFromArray：8 格 ────────────────────────────────────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_const_t src_our;
+      cudaArray_const_t src_official;
+      size_t woff;
+      size_t dpitch;
+      size_t w;
+      size_t h;
+      cudaMemcpyKind kind;
+    };
+    const Case cases[] = {
+        {"w0+全合法", array, official_array, 0, 64, 0, height, cudaMemcpyDeviceToHost},
+        {"h0+全合法", array, official_array, 0, 64, width, 0, cudaMemcpyDeviceToHost},
+        {"w0h0+全合法", array, official_array, 0, 64, 0, 0, cudaMemcpyDeviceToHost},
+        {"w0+kind99+NULL", nullptr, nullptr, 0, 64, 0, height, kind99},
+        {"w0+kind99+NULL+pitch1", nullptr, nullptr, 0, 1, 0, height, kind99},
+        {"h0+kind99+NULL+pitch非法", nullptr, nullptr, 0, 1, width, 0, kind99},
+        {"w0h0+全非法", nullptr, nullptr, 0, 1, 0, 0, kind99},
+        {"w0+wOffset越界", array, official_array, 100, 64, 0, height, cudaMemcpyDeviceToHost},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc =
+          our_from(host.data(), c.dpitch, c.src_our, c.woff, 0, c.w, c.h, c.kind);
+      const cudaError_t official_rc = official_from(
+          official_host.data(), c.dpitch, c.src_official, c.woff, 0, c.w, c.h, c.kind);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), 0);
+    }
+  }
+
+  // ── cudaMemcpy2DFromArrayAsync：同 8 格（stream=0）────────────────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_const_t src_our;
+      cudaArray_const_t src_official;
+      size_t woff;
+      size_t dpitch;
+      size_t w;
+      size_t h;
+      cudaMemcpyKind kind;
+    };
+    const Case cases[] = {
+        {"w0+全合法", array, official_array, 0, 64, 0, height, cudaMemcpyDeviceToHost},
+        {"h0+全合法", array, official_array, 0, 64, width, 0, cudaMemcpyDeviceToHost},
+        {"w0h0+全合法", array, official_array, 0, 64, 0, 0, cudaMemcpyDeviceToHost},
+        {"w0+kind99+NULL", nullptr, nullptr, 0, 64, 0, height, kind99},
+        {"w0+kind99+NULL+pitch1", nullptr, nullptr, 0, 1, 0, height, kind99},
+        {"h0+kind99+NULL+pitch非法", nullptr, nullptr, 0, 1, width, 0, kind99},
+        {"w0h0+全非法", nullptr, nullptr, 0, 1, 0, 0, kind99},
+        {"w0+wOffset越界", array, official_array, 100, 64, 0, height, cudaMemcpyDeviceToHost},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc = our_from_async(
+          host.data(), c.dpitch, c.src_our, c.woff, 0, c.w, c.h, c.kind, nullptr);
+      const cudaError_t official_rc = official_from_async(
+          official_host.data(), c.dpitch, c.src_official, c.woff, 0, c.w, c.h, c.kind, nullptr);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), 0);
+    }
+  }
+
+  // ── cudaMemcpy2DArrayToArray：6 格（无 pitch 参数 → 「pitch 非法」格不适用；
+  //    等价的「全同时非法」是 w0h0+kind99+两侧NULL）─────────────────────────
+  {
+    struct Case {
+      const char* tag;
+      cudaArray_t dst_our;
+      cudaArray_t dst_official;
+      cudaArray_const_t src_our;
+      cudaArray_const_t src_official;
+      size_t woff;
+      size_t w;
+      size_t h;
+      cudaMemcpyKind kind;
+    };
+    const Case cases[] = {
+        {"w0+全合法", array2, official_array2, array, official_array, 0, 0, height,
+         cudaMemcpyDeviceToDevice},
+        {"h0+全合法", array2, official_array2, array, official_array, 0, width, 0,
+         cudaMemcpyDeviceToDevice},
+        {"w0h0+全合法", array2, official_array2, array, official_array, 0, 0, 0,
+         cudaMemcpyDeviceToDevice},
+        {"w0+kind99+两侧NULL", nullptr, nullptr, nullptr, nullptr, 0, 0, height, kind99},
+        {"w0h0+kind99+两侧NULL", nullptr, nullptr, nullptr, nullptr, 0, 0, 0, kind99},
+        {"w0+wOffset越界", array2, official_array2, array, official_array, 100, 0, height,
+         cudaMemcpyDeviceToDevice},
+    };
+    for (const Case& c : cases) {
+      const cudaError_t our_rc =
+          our_a2a(c.dst_our, c.woff, 0, c.src_our, c.woff, 0, c.w, c.h, c.kind);
+      const cudaError_t official_rc = official_a2a(
+          c.dst_official, c.woff, 0, c.src_official, c.woff, 0, c.w, c.h, c.kind);
+      EXPECT_EQ(static_cast<int>(our_rc), static_cast<int>(official_rc));
+      EXPECT_EQ(static_cast<int>(our_rc), 0);
+    }
+  }
+
+  helpers.free_array_fn(array);
+  helpers.free_array_fn(official_array);
+  helpers.free_array_fn(array2);
+  helpers.free_array_fn(official_array2);
+}
+
+// ── 数据格：零维度调用前后，目的区逐字节不变 ────────────────────────────────
+//
+// 官方零维度 = 静默 no-op（不写任何字节）→ 我们也不能写（任务书 §七.4）。
+// 两侧各自验证：填充 pattern → 快照 → 零维度调用 → 读回 → 逐字节比对。
+TEST(RuntimeMemcpy2D3D, Memcpy2DArrayZeroDimensionDoesNotWriteDestination) {
+  using opencuda::cudart_test::OpenOfficialCopy;
+  using opencuda::cudart_test::OpenProduct;
+
+  if (OpenProduct() == nullptr) {
+    SKIP_TEST("找不到本项目的产物 libcudart.so.13");
+  }
+  if (OpenOfficialCopy() == nullptr) {
+    SKIP_TEST("改名副本未准备");
+  }
+  if (!EnsureRuntimeReady()) {
+    SKIP_TEST("官方 runtime 初始化失败");
+  }
+
+  Memcpy2DToArrayFn our_to = ProductSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  Memcpy2DToArrayFn official_to = OfficialSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  Memcpy2DToArrayAsyncFn our_to_async =
+      ProductSymbol<Memcpy2DToArrayAsyncFn>("cudaMemcpy2DToArrayAsync");
+  Memcpy2DToArrayAsyncFn official_to_async =
+      OfficialSymbol<Memcpy2DToArrayAsyncFn>("cudaMemcpy2DToArrayAsync");
+  Memcpy2DFromArrayFn our_from =
+      ProductSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  Memcpy2DFromArrayFn official_from =
+      OfficialSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  Memcpy2DFromArrayAsyncFn our_from_async =
+      ProductSymbol<Memcpy2DFromArrayAsyncFn>("cudaMemcpy2DFromArrayAsync");
+  Memcpy2DFromArrayAsyncFn official_from_async =
+      OfficialSymbol<Memcpy2DFromArrayAsyncFn>("cudaMemcpy2DFromArrayAsync");
+  Memcpy2DArrayToArrayFn our_a2a =
+      ProductSymbol<Memcpy2DArrayToArrayFn>("cudaMemcpy2DArrayToArray");
+  Memcpy2DArrayToArrayFn official_a2a =
+      OfficialSymbol<Memcpy2DArrayToArrayFn>("cudaMemcpy2DArrayToArray");
+  ASSERT_TRUE(our_to != nullptr);
+  ASSERT_TRUE(official_to != nullptr);
+  ASSERT_TRUE(our_to_async != nullptr);
+  ASSERT_TRUE(official_to_async != nullptr);
+  ASSERT_TRUE(our_from != nullptr);
+  ASSERT_TRUE(official_from != nullptr);
+  ASSERT_TRUE(our_from_async != nullptr);
+  ASSERT_TRUE(official_from_async != nullptr);
+  ASSERT_TRUE(our_a2a != nullptr);
+  ASSERT_TRUE(official_a2a != nullptr);
+
+  using DeviceSyncFn = cudaError_t (*)(void);
+  DeviceSyncFn device_sync = OfficialSymbol<DeviceSyncFn>("cudaDeviceSynchronize");
+  ASSERT_TRUE(device_sync != nullptr);
+
+  const OfficialHelpers& helpers = Official();
+  cudaChannelFormatDesc desc = {};
+  desc.x = 8;
+  desc.f = cudaChannelFormatKindSigned;
+  cudaArray_t array = nullptr;
+  cudaArray_t official_array = nullptr;
+  cudaArray_t array2 = nullptr;
+  cudaArray_t official_array2 = nullptr;
+  if (helpers.malloc_array_fn(&array, &desc, 64, 16, 0) != cudaSuccess ||
+      helpers.malloc_array_fn(&official_array, &desc, 64, 16, 0) != cudaSuccess ||
+      helpers.malloc_array_fn(&array2, &desc, 64, 16, 0) != cudaSuccess ||
+      helpers.malloc_array_fn(&official_array2, &desc, 64, 16, 0) != cudaSuccess) {
+    SKIP_TEST("cudaMallocArray 失败");
+  }
+  std::vector<unsigned char> host(64 * 16, 0);
+  std::vector<unsigned char> official_host(64 * 16, 0);
+  FillPattern(host.data(), host.size(), 101);
+  official_host = host;
+
+  // 把整个 array 读回（经官方 FromArray；快照 / 比对用）。
+  auto Snapshot = [&](cudaArray_t arr, std::vector<unsigned char>* out) -> bool {
+    out->assign(64 * 16, 0);
+    return official_from(out->data(), 64, arr, 0, 0, 64, 16, cudaMemcpyDeviceToHost) ==
+           cudaSuccess;
+  };
+  auto Diff = [](const std::vector<unsigned char>& a, const std::vector<unsigned char>& b) {
+    size_t diff = 0;
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+      if (a[i] != b[i]) {
+        ++diff;
+      }
+    }
+    return diff;
+  };
+  // ⚠ array 的填充/清零一律用官方 ToArray 全幅写 —— **不能用 cudaMemset**：
+  //   实测官方 cudaMemset 对 array 句柄返回 1（SA-0051 探针 Z.debug.memsetarray；
+  //   array 句柄不是线性设备指针）。既有 3D 用例的「填 0」也是这个做法。
+  auto FillArray = [&](cudaArray_t arr, const std::vector<unsigned char>& pattern) -> bool {
+    return official_to(arr, 0, 0, pattern.data(), 64, 64, 16, cudaMemcpyHostToDevice) ==
+           cudaSuccess;
+  };
+
+  const size_t width = 16;
+  const size_t height = 4;
+
+  // ── cudaMemcpy2DToArray / Async：dst = array（4 格 × 同步/异步）──────────
+  {
+    struct Case {
+      const char* tag;
+      bool async;
+      size_t woff;
+      size_t w;
+      size_t h;
+    };
+    const Case cases[] = {
+        {"w0", false, 0, 0, height},
+        {"h0", false, 0, width, 0},
+        {"w0h0", false, 0, 0, 0},
+        {"w0+wOffset越界", false, 100, 0, height},
+        {"w0(async)", true, 0, 0, height},
+        {"h0(async)", true, 0, width, 0},
+        {"w0h0(async)", true, 0, 0, 0},
+        {"w0+wOffset越界(async)", true, 100, 0, height},
+    };
+    for (const Case& c : cases) {
+      ASSERT_TRUE(FillArray(array, host));
+      ASSERT_TRUE(FillArray(official_array, official_host));
+      std::vector<unsigned char> snap_our, snap_official;
+      ASSERT_TRUE(Snapshot(array, &snap_our));
+      ASSERT_TRUE(Snapshot(official_array, &snap_official));
+      cudaError_t our_rc = cudaSuccess;
+      cudaError_t official_rc = cudaSuccess;
+      if (c.async) {
+        our_rc = our_to_async(array, c.woff, 0, host.data(), 64, c.w, c.h,
+                              cudaMemcpyHostToDevice, nullptr);
+        official_rc = official_to_async(official_array, c.woff, 0, official_host.data(), 64,
+                                        c.w, c.h, cudaMemcpyHostToDevice, nullptr);
+      } else {
+        our_rc = our_to(array, c.woff, 0, host.data(), 64, c.w, c.h, cudaMemcpyHostToDevice);
+        official_rc =
+            official_to(official_array, c.woff, 0, official_host.data(), 64, c.w, c.h,
+                        cudaMemcpyHostToDevice);
+      }
+      EXPECT_EQ(static_cast<int>(our_rc), 0);
+      EXPECT_EQ(static_cast<int>(official_rc), 0);
+      if (c.async) {
+        device_sync();  // async 语义：等（假想的）入队完成再读回，比对才可靠
+      }
+      std::vector<unsigned char> after_our, after_official;
+      ASSERT_TRUE(Snapshot(array, &after_our));
+      ASSERT_TRUE(Snapshot(official_array, &after_official));
+      EXPECT_EQ(Diff(snap_our, after_our), static_cast<size_t>(0));
+      EXPECT_EQ(Diff(snap_official, after_official), static_cast<size_t>(0));
+    }
+  }
+
+  // ── cudaMemcpy2DFromArray / Async：dst = host（4 格 × 同步/异步）──────────
+  {
+    struct Case {
+      const char* tag;
+      bool async;
+      size_t woff;
+      size_t dpitch;
+      size_t w;
+      size_t h;
+    };
+    const Case cases[] = {
+        {"w0", false, 0, 64, 0, height},
+        {"h0", false, 0, 64, width, 0},
+        {"w0h0", false, 0, 64, 0, 0},
+        {"w0+wOffset越界", false, 100, 64, 0, height},
+        {"w0(async)", true, 0, 64, 0, height},
+        {"h0(async)", true, 0, 64, width, 0},
+        {"w0h0(async)", true, 0, 64, 0, 0},
+        {"w0+wOffset越界(async)", true, 100, 64, 0, height},
+    };
+    for (const Case& c : cases) {
+      std::vector<unsigned char> saved_our = host;
+      std::vector<unsigned char> saved_official = official_host;
+      cudaError_t our_rc = cudaSuccess;
+      cudaError_t official_rc = cudaSuccess;
+      if (c.async) {
+        our_rc = our_from_async(host.data(), c.dpitch, array, c.woff, 0, c.w, c.h,
+                                cudaMemcpyDeviceToHost, nullptr);
+        official_rc = official_from_async(official_host.data(), c.dpitch, official_array,
+                                          c.woff, 0, c.w, c.h, cudaMemcpyDeviceToHost, nullptr);
+      } else {
+        our_rc = our_from(host.data(), c.dpitch, array, c.woff, 0, c.w, c.h,
+                          cudaMemcpyDeviceToHost);
+        official_rc = official_from(official_host.data(), c.dpitch, official_array, c.woff, 0,
+                                    c.w, c.h, cudaMemcpyDeviceToHost);
+      }
+      EXPECT_EQ(static_cast<int>(our_rc), 0);
+      EXPECT_EQ(static_cast<int>(official_rc), 0);
+      if (c.async) {
+        device_sync();
+      }
+      EXPECT_EQ(Diff(saved_our, host), static_cast<size_t>(0));
+      EXPECT_EQ(Diff(saved_official, official_host), static_cast<size_t>(0));
+    }
+  }
+
+  // ── cudaMemcpy2DArrayToArray：dst = array（4 格，同步）────────────────────
+  {
+    struct Case {
+      const char* tag;
+      size_t woff;
+      size_t w;
+      size_t h;
+    };
+    const Case cases[] = {
+        {"w0", 0, 0, height},
+        {"h0", 0, width, 0},
+        {"w0h0", 0, 0, 0},
+        {"w0+wOffset越界", 100, 0, height},
+    };
+    for (const Case& c : cases) {
+      ASSERT_TRUE(FillArray(array2, host));
+      ASSERT_TRUE(FillArray(official_array2, official_host));
+      std::vector<unsigned char> snap_our, snap_official;
+      ASSERT_TRUE(Snapshot(array2, &snap_our));
+      ASSERT_TRUE(Snapshot(official_array2, &snap_official));
+      const cudaError_t our_rc =
+          our_a2a(array2, c.woff, 0, array, c.woff, 0, c.w, c.h, cudaMemcpyDeviceToDevice);
+      const cudaError_t official_rc = official_a2a(official_array2, c.woff, 0, official_array,
+                                                   c.woff, 0, c.w, c.h, cudaMemcpyDeviceToDevice);
+      EXPECT_EQ(static_cast<int>(our_rc), 0);
+      EXPECT_EQ(static_cast<int>(official_rc), 0);
+      std::vector<unsigned char> after_our, after_official;
+      ASSERT_TRUE(Snapshot(array2, &after_our));
+      ASSERT_TRUE(Snapshot(official_array2, &after_official));
+      EXPECT_EQ(Diff(snap_our, after_our), static_cast<size_t>(0));
+      EXPECT_EQ(Diff(snap_official, after_official), static_cast<size_t>(0));
+    }
+  }
+
+  // ⚠ 给后来者留干净的块：释放前把 4 个 array 全部清零（官方 ToArray 全幅写
+  //   0）。驱动会复用已释放 array 的内存（SA-0034 实测）→ 不留 pattern 脏数据。
+  {
+    std::vector<unsigned char> zeros(64 * 16, 0);
+    for (cudaArray_t a : {array, official_array, array2, official_array2}) {
+      ASSERT_TRUE(FillArray(a, zeros));
+    }
+  }
+  helpers.free_array_fn(array);
+  helpers.free_array_fn(official_array);
+  helpers.free_array_fn(array2);
+  helpers.free_array_fn(official_array2);
+}
+
+// ── cudaGetLastError 格：零维度不清 pending、不写新错误 ─────────────────────
+//
+// SA-0051 探针 Z.le.* 实测（5 个符号全一致）：
+//   * 先置错误（NULL 句柄 + 合法 kind → 400）→ 零维度调用（0）→ 官方
+//     get_last_error 仍 **400**（零维度的成功**不清** pending；官方自己的
+//     零维度也不清）；
+//   * 干净状态 → 零维度调用 → get_last_error 仍 **0**（不写新错误）。
+// 我们的早退不触碰任何状态 → 与官方一致。
+//
+// ⚠ 只断言**官方那侧**的 get_last_error：我们的 cudaGetLastError 是转发到
+//   官方副本的（error_state.cc），而转发层副本的解析路径不完全由本用例控制
+//   （SA-0044 §7.4 观察到：不一定是 OPENCUDA_REAL_LIB_DIR 指的那份）→
+//   「pending 由官方调用置、由官方调用读、我们的零维度调用不经过任何状态」
+//   才是稳健判据。
+// ⚠ 已知的既有差距（**不属本批**，见 SA-0051.md §7）：我们自研实现的错误
+//   返回**不写** last-error 状态（探针 setup_m=400 但 le_m=0）→ 本用例不用
+//   我们的错误调用置 pending，改用官方调用。
+TEST(RuntimeMemcpy2D3D, Memcpy2DArrayZeroDimensionDoesNotTouchLastError) {
+  using opencuda::cudart_test::OpenOfficialCopy;
+  using opencuda::cudart_test::OpenProduct;
+
+  if (OpenProduct() == nullptr) {
+    SKIP_TEST("找不到本项目的产物 libcudart.so.13");
+  }
+  if (OpenOfficialCopy() == nullptr) {
+    SKIP_TEST("改名副本未准备");
+  }
+  if (!EnsureRuntimeReady()) {
+    SKIP_TEST("官方 runtime 初始化失败");
+  }
+
+  Memcpy2DToArrayFn our_to = ProductSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  Memcpy2DToArrayFn official_to = OfficialSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  Memcpy2DToArrayAsyncFn our_to_async =
+      ProductSymbol<Memcpy2DToArrayAsyncFn>("cudaMemcpy2DToArrayAsync");
+  Memcpy2DToArrayAsyncFn official_to_async =
+      OfficialSymbol<Memcpy2DToArrayAsyncFn>("cudaMemcpy2DToArrayAsync");
+  Memcpy2DFromArrayFn our_from =
+      ProductSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  Memcpy2DFromArrayFn official_from =
+      OfficialSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  Memcpy2DFromArrayAsyncFn our_from_async =
+      ProductSymbol<Memcpy2DFromArrayAsyncFn>("cudaMemcpy2DFromArrayAsync");
+  Memcpy2DFromArrayAsyncFn official_from_async =
+      OfficialSymbol<Memcpy2DFromArrayAsyncFn>("cudaMemcpy2DFromArrayAsync");
+  Memcpy2DArrayToArrayFn our_a2a =
+      ProductSymbol<Memcpy2DArrayToArrayFn>("cudaMemcpy2DArrayToArray");
+  Memcpy2DArrayToArrayFn official_a2a =
+      OfficialSymbol<Memcpy2DArrayToArrayFn>("cudaMemcpy2DArrayToArray");
+  ASSERT_TRUE(our_to != nullptr);
+  ASSERT_TRUE(official_to != nullptr);
+  ASSERT_TRUE(our_to_async != nullptr);
+  ASSERT_TRUE(official_to_async != nullptr);
+  ASSERT_TRUE(our_from != nullptr);
+  ASSERT_TRUE(official_from != nullptr);
+  ASSERT_TRUE(our_from_async != nullptr);
+  ASSERT_TRUE(official_from_async != nullptr);
+  ASSERT_TRUE(our_a2a != nullptr);
+  ASSERT_TRUE(official_a2a != nullptr);
+
+  const OfficialHelpers& helpers = Official();
+  std::vector<unsigned char> host(64 * 16, 0);
+  FillPattern(host.data(), host.size(), 103);
+  const size_t width = 16;
+  const size_t height = 4;
+  const cudaMemcpyKind kind99 = static_cast<cudaMemcpyKind>(99);
+
+  // ── cudaMemcpy2DToArray ────────────────────────────────────────────────────
+  {
+    helpers.get_last_error_fn();  // ① 清掉前面用例可能遗留的 pending
+    const cudaError_t setup_rc =
+        official_to(nullptr, 0, 0, host.data(), 64, width, height, cudaMemcpyHostToDevice);
+    EXPECT_EQ(static_cast<int>(setup_rc), kInvalidResourceHandle);  // ① 置 400
+    const cudaError_t our_rc = our_to(nullptr, 0, 0, host.data(), 64, 0, height, kind99);
+    EXPECT_EQ(static_cast<int>(our_rc), 0);  // ② 我们的零维度 → 0
+    // ③ 我们的零维度没清掉官方的 pending：
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), kInvalidResourceHandle);
+    helpers.get_last_error_fn();  // ④ 清
+    our_to(nullptr, 0, 0, host.data(), 64, 0, height, kind99);
+    // ④ 零维度也不写新错误：
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), 0);
+  }
+
+  // ── cudaMemcpy2DToArrayAsync（stream=0）───────────────────────────────────
+  {
+    helpers.get_last_error_fn();
+    const cudaError_t setup_rc = official_to_async(nullptr, 0, 0, host.data(), 64, width, height,
+                                                   cudaMemcpyHostToDevice, nullptr);
+    EXPECT_EQ(static_cast<int>(setup_rc), kInvalidResourceHandle);
+    const cudaError_t our_rc = our_to_async(nullptr, 0, 0, host.data(), 64, 0, height, kind99,
+                                            nullptr);
+    EXPECT_EQ(static_cast<int>(our_rc), 0);
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), kInvalidResourceHandle);
+    helpers.get_last_error_fn();
+    our_to_async(nullptr, 0, 0, host.data(), 64, 0, height, kind99, nullptr);
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), 0);
+  }
+
+  // ── cudaMemcpy2DFromArray ──────────────────────────────────────────────────
+  {
+    helpers.get_last_error_fn();
+    const cudaError_t setup_rc =
+        official_from(host.data(), 64, nullptr, 0, 0, width, height, cudaMemcpyDeviceToHost);
+    EXPECT_EQ(static_cast<int>(setup_rc), kInvalidResourceHandle);
+    const cudaError_t our_rc = our_from(host.data(), 64, nullptr, 0, 0, 0, height, kind99);
+    EXPECT_EQ(static_cast<int>(our_rc), 0);
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), kInvalidResourceHandle);
+    helpers.get_last_error_fn();
+    our_from(host.data(), 64, nullptr, 0, 0, 0, height, kind99);
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), 0);
+  }
+
+  // ── cudaMemcpy2DFromArrayAsync（stream=0）─────────────────────────────────
+  {
+    helpers.get_last_error_fn();
+    const cudaError_t setup_rc = official_from_async(host.data(), 64, nullptr, 0, 0, width,
+                                                     height, cudaMemcpyDeviceToHost, nullptr);
+    EXPECT_EQ(static_cast<int>(setup_rc), kInvalidResourceHandle);
+    const cudaError_t our_rc =
+        our_from_async(host.data(), 64, nullptr, 0, 0, 0, height, kind99, nullptr);
+    EXPECT_EQ(static_cast<int>(our_rc), 0);
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), kInvalidResourceHandle);
+    helpers.get_last_error_fn();
+    our_from_async(host.data(), 64, nullptr, 0, 0, 0, height, kind99, nullptr);
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), 0);
+  }
+
+  // ── cudaMemcpy2DArrayToArray ───────────────────────────────────────────────
+  {
+    helpers.get_last_error_fn();
+    const cudaError_t setup_rc =
+        official_a2a(nullptr, 0, 0, nullptr, 0, 0, width, height, cudaMemcpyDeviceToDevice);
+    EXPECT_EQ(static_cast<int>(setup_rc), kInvalidResourceHandle);
+    const cudaError_t our_rc = our_a2a(nullptr, 0, 0, nullptr, 0, 0, 0, height, kind99);
+    EXPECT_EQ(static_cast<int>(our_rc), 0);
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), kInvalidResourceHandle);
+    helpers.get_last_error_fn();
+    our_a2a(nullptr, 0, 0, nullptr, 0, 0, 0, height, kind99);
+    EXPECT_EQ(static_cast<int>(helpers.get_last_error_fn()), 0);
+  }
 }
 
 // ════════════════════════════════════════════════════════════════════════════

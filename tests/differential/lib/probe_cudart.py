@@ -3155,6 +3155,49 @@ def case_uvm_discard_batch(api: Api):
         api.cudaStreamDestroy()(st)
         api.cudaFree()(p)
 
+# ── 零维度静默 no-op（ISSUE-0004 · SA-0051）──────────────────────────────────
+#
+# 官方对 `width == 0 || height == 0` **直接返回 0**，且**排在所有校验之前**
+# （SA-0051 实测：`w=0 + kind=99` 也是 0 → 零维度先于 kind）。
+# 期望值不手写 —— 由**官方基线自检**校验。
+
+
+def _zero_dim_to_array(api: Api, w: int, h: int, kind: int):
+    """建一个 64×16 的 int8 array，调 cudaMemcpy2DToArray(w, h, ..., kind)，返回 rc。"""
+    arr, mk_rc = _mk_2d_array(api, 64, 16)
+    if arr.value is None:
+        return mk_rc[0] or mk_rc[1] or 1
+    try:
+        src = ctypes.create_string_buffer(64 * 4)
+        fn = api.fn("cudaMemcpy2DToArray",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                     ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int],
+                    ctypes.c_int)
+        return fn(arr, 0, 0, ctypes.cast(src, ctypes.c_void_p), 64,
+                  ctypes.c_size_t(w), ctypes.c_size_t(h), ctypes.c_int(kind))
+    finally:
+        _free_array(api, arr)
+
+
+def case_memcpy2d_to_array_zero_width(api: Api):
+    """`cudaMemcpy2DToArray(arr, 0,0, src, 64, W=0, H=4, H2D)` → **0**（什么都不做）。"""
+    api.clear_last_error()
+    return [err("rc", _zero_dim_to_array(api, 0, 4, 1))]
+
+
+def case_memcpy2d_to_array_zero_width_kind99(api: Api):
+    """零维度 **先于** kind：`W=0, H=4, kind=99` → **0**（不是 21）。
+
+    这是「早退排在所有校验之前」的强证据格（SA-0051 实测官方 0）。"""
+    api.clear_last_error()
+    return [err("rc", _zero_dim_to_array(api, 0, 4, 99))]
+
+
+def case_memcpy2d_to_array_zero_height(api: Api):
+    """`W=64, H=0` → **0**（高度为零也早退）。"""
+    api.clear_last_error()
+    return [err("rc", _zero_dim_to_array(api, 64, 0, 1))]
+
 CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.version": case_runtime_version,
     "runtime.driver_version": case_runtime_driver_version,
@@ -3338,6 +3381,10 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.uvm_prefetch_device99": case_uvm_prefetch_device99,
     "runtime.uvm_range_attr_outparam": case_uvm_range_attr_outparam,
     "runtime.uvm_discard_batch": case_uvm_discard_batch,
+    # 零维度静默 no-op（ISSUE-0004 · SA-0051）：期望值由官方基线自检校验
+    "runtime.memcpy2d_to_array_zero_width": case_memcpy2d_to_array_zero_width,
+    "runtime.memcpy2d_to_array_zero_width_kind99": case_memcpy2d_to_array_zero_width_kind99,
+    "runtime.memcpy2d_to_array_zero_height": case_memcpy2d_to_array_zero_height,
 }
 
 

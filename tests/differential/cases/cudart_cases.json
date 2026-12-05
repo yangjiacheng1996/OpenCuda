@@ -3962,6 +3962,66 @@
           "kind": "error_code"
         }
       ]
+    },
+    {
+      "id": "runtime.memcpy2d_to_array_zero_width",
+      "symbol": "cudaMemcpy2DToArray",
+      "title": "2D array 拷贝：`W=0, H=4` → 0（零维度静默 no-op）",
+      "purpose": [
+        "ISSUE-0004 / SA-0051：官方对零维度**直接 0**；期望值由官方基线自检校验。"
+      ],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.memcpy2d_to_array_zero_width_kind99",
+      "symbol": "cudaMemcpy2DToArray",
+      "title": "2D array 拷贝：`W=0, H=4, kind=99` → 0（**零维度先于 kind**）",
+      "purpose": [
+        "ISSUE-0004 / SA-0051 的强证据格：若 kind 先查会给 21；官方给 0。"
+      ],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.memcpy2d_to_array_zero_height",
+      "symbol": "cudaMemcpy2DToArray",
+      "title": "2D array 拷贝：`W=64, H=0` → 0",
+      "purpose": [
+        "ISSUE-0004 / SA-0051：高度为零也早退。"
+      ],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
     }
   ]
 }
