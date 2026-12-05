@@ -737,6 +737,11 @@ if(OPENCUDA_BUILD_TESTS AND OPENCUDA_MODE STREQUAL "ours")
   target_compile_definitions(opencuda_unit_tests PRIVATE
     OPENCUDA_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 
+  # -O1：官方 `cudaMallocManaged` 的成败取决于**调用方**二进制的优化级别
+  # （-O0→1、-O1→0、-O2→1，SA-0059 实测 3/3 确定性）→ 单测必须 -O1，
+  # 否则托管内存用例永远 SKIP（假阴性）。**只影响单测目标，不影响产物。**
+  target_compile_options(opencuda_unit_tests PRIVATE -O1)
+
   add_test(NAME opencuda_unit_tests COMMAND opencuda_unit_tests)
 endif()
 

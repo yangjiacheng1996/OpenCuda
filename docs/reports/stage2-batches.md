@@ -158,6 +158,21 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | `struct cudaPointerAttributes` 在 **`cuda_runtime_api.h:8397`**（**不在** `driver_types.h`） | 布局靠 `static_assert` 钉死，别按 CUDA 11 的记忆写 |
 
 
+### 4.5 路线图决策（2026-12-06，人类拍板）
+
+> 原话要点：「**拆分并不能代表可靠，继续夯实**」→「**集成深化，把已有的 cuda-x 函数也夯实**，
+> 否则 cuda-x 不靠谱而贸然进 stage-3 极大可能返工」→「**这两项夯实完成后自动进入 stage-3，无需授权**」
+> →「我是一个喜欢**步步为营**的人」。
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| **A 夯实 runtime** | -O1 测试构建（解锁托管内存覆盖）；差分欠账清零；harness 继续修；libcudart 收尾（logs 族） | 🟡 在途 |
+| **B 集成深化 + 夯实 CUDA-X** | 真实模型跑通（不只最小冒烟）；**cublas/cublasLt/cudnn 已实现的符号**用差分夯实（不靠谱就返工在 stage-3 之前） | ⚪ 待 A |
+| **C stage-3** | cublas 217 missing / cublasLt 135 / cudnn 4 → **自动进入，无需授权** | ⚪ 待 B |
+
+**纪律**：步步为营 —— 每个阶段验收全绿才进下一个；阶段 B 的「夯实 CUDA-X」指**已实现**的那批
+（cublas 4 / cublasLt 7 / cudnn 3），不是 stage-3 的新符号。
+
 ### 4.4 集成冒烟（SA-0058，2026-12-05）的事实
 
 > DoD 第 1 条（「让三大框架跑在 OpenCuda 上」）的**第一次真实检验**。报告：`docs/reports/surface/SA-0058.md`。
