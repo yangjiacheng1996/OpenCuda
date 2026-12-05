@@ -174,6 +174,39 @@
 //   CUmipmappedArray     = struct CUmipmappedArray_st*（cuda.h:288）→ 同理。
 //   cudaStream_t = struct CUstream_st* = CUstream（cuda.h:292 / driver_types.h:2998）
 //   → **同一个类型**（static_assert 钉死），直接透传。
+//
+// ════════════════════════════════════════════════════════════════════════════
+// 五、reserved 字段：**官方忽略、驱动早校验** → 我们一律清零（2026-12-05 差分
+//    抓到的真分歧 + 根因修复，证据如下）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 差分现象：cudaImportExternalSemaphore(out, {OpaqueFd, fd=-1}) →
+// 官方 801、我们 1（inproc 与 installed 两侧同）。
+//
+// 根因（实测，sem_garbage 探针 · 每场景独立进程）：
+//
+//   desc.reserved[5]=0xDEADBEEF（垃圾），type=OpaqueFd，fd=-1：
+//     官方                → **801**（忽略 reserved，走平台检查）
+//     驱动直调（垃圾 reserved）→ **1**  （reserved 校验在平台检查**之前**）
+//     驱动直调（reserved 全 0） → **801**（与官方一致）
+//   同 desc，type=Timeline，fd=-1：
+//     官方 → 1；驱动（垃圾/全 0 reserved）→ 1（fd 校验，两侧一致）
+//
+//   即：**驱动在平台/fd 检查之前先校验 reserved（非零 → 1）；官方 runtime
+//   完全忽略 reserved**。我们原先把调用方的 reserved 原样搬给驱动 → 只要
+//   调用方 reserved 非零，就继承驱动的早校验 → 与官方分歧。
+//
+//   差分为何触发：差分探针的 ctypes _ExtSemDesc **没有 reserved 字段**
+//   （只有 type/pad/handle/flags = 32 字节；真结构 96 字节）→ 被调方读到的
+//   reserved 后半是**对象缓冲外的堆垃圾**（非零）→ 官方忽略 → 801；
+//   我们照搬 → 驱动校验 → 1。
+//
+// 修复：本文件所有 desc/params 的 reserved **一律清零**（不搬调用方的）。
+// 直接实测证据来自 import_sem；getbuf / mip / signal / wait 按**同族类比**
+// 统一处理（reserved=0 永远是契约合法值，清零只会更接近官方，不会更远）。
+//
+// ⚠ 这不是「发明句柄/伪造校验」：reserved 的契约语义就是「必须为 0」
+//   （两侧公开头文件原文），官方实测不校验它 → 清零 = 对齐官方。
 
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -189,6 +222,7 @@
 #include <vector>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/memory/external_memory.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -293,23 +327,30 @@ static_assert(static_cast<int>(CUDA_ERROR_INVALID_HANDLE) ==
               "CUDA_ERROR_INVALID_HANDLE 必须与 cudaErrorInvalidResourceHandle 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_INVALID_CONTEXT:
-      return cudaErrorDeviceUninitialized;
-    case CUDA_ERROR_NOT_SUPPORTED:
-      return cudaErrorNotSupported;
-    case CUDA_ERROR_INVALID_HANDLE:
-      return cudaErrorInvalidResourceHandle;
-    default:
-      // 其余码：两套枚举刻意对齐（实测 0/1/101/201/801 同值）→ 数值透传。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_INVALID_CONTEXT:
+        return cudaErrorDeviceUninitialized;
+      case CUDA_ERROR_NOT_SUPPORTED:
+        return cudaErrorNotSupported;
+      case CUDA_ERROR_INVALID_HANDLE:
+        return cudaErrorInvalidResourceHandle;
+      default:
+        // 其余码：两套枚举刻意对齐（实测 0/1/101/201/801 同值）→ 数值透传。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -716,25 +757,28 @@ extern "C" cudaError_t cudaExternalMemoryGetMappedBuffer(
 
   const DriverExternalApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 实测：desc 为 NULL → 官方 1（不崩）、驱动 1 → 先判，与官方同序。
   if (bufferDesc == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // 实测：出参 NULL → 官方 1（不写任何出参）。
   if (devPtr == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // desc 逐字段搬（两侧布局相同，static_assert 钉死）。
   CUDA_EXTERNAL_MEMORY_BUFFER_DESC driver_desc;
   driver_desc.offset = bufferDesc->offset;
   driver_desc.size = bufferDesc->size;
   driver_desc.flags = bufferDesc->flags;
-  std::memcpy(driver_desc.reserved, bufferDesc->reserved, sizeof(driver_desc.reserved));
+  // reserved 是「必须为 0」的填充字段 → **清零**（不搬调用方的）。
+  // 实测依据见文件末尾「reserved 字段」一节：官方 runtime 忽略 reserved，
+  // 驱动却在平台检查**之前**校验它（非零 → 1）→ 照搬会与官方分歧。
+  std::memset(driver_desc.reserved, 0, sizeof(driver_desc.reserved));
 
   CUdeviceptr mapped = 0;
   const CUresult rc = api.get_mapped_buffer(&mapped, ToDriverMem(extMem), &driver_desc);
@@ -762,18 +806,18 @@ extern "C" cudaError_t cudaExternalMemoryGetMappedMipmappedArray(
 
   const DriverExternalApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 实测：desc 为 NULL → 官方 1（不崩）、驱动 1。
   if (mipmapDesc == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // 实测：出参 NULL → 官方 1。
   if (mipmap == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // 换算（§四【M】）：两侧布局不同 → 逐字段映射。
   CUDA_EXTERNAL_MEMORY_MIPMAPPED_ARRAY_DESC driver_desc;
@@ -786,7 +830,8 @@ extern "C" cudaError_t cudaExternalMemoryGetMappedMipmappedArray(
   driver_desc.arrayDesc.NumChannels = CountChannels(mipmapDesc->formatDesc);
   driver_desc.arrayDesc.Flags = mipmapDesc->flags;
   driver_desc.numLevels = mipmapDesc->numLevels;
-  std::memcpy(driver_desc.reserved, mipmapDesc->reserved, sizeof(driver_desc.reserved));
+  // reserved 清零（不搬调用方的）—— 理由同 GetMappedBuffer 处（文件末尾有实测依据）。
+  std::memset(driver_desc.reserved, 0, sizeof(driver_desc.reserved));
 
   CUmipmappedArray mip = nullptr;
   const CUresult rc = api.get_mapped_mip(&mip, ToDriverMem(extMem), &driver_desc);
@@ -808,10 +853,10 @@ extern "C" cudaError_t cudaDestroyExternalMemory(cudaExternalMemory_t extMem) {
 
   const DriverExternalApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.destroy_external_memory(ToDriverMem(extMem)));
 }
@@ -833,19 +878,19 @@ extern "C" cudaError_t cudaImportExternalSemaphore(
 
   const DriverExternalApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 实测：出参 NULL → 官方 1；驱动 1 ✓。
   if (extSem_out == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // desc 为 NULL：官方/驱动都未实测 → 按本族「NULL → 1」的通用约定
   // （30+ 个实测点无一例外）。若 PM 差分发现不同，按差分修正。
   if (semHandleDesc == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // desc 逐字段搬（两侧布局相同，static_assert 钉死）。
   // handle 是联合 → 整段 memcpy（搬「活动成员」的全部字节；两侧联合布局一致）。
@@ -854,7 +899,11 @@ extern "C" cudaError_t cudaImportExternalSemaphore(
       static_cast<int>(semHandleDesc->type));
   std::memcpy(&driver_desc.handle, &semHandleDesc->handle, sizeof(driver_desc.handle));
   driver_desc.flags = semHandleDesc->flags;
-  std::memcpy(driver_desc.reserved, semHandleDesc->reserved, sizeof(driver_desc.reserved));
+  // ⚠ reserved **清零**（不搬调用方的）—— 这是差分抓到真分歧后的修复点：
+  //   驱动在平台检查**之前**校验 reserved（非零 → 1），官方 runtime 却**忽略**
+  //   reserved（垃圾 reserved 下官方仍回平台/fd 检查码）。照搬调用方的 reserved
+  //   就会继承驱动的早校验 → 与官方分歧。实测证据见文件末尾「reserved 字段」一节。
+  std::memset(driver_desc.reserved, 0, sizeof(driver_desc.reserved));
 
   CUexternalSemaphore sem = nullptr;
   const CUresult rc = api.import_external_semaphore(&sem, &driver_desc);
@@ -882,15 +931,15 @@ extern "C" cudaError_t cudaSignalExternalSemaphoresAsync(
 
   const DriverExternalApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 实测：count>0 而任一数组为 NULL → 官方 1（params 先于句柄校验）。
   // count==0 不在这里拦 → 交给驱动（实测驱动对 count=0 返回 1，与官方一致）。
   if (numExtSems > 0 && (extSemArray == nullptr || paramsArray == nullptr)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // params 逐元素搬（两侧布局相同，static_assert 钉死）。
   std::vector<CUDA_EXTERNAL_SEMAPHORE_SIGNAL_PARAMS> driver_params(numExtSems);
@@ -900,9 +949,10 @@ extern "C" cudaError_t cudaSignalExternalSemaphoresAsync(
     dst.params.fence.value = src.params.fence.value;
     dst.params.nvSciSync.fence = src.params.nvSciSync.fence;
     dst.params.keyedMutex.key = src.params.keyedMutex.key;
-    std::memcpy(dst.params.reserved, src.params.reserved, sizeof(dst.params.reserved));
+    // reserved 清零（不搬调用方的）—— 理由同 import_sem 处（文件末尾有实测依据）。
+    std::memset(dst.params.reserved, 0, sizeof(dst.params.reserved));
     dst.flags = src.flags;
-    std::memcpy(dst.reserved, src.reserved, sizeof(dst.reserved));
+    std::memset(dst.reserved, 0, sizeof(dst.reserved));
   }
   // 句柄数组：元素类型都是指针（同宽度，static_assert）→ 数组指针直通。
   const CUexternalSemaphore* driver_array =
@@ -930,13 +980,13 @@ extern "C" cudaError_t cudaWaitExternalSemaphoresAsync(
 
   const DriverExternalApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (numExtSems > 0 && (extSemArray == nullptr || paramsArray == nullptr)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   std::vector<CUDA_EXTERNAL_SEMAPHORE_WAIT_PARAMS> driver_params(numExtSems);
   for (unsigned int i = 0; i < numExtSems; ++i) {
@@ -946,9 +996,10 @@ extern "C" cudaError_t cudaWaitExternalSemaphoresAsync(
     dst.params.nvSciSync.fence = src.params.nvSciSync.fence;
     dst.params.keyedMutex.key = src.params.keyedMutex.key;
     dst.params.keyedMutex.timeoutMs = src.params.keyedMutex.timeoutMs;
-    std::memcpy(dst.params.reserved, src.params.reserved, sizeof(dst.params.reserved));
+    // reserved 清零（不搬调用方的）—— 理由同 import_sem 处（文件末尾有实测依据）。
+    std::memset(dst.params.reserved, 0, sizeof(dst.params.reserved));
     dst.flags = src.flags;
-    std::memcpy(dst.reserved, src.reserved, sizeof(dst.reserved));
+    std::memset(dst.reserved, 0, sizeof(dst.reserved));
   }
   const CUexternalSemaphore* driver_array =
       (extSemArray != nullptr)
@@ -971,10 +1022,10 @@ extern "C" cudaError_t cudaDestroyExternalSemaphore(cudaExternalSemaphore_t extS
 
   const DriverExternalApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.destroy_external_semaphore(ToDriverSem(extSem)));
 }

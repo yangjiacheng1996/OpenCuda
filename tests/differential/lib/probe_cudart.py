@@ -3286,6 +3286,177 @@ def case_uvm_advise_readmostly_matches_official(api: Api):
         if p.value:
             api.cudaFree()(p)
 
+# ── E4 安全路径（SA-0052）：host 查询 + destroy NULL + import_sem 简单形态 ────
+#
+# 期望值来自 **PM 自己的实测**（官方改名副本）。成功路径本机不可观测
+# （官方 cudaImportExternalMemory 一律 801、信号量驱动无导出）→ 只测错误路径。
+# 出参是否被写用「哨兵是否变化」表达（指针值跨进程不可比）。
+
+
+def case_host_get_dev_ptr_ok(api: Api):
+    """`cudaHostGetDevicePointer(host, 0)` → 0，且**写出参**。"""
+    api.clear_last_error()
+    hp = ctypes.c_void_p()
+    if api.fn("cudaHostAlloc", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint])(
+            ctypes.byref(hp), ctypes.c_size_t(4096), ctypes.c_uint(0)) != 0:
+        return [err("rc_alloc", 1)]
+    try:
+        out = ctypes.c_void_p(0xdead)
+        fn = api.fn("cudaHostGetDevicePointer",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint])
+        rc = fn(ctypes.byref(out), hp, ctypes.c_uint(0))
+        return [err("rc", rc), num("out_changed", 1 if out.value != 0xdead else 0)]
+    finally:
+        api.fn("cudaFreeHost", [ctypes.c_void_p])(hp)
+
+
+def case_host_get_dev_ptr_null_host(api: Api):
+    """`cudaHostGetDevicePointer(NULL, 0)` → 1，且**不写出参**（官方语义，与惯例不同）。"""
+    api.clear_last_error()
+    out = ctypes.c_void_p(0xdead)
+    fn = api.fn("cudaHostGetDevicePointer",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint])
+    rc = fn(ctypes.byref(out), None, ctypes.c_uint(0))
+    return [err("rc", rc), num("out_changed", 1 if out.value != 0xdead else 0)]
+
+
+def case_host_get_dev_ptr_device_ptr(api: Api):
+    """`cudaHostGetDevicePointer(device ptr, 0)` → 1，且**写出参 0**（官方语义）。"""
+    api.clear_last_error()
+    dp = ctypes.c_void_p()
+    if api.cudaMalloc()(ctypes.byref(dp), ctypes.c_size_t(4096)) != 0:
+        return [err("rc_alloc", 1)]
+    try:
+        out = ctypes.c_void_p(0xdead)
+        fn = api.fn("cudaHostGetDevicePointer",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint])
+        rc = fn(ctypes.byref(out), dp, ctypes.c_uint(0))
+        return [err("rc", rc), num("out_changed", 1 if out.value != 0xdead else 0)]
+    finally:
+        api.cudaFree()(dp)
+
+
+def case_host_get_dev_ptr_null_out(api: Api):
+    """出参 NULL → 1。"""
+    api.clear_last_error()
+    hp = ctypes.c_void_p()
+    api.fn("cudaHostAlloc", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint])(
+        ctypes.byref(hp), ctypes.c_size_t(4096), ctypes.c_uint(0))
+    try:
+        fn = api.fn("cudaHostGetDevicePointer",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint])
+        return [err("rc", fn(None, hp, ctypes.c_uint(0)))]
+    finally:
+        api.fn("cudaFreeHost", [ctypes.c_void_p])(hp)
+
+
+def case_host_get_dev_ptr_bad_flags(api: Api):
+    """flags=99 → 1。"""
+    api.clear_last_error()
+    hp = ctypes.c_void_p()
+    api.fn("cudaHostAlloc", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint])(
+        ctypes.byref(hp), ctypes.c_size_t(4096), ctypes.c_uint(0))
+    try:
+        out = ctypes.c_void_p(0xdead)
+        fn = api.fn("cudaHostGetDevicePointer",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint])
+        return [err("rc", fn(ctypes.byref(out), hp, ctypes.c_uint(99)))]
+    finally:
+        api.fn("cudaFreeHost", [ctypes.c_void_p])(hp)
+
+
+def case_host_get_flags_ok(api: Api):
+    """`cudaHostGetFlags(host)` → 0，flags 值两侧一致（本机 0x2，WSL 行为）。"""
+    api.clear_last_error()
+    hp = ctypes.c_void_p()
+    api.fn("cudaHostAlloc", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint])(
+        ctypes.byref(hp), ctypes.c_size_t(4096), ctypes.c_uint(0))
+    try:
+        v = ctypes.c_uint(0xdead)
+        fn = api.fn("cudaHostGetFlags", [ctypes.POINTER(ctypes.c_uint), ctypes.c_void_p])
+        rc = fn(ctypes.byref(v), hp)
+        return [err("rc", rc), num("flags", v.value)]
+    finally:
+        api.fn("cudaFreeHost", [ctypes.c_void_p])(hp)
+
+
+def case_host_get_flags_null_host(api: Api):
+    """`cudaHostGetFlags(NULL)` → 1。"""
+    api.clear_last_error()
+    v = ctypes.c_uint(0xdead)
+    fn = api.fn("cudaHostGetFlags", [ctypes.POINTER(ctypes.c_uint), ctypes.c_void_p])
+    return [err("rc", fn(ctypes.byref(v), None))]
+
+
+def case_host_get_flags_null_out(api: Api):
+    """出参 NULL → 1。"""
+    api.clear_last_error()
+    hp = ctypes.c_void_p()
+    api.fn("cudaHostAlloc", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint])(
+        ctypes.byref(hp), ctypes.c_size_t(4096), ctypes.c_uint(0))
+    try:
+        fn = api.fn("cudaHostGetFlags", [ctypes.POINTER(ctypes.c_uint), ctypes.c_void_p])
+        return [err("rc", fn(None, hp))]
+    finally:
+        api.fn("cudaFreeHost", [ctypes.c_void_p])(hp)
+
+
+class _ExtSemWin32(ctypes.Structure):
+    """`cudaExternalSemaphoreHandleDesc::handle::win32`（cuda_runtime_api.h:3366-3369）。"""
+    _fields_ = [("handle", ctypes.c_void_p), ("name", ctypes.c_void_p)]
+
+
+class _ExtSemHandle(ctypes.Union):
+    """union：fd / win32 / NvSciSyncObj（cuda_runtime_api.h:3364-3371）。"""
+    _fields_ = [("fd", ctypes.c_int), ("win32", _ExtSemWin32),
+                ("NvSciSyncObj", ctypes.c_void_p)]
+
+
+class _ExtSemDesc(ctypes.Structure):
+    """`cudaExternalSemaphoreHandleDesc`（cuda_runtime_api.h:3362-3373 + SA-0052 自检）：
+    type@0 + pad@4 + handle@8(16B) + flags@24 + **reserved@32(64B)** → sizeof=96。
+    ⚠️ 缺 reserved 会让被调方读到**对象缓冲外的堆垃圾** —— 官方忽略它所以没炸，
+    但驱动/实现若校验或照搬 reserved 就会复现分歧（SA-0052 第二轮修的就是这类）。"""
+    _fields_ = [("type", ctypes.c_int), ("_pad", ctypes.c_int),
+                ("handle", _ExtSemHandle), ("flags", ctypes.c_uint),
+                ("reserved", ctypes.c_byte * 64)]
+
+
+def case_ext_import_sem_null_desc(api: Api):
+    """`cudaImportExternalSemaphore(out, NULL)` → 1。"""
+    api.clear_last_error()
+    fn = api.fn("cudaImportExternalSemaphore",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_ExtSemDesc)])
+    out = ctypes.c_void_p()
+    return [err("rc", fn(ctypes.byref(out), None))]
+
+
+def case_ext_import_sem_bad_fd(api: Api):
+    """`cudaImportExternalSemaphore(out, {OpaqueFd, fd=-1})` → 801。"""
+    api.clear_last_error()
+    fn = api.fn("cudaImportExternalSemaphore",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_ExtSemDesc)])
+    out = ctypes.c_void_p()
+    d = _ExtSemDesc()
+    d.type = 1                      # cudaExternalSemaphoreHandleTypeOpaqueFd
+    d.handle.fd = -1
+    d.flags = 0
+    return [err("rc", fn(ctypes.byref(out), ctypes.byref(d)))]
+
+
+def case_ext_destroy_mem_null(api: Api):
+    """`cudaDestroyExternalMemory(NULL)` → 1。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDestroyExternalMemory", [ctypes.c_void_p])
+    return [err("rc", fn(None))]
+
+
+def case_ext_destroy_sem_null(api: Api):
+    """`cudaDestroyExternalSemaphore(NULL)` → 1。"""
+    api.clear_last_error()
+    fn = api.fn("cudaDestroyExternalSemaphore", [ctypes.c_void_p])
+    return [err("rc", fn(None))]
+
 CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.version": case_runtime_version,
     "runtime.driver_version": case_runtime_driver_version,
@@ -3477,6 +3648,19 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.uvm_managed_alloc_flags": case_uvm_managed_alloc_flags,
     "runtime.uvm_prefetch_matches_official": case_uvm_prefetch_matches_official,
     "runtime.uvm_advise_readmostly_matches_official": case_uvm_advise_readmostly_matches_official,
+    # E4 安全路径（SA-0052）：期望值来自 PM 实测
+    "runtime.host_get_dev_ptr_ok": case_host_get_dev_ptr_ok,
+    "runtime.host_get_dev_ptr_null_host": case_host_get_dev_ptr_null_host,
+    "runtime.host_get_dev_ptr_device_ptr": case_host_get_dev_ptr_device_ptr,
+    "runtime.host_get_dev_ptr_null_out": case_host_get_dev_ptr_null_out,
+    "runtime.host_get_dev_ptr_bad_flags": case_host_get_dev_ptr_bad_flags,
+    "runtime.host_get_flags_ok": case_host_get_flags_ok,
+    "runtime.host_get_flags_null_host": case_host_get_flags_null_host,
+    "runtime.host_get_flags_null_out": case_host_get_flags_null_out,
+    "runtime.ext_import_sem_null_desc": case_ext_import_sem_null_desc,
+    "runtime.ext_import_sem_bad_fd": case_ext_import_sem_bad_fd,
+    "runtime.ext_destroy_mem_null": case_ext_destroy_mem_null,
+    "runtime.ext_destroy_sem_null": case_ext_destroy_sem_null,
 }
 
 

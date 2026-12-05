@@ -34,6 +34,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -407,6 +408,51 @@ TEST(ExternalMemory, ImportSemaphore_ErrorPathsMatchOfficial) {
     cudaExternalSemaphore_t s1 = nullptr, s2 = nullptr;
     EXPECT_EQ(static_cast<int>(off(&s1, &d)), static_cast<int>(ours(&s2, &d)));
     EXPECT_EQ(static_cast<int>(ours(&s2, &d)), 1);
+  }
+}
+
+// ── 差分修复的专项回归（SA-0052 第二轮）────────────────────────────────────
+//
+// 差分曾抓到：cudaImportExternalSemaphore(out, {OpaqueFd, fd=-1}) →
+// 官方 801、我们 1。根因（实测，见 docs/reports/surface/SA-0052.md §五）：
+//   * 驱动在平台检查**之前**校验 desc.reserved（非零 → 1）；
+//   * 官方 runtime **忽略** reserved（垃圾 reserved 下官方仍回平台/fd 检查码）；
+//   * 我们原先照搬调用方的 reserved → 继承驱动的早校验 → 分歧。
+// 修复：驱动侧 desc/params 的 reserved 一律**清零**。
+// 本用例用「显式垃圾 reserved」复现差分的触发条件（差分的 ctypes 结构体没有
+// reserved 字段 → 被调方读到缓冲外堆垃圾，与本用例等价），并钉死修复后的码。
+TEST(ExternalMemory, ImportSemaphore_ReservedGarbageMatchesOfficial) {
+  ImportExternalSemaphoreFn off = nullptr, ours = nullptr;
+  if (!RequireBoth("cudaImportExternalSemaphore", &off, &ours)) return;
+
+  // 场景 1：OpaqueFd + fd=-1 + 垃圾 reserved → 官方忽略 reserved → **801**；
+  // 我们清零 reserved → 驱动平台检查 → **801**（与官方一致）。
+  {
+    cudaExternalSemaphoreHandleDesc d = SemDesc(-1);
+    d.reserved[5] = 0xDEADBEEFu;
+    cudaExternalSemaphore_t s1 = nullptr, s2 = nullptr;
+    EXPECT_EQ(static_cast<int>(off(&s1, &d)), static_cast<int>(ours(&s2, &d)));
+    EXPECT_EQ(static_cast<int>(ours(&s2, &d)), 801);
+  }
+  // 场景 2：Timeline + fd=-1 + 垃圾 reserved → 两侧都 **1**（fd 校验，
+  // reserved 不参与；清零修复不影响这一支）。
+  {
+    cudaExternalSemaphoreHandleDesc d =
+        SemDesc(-1, cudaExternalSemaphoreHandleTypeTimelineSemaphoreFd);
+    d.reserved[5] = 0xDEADBEEFu;
+    cudaExternalSemaphore_t s1 = nullptr, s2 = nullptr;
+    EXPECT_EQ(static_cast<int>(off(&s1, &d)), static_cast<int>(ours(&s2, &d)));
+    EXPECT_EQ(static_cast<int>(ours(&s2, &d)), 1);
+  }
+  // 场景 3：OpaqueFd + fd=-1 + reserved 全 0（正确布局基线，PM 要求的那一条）
+  // → 两侧都 **801**。布局自检：fd 在 @8（不是 @4 的 padding）。
+  {
+    static_assert(offsetof(cudaExternalSemaphoreHandleDesc, handle) == 8,
+                  "handle(union: fd) 必须在偏移 8");
+    cudaExternalSemaphoreHandleDesc d = SemDesc(-1);
+    cudaExternalSemaphore_t s1 = nullptr, s2 = nullptr;
+    EXPECT_EQ(static_cast<int>(off(&s1, &d)), static_cast<int>(ours(&s2, &d)));
+    EXPECT_EQ(static_cast<int>(ours(&s2, &d)), 801);
   }
 }
 

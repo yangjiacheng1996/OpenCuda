@@ -70,6 +70,7 @@
 #include <type_traits>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/memory/host_query.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -133,17 +134,24 @@ static_assert(static_cast<int>(CUDA_ERROR_NOT_INITIALIZED) ==
               "CUDA_ERROR_NOT_INITIALIZED 必须与 cudaErrorInitializationError 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    default:
-      // 其余码：两套枚举刻意对齐 → 数值透传（与 external_memory.cc 同一套）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      default:
+        // 其余码：两套枚举刻意对齐 → 数值透传（与 external_memory.cc 同一套）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ── ABI 守卫：2 个公开入口的参数类型必须与官方声明逐字一致 ────────────────
@@ -188,19 +196,19 @@ extern "C" cudaError_t cudaHostGetDevicePointer(void** pDevice, void* pHost,
 
   const DriverHostQueryApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 实测：出参 NULL → 官方 1（不崩）。先判，与官方同序。
   if (pDevice == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // 实测：pHost NULL → 官方 1 且**不写**出参；驱动会写出参 0（唯一差异）
   // → 前置检查拦住，保证「不写」与官方一致。
   if (pHost == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // 局部接住驱动的出参：失败时驱动写 0（实测）→ 搬给调用方 = 官方的「写 NULL」。
   CUdeviceptr device_pointer = 0;
@@ -220,10 +228,10 @@ extern "C" cudaError_t cudaHostGetFlags(unsigned int* pFlags, void* pHost) {
 
   const DriverHostQueryApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // pFlags / pHost 原样透传：驱动对「pFlags NULL」「pHost 非页锁定」「pHost
   // NULL」都返回 1 且不写出参（实测与官方逐项一致）。

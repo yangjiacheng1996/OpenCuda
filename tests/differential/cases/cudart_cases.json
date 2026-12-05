@@ -4106,6 +4106,260 @@
           "kind": "numeric"
         }
       ]
+    },
+    {
+      "id": "runtime.host_get_dev_ptr_ok",
+      "symbol": "cudaHostGetDevicePointer",
+      "title": "host, flags=0 → 0 且写出参",
+      "purpose": [
+        "PM 实测：官方 0 且写出参。"
+      ],
+      "tags": [
+        "numeric"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "out_changed",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "runtime.host_get_dev_ptr_null_host",
+      "symbol": "cudaHostGetDevicePointer",
+      "title": "NULL host → 1 且**不写**出参",
+      "purpose": [
+        "PM 实测：官方 1 且**不写**出参（与惯例不同；出参哨兵保留）。"
+      ],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "out_changed",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "runtime.host_get_dev_ptr_device_ptr",
+      "symbol": "cudaHostGetDevicePointer",
+      "title": "device ptr → 1 且写出参 0",
+      "purpose": [
+        "PM 实测：官方 1 且写出参 0（与 NULL host 的「不写」不同）。"
+      ],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "out_changed",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "runtime.host_get_dev_ptr_null_out",
+      "symbol": "cudaHostGetDevicePointer",
+      "title": "出参 NULL → 1",
+      "purpose": [
+        "PM 实测：官方 1。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.host_get_dev_ptr_bad_flags",
+      "symbol": "cudaHostGetDevicePointer",
+      "title": "flags=99 → 1",
+      "purpose": [
+        "PM 实测：官方 1。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.host_get_flags_ok",
+      "symbol": "cudaHostGetFlags",
+      "title": "host → 0，flags 两侧一致",
+      "purpose": [
+        "PM 实测：官方 0，flags=0x2（WSL 行为，不解释、透传）。"
+      ],
+      "tags": [
+        "numeric"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "flags",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "runtime.host_get_flags_null_host",
+      "symbol": "cudaHostGetFlags",
+      "title": "NULL host → 1",
+      "purpose": [
+        "PM 实测：官方 1。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.host_get_flags_null_out",
+      "symbol": "cudaHostGetFlags",
+      "title": "出参 NULL → 1",
+      "purpose": [
+        "PM 实测：官方 1。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.ext_import_sem_null_desc",
+      "symbol": "cudaImportExternalSemaphore",
+      "title": "desc=NULL → 1",
+      "purpose": [
+        "PM 实测：官方 1（Agent 按本族约定猜的 1，PM 补测闭环）。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.ext_import_sem_bad_fd",
+      "symbol": "cudaImportExternalSemaphore",
+      "title": "OpaqueFd fd=-1 → 801",
+      "purpose": [
+        "PM 实测：官方 801。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 801,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.ext_destroy_mem_null",
+      "symbol": "cudaDestroyExternalMemory",
+      "title": "NULL → 1",
+      "purpose": [
+        "PM 实测：官方 1。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.ext_destroy_sem_null",
+      "symbol": "cudaDestroyExternalSemaphore",
+      "title": "NULL → 1",
+      "purpose": [
+        "PM 实测：官方 1。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
     }
   ]
 }
