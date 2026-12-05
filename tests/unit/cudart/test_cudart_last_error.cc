@@ -332,6 +332,18 @@ TEST(LastError, ProductMergedReadSeesOfficialState) {
   }
 
   DrainBothSides();
+  // ⚠ 0054b（SA-0055）插桩后，产物的我们侧 TLS 成了真实的状态面：同进程里
+  // 更早用例的失败自研符号会在那里留残留（如 cudaInitDevice(99) → 101，
+  // 经漏斗写入）。产物那份 TLS 与本可执行文件这份互相独立（last_error.h §五）
+  // → DrainBothSides 清不到它 → 用产物的合并 get 单独清产物侧（报谁清谁，
+  // 每次最多清一侧 → 循环到净；500 = 转发层故障信号，立即停）。
+  // 只加清场、不动任何断言（SA-0055 任务书 §三 的约定）。
+  for (int i = 0; i < 8; ++i) {
+    const cudaError_t oc_e = product_get();
+    if (oc_e == cudaSuccess || static_cast<int>(oc_e) == kSymbolNotFound) {
+      break;
+    }
+  }
 
   // 干净状态 → 产物的 get / peek 都回 0。
   EXPECT_EQ(static_cast<int>(product_get()), static_cast<int>(cudaSuccess));

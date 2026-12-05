@@ -151,6 +151,7 @@
 #include <vector>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/memory/async_ptsz_peer.h"
 #include "libcudart/runtime/runtime_default_stream_variants.h"
 #include "opencuda/opencuda_forward_template.h"
@@ -283,24 +284,31 @@ static_assert(static_cast<int>(CUDA_ERROR_INVALID_HANDLE) ==
               "CUDA_ERROR_INVALID_HANDLE 必须与 cudaErrorInvalidResourceHandle 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_OUT_OF_MEMORY:
-      return cudaErrorMemoryAllocation;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_INVALID_HANDLE:
-      return cudaErrorInvalidResourceHandle;
-    default:
-      // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
-      // （两套枚举刻意对齐；peer 路径实测出现过的 0 / 1 / 101 全部同值）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_OUT_OF_MEMORY:
+        return cudaErrorMemoryAllocation;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_INVALID_HANDLE:
+        return cudaErrorInvalidResourceHandle;
+      default:
+        // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
+        // （两套枚举刻意对齐；peer 路径实测出现过的 0 / 1 / 101 全部同值）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 }  // namespace
@@ -456,7 +464,7 @@ extern "C" cudaError_t cudaMemcpyPeer(void* dst, int dstDevice, const void* src,
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ① count == 0 → 0（实测**先于**设备校验；不写任何字节）。
   if (count == 0) {
@@ -464,7 +472,7 @@ extern "C" cudaError_t cudaMemcpyPeer(void* dst, int dstDevice, const void* src,
   }
   const DriverPeerApi& api = GetDriverPeerApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ② 设备号 → context（retain 顺带校验设备号；非法 → 101，与官方同值）。
   CUresult retain_rc = CUDA_SUCCESS;
@@ -489,7 +497,7 @@ extern "C" cudaError_t cudaMemcpyPeerAsync(void* dst, int dstDevice, const void*
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ① count == 0 → 0（实测 PeerAsync 也先于设备校验；与同步版同一顺序）。
   if (count == 0) {
@@ -497,7 +505,7 @@ extern "C" cudaError_t cudaMemcpyPeerAsync(void* dst, int dstDevice, const void*
   }
   const DriverPeerApi& api = GetDriverPeerApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUresult retain_rc = CUDA_SUCCESS;
   CUcontext dst_context = RetainPrimaryContext(dstDevice, &retain_rc);

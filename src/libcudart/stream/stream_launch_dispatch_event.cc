@@ -241,6 +241,7 @@
 #include <type_traits>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/stream/stream_launch_dispatch_event.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -421,34 +422,41 @@ static_assert(static_cast<int>(CUDA_ERROR_UNKNOWN) == static_cast<int>(cudaError
               "CUDA_ERROR_UNKNOWN 必须与 cudaErrorUnknown 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_OUT_OF_MEMORY:
-      return cudaErrorMemoryAllocation;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_NO_DEVICE:
-      return cudaErrorNoDevice;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_INVALID_CONTEXT:
-      return cudaErrorDeviceUninitialized;
-    case CUDA_ERROR_INVALID_HANDLE:
-      return cudaErrorInvalidResourceHandle;
-    case CUDA_ERROR_ILLEGAL_STATE:
-      return cudaErrorIllegalState;
-    case CUDA_ERROR_NOT_SUPPORTED:
-      return cudaErrorNotSupported;
-    case CUDA_ERROR_UNKNOWN:
-      return cudaErrorUnknown;
-    default:
-      // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
-      // （两套枚举是刻意对齐的；实测 400 / 401 / 801 等也是同值）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_OUT_OF_MEMORY:
+        return cudaErrorMemoryAllocation;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_NO_DEVICE:
+        return cudaErrorNoDevice;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_INVALID_CONTEXT:
+        return cudaErrorDeviceUninitialized;
+      case CUDA_ERROR_INVALID_HANDLE:
+        return cudaErrorInvalidResourceHandle;
+      case CUDA_ERROR_ILLEGAL_STATE:
+        return cudaErrorIllegalState;
+      case CUDA_ERROR_NOT_SUPPORTED:
+        return cudaErrorNotSupported;
+      case CUDA_ERROR_UNKNOWN:
+        return cudaErrorUnknown;
+      default:
+        // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
+        // （两套枚举是刻意对齐的；实测 400 / 401 / 801 等也是同值）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -817,15 +825,15 @@ extern "C" cudaError_t cudaStreamCreateWithFlags(cudaStream_t* pStream, unsigned
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (pStream == nullptr) {
     // 官方实测：pStream == NULL → 1（不是段错误）。
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.stream_create(reinterpret_cast<CUstream*>(pStream), flags));
 }
@@ -843,14 +851,14 @@ extern "C" cudaError_t cudaStreamCreateWithPriority(cudaStream_t* pStream, unsig
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (pStream == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(
       api.stream_create_with_priority(reinterpret_cast<CUstream*>(pStream), flags, priority));
@@ -868,16 +876,16 @@ extern "C" cudaError_t cudaStreamGetAttribute(cudaStream_t hStream, cudaStreamAt
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (value_out == nullptr) {
     // 官方在这里**段错误**（驱动没有空指针检查，官方 runtime 也没挡）。
     // 我们不崩：返回 InvalidValue。
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUstreamAttrValue driver_value;
   const cudaError_t rc = ToCudaError(api.stream_get_attribute(
@@ -901,14 +909,14 @@ extern "C" cudaError_t cudaStreamSetAttribute(cudaStream_t hStream, cudaStreamAt
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (value == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUstreamAttrValue driver_value;
   std::memset(&driver_value, 0, sizeof(driver_value));
@@ -928,11 +936,11 @@ extern "C" cudaError_t cudaStreamCopyAttributes(cudaStream_t dst, cudaStream_t s
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.stream_copy_attributes(TranslateStream(dst), TranslateStream(src)));
 }
@@ -948,14 +956,14 @@ extern "C" cudaError_t cudaStreamGetDevice(cudaStream_t hStream, int* device) {
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (device == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.stream_get_device(TranslateStream(hStream),
                                            reinterpret_cast<CUdevice*>(device)));
@@ -973,11 +981,11 @@ extern "C" cudaError_t cudaStreamGetId(cudaStream_t hStream, unsigned long long*
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.stream_get_id(TranslateStream(hStream), streamId));
 }
@@ -991,11 +999,11 @@ extern "C" cudaError_t cudaStreamGetPriority(cudaStream_t hStream, int* priority
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.stream_get_priority(TranslateStream(hStream), priority));
 }
@@ -1012,11 +1020,11 @@ extern "C" cudaError_t cudaStreamWaitEvent(cudaStream_t stream, cudaEvent_t even
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.stream_wait_event(TranslateStream(stream),
                                            reinterpret_cast<CUevent>(event), flags));
@@ -1036,11 +1044,11 @@ extern "C" cudaError_t cudaStreamAddCallback(cudaStream_t stream, cudaStreamCall
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.stream_add_callback(
       TranslateStream(stream), reinterpret_cast<CUstreamCallback>(callback), userData, flags));
@@ -1061,19 +1069,19 @@ extern "C" cudaError_t cudaStreamAttachMemAsync(cudaStream_t stream, void* devPt
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (devPtr == nullptr) {
     // 官方实测：devPtr == NULL → 1（官方与驱动一致）。
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (flags != 1u && flags != 2u && flags != 4u) {
     // 官方在这里**段错误**（驱动也一样）→ 我们返回 InvalidValue，不崩。
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const CUdeviceptr dptr = static_cast<CUdeviceptr>(reinterpret_cast<uintptr_t>(devPtr));
   return ToCudaError(api.stream_attach_mem_async(TranslateStream(stream), dptr, length, flags));
@@ -1106,17 +1114,17 @@ extern "C" cudaError_t cudaKernelSetAttributeForDevice(cudaKernel_t kernel, enum
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const int attr_value = static_cast<int>(attr);
   if (attr_value < static_cast<int>(cudaFuncAttributeMaxDynamicSharedMemorySize) ||
       attr_value > static_cast<int>(cudaFuncAttributeClusterSchedulingPolicyPreference)) {
     // 官方在这里就返回 1（**先于** kernel 的检查）→ 与官方一致。
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.kernel_set_attribute(static_cast<CUfunction_attribute>(attr_value),
                                               value, kernel, device));
@@ -1134,11 +1142,11 @@ extern "C" cudaError_t cudaLaunchHostFunc(cudaStream_t stream, cudaHostFn_t fn, 
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.launch_host_func(TranslateStream(stream),
                                           reinterpret_cast<CUhostFn>(fn), userData));
@@ -1160,15 +1168,15 @@ extern "C" cudaError_t cudaGetDriverEntryPoint(const char* symbol, void** funcPt
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (symbol == nullptr || funcPtr == nullptr) {
     // 官方在这里**段错误** → 我们不崩，返回 InvalidValue。
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUdriverProcAddressQueryResult status = CU_GET_PROC_ADDRESS_SYMBOL_NOT_FOUND;
   const cudaError_t rc =
@@ -1210,15 +1218,15 @@ extern "C" cudaError_t cudaEventCreateWithFlags(cudaEvent_t* event, unsigned int
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (event == nullptr) {
     // 官方实测：event == NULL → 1。
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.event_create(reinterpret_cast<CUevent*>(event), flags));
 }
@@ -1244,11 +1252,11 @@ extern "C" cudaError_t cudaEventRecordWithFlags(cudaEvent_t event, cudaStream_t 
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverStreamApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.event_record_with_flags(reinterpret_cast<CUevent>(event),
                                                  TranslateStream(stream), flags));

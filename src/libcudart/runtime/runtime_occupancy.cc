@@ -113,6 +113,7 @@
 #include <mutex>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/runtime/runtime_occupancy.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -206,7 +207,14 @@ static_assert(static_cast<int>(CUDA_ERROR_UNKNOWN) == static_cast<int>(cudaError
               "CUDA_ERROR_UNKNOWN 必须与 cudaErrorUnknown 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  return static_cast<cudaError_t>(static_cast<int>(result));
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    return static_cast<cudaError_t>(static_cast<int>(result));
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ── runtime 的 launch 配置 → 驱动的 launch 配置 ────────────────────────────
@@ -325,7 +333,7 @@ OfficialGetFuncBySymbolFn OfficialGetFuncBySymbol() {
 cudaError_t ResolveOccupancyFunction(const void* func, CUfunction* out_function) {
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
 
   // ① 问驱动：这是不是一个**有效的** CUfunction？
@@ -360,7 +368,7 @@ cudaError_t ResolveOccupancyFunction(const void* func, CUfunction* out_function)
   // ③ 两者都不是 → 与官方一致：cudaErrorInvalidDeviceFunction(98)。
   //    （此时 runtime 里的 sticky error 也正好是 98 —— 官方同样如此，
   //      不做额外处理。）
-  return cudaErrorInvalidDeviceFunction;
+  OC_RETURN_ERR(cudaErrorInvalidDeviceFunction);
 }
 
 // ── 观测钩子的计数 ──────────────────────────────────────────────────────────
@@ -399,11 +407,11 @@ extern "C" cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(in
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUfunction function = nullptr;
   const cudaError_t resolved = ResolveOccupancyFunction(func, &function);
@@ -427,11 +435,11 @@ extern "C" cudaError_t cudaOccupancyAvailableDynamicSMemPerBlock(size_t* dynamic
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUfunction function = nullptr;
   const cudaError_t resolved = ResolveOccupancyFunction(func, &function);
@@ -458,11 +466,11 @@ extern "C" cudaError_t cudaOccupancyMaxActiveClusters(int* numClusters, const vo
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUfunction function = nullptr;
   const cudaError_t resolved = ResolveOccupancyFunction(func, &function);
@@ -470,7 +478,7 @@ extern "C" cudaError_t cudaOccupancyMaxActiveClusters(int* numClusters, const vo
     return resolved;
   }
   if (launchConfig == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const CUlaunchConfig config = TranslateLaunchConfig(*launchConfig);
   const CUresult result = api.max_active_clusters(numClusters, function, &config);
@@ -490,11 +498,11 @@ extern "C" cudaError_t cudaOccupancyMaxPotentialClusterSize(int* clusterSize, co
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverOccupancyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUfunction function = nullptr;
   const cudaError_t resolved = ResolveOccupancyFunction(func, &function);
@@ -502,7 +510,7 @@ extern "C" cudaError_t cudaOccupancyMaxPotentialClusterSize(int* clusterSize, co
     return resolved;
   }
   if (launchConfig == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const CUlaunchConfig config = TranslateLaunchConfig(*launchConfig);
   const CUresult result = api.max_potential_cluster(clusterSize, function, &config);

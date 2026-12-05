@@ -174,6 +174,7 @@
 #include <vector>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/device/device_limits_flags.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -328,24 +329,31 @@ static_assert(static_cast<int>(cudaErrorNotPermitted) == 800,
               "cudaErrorNotPermitted 必须是 800");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_OUT_OF_MEMORY:
-      return cudaErrorMemoryAllocation;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_INVALID_CONTEXT:
-      return cudaErrorDeviceUninitialized;
-    default:
-      // 215 / 800 / 49 等：两套枚举数值逐个相同（上面已 static_assert 钉死
-      // 本批会用到的三个；其余按同一约定透传）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_OUT_OF_MEMORY:
+        return cudaErrorMemoryAllocation;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_INVALID_CONTEXT:
+        return cudaErrorDeviceUninitialized;
+      default:
+        // 215 / 800 / 49 等：两套枚举数值逐个相同（上面已 static_assert 钉死
+        // 本批会用到的三个；其余按同一约定透传）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ── 常量（出处见文件头 §一）────────────────────────────────────────────────
@@ -563,10 +571,10 @@ extern "C" cudaError_t cudaDeviceGetLimit(size_t* pValue, cudaLimit limit) {
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.ctx_get_limit(pValue, static_cast<CUlimit>(limit)));
 }
@@ -585,10 +593,10 @@ extern "C" cudaError_t cudaDeviceSetLimit(cudaLimit limit, size_t value) {
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ 参数顺序：(limit, value) —— 与 Get 相反。
   return ToCudaError(api.ctx_set_limit(static_cast<CUlimit>(limit), value));
@@ -605,10 +613,10 @@ extern "C" cudaError_t cudaDeviceGetCacheConfig(cudaFuncCache* pCacheConfig) {
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.ctx_get_cache_config(reinterpret_cast<CUfunc_cache*>(pCacheConfig)));
 }
@@ -623,10 +631,10 @@ extern "C" cudaError_t cudaDeviceSetCacheConfig(cudaFuncCache cacheConfig) {
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.ctx_set_cache_config(static_cast<CUfunc_cache>(cacheConfig)));
 }
@@ -645,10 +653,10 @@ extern "C" cudaError_t cudaDeviceGetSharedMemConfig(cudaSharedMemConfig* pConfig
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.ctx_get_shared_mem_config(reinterpret_cast<CUsharedconfig*>(pConfig)));
 }
@@ -663,10 +671,10 @@ extern "C" cudaError_t cudaDeviceSetSharedMemConfig(cudaSharedMemConfig config) 
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.ctx_set_shared_mem_config(static_cast<CUsharedconfig>(config)));
 }
@@ -685,13 +693,13 @@ extern "C" cudaError_t cudaGetDeviceFlags(unsigned int* flags) {
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!DriverInitOnly()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (flags == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   CUcontext current = nullptr;
   const CUresult rc = api.ctx_get_current(&current);
@@ -735,15 +743,15 @@ extern "C" cudaError_t cudaSetDeviceFlags(unsigned int flags) {
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!DriverInitOnly()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ② 预校验：必须在任何初始化副作用**之前**（实测：fresh Set(0x9f)/Set(0x100)
   //    后 primary active=0 / cur=nil）。
   if (!DeviceFlagsAcceptable(flags)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   CUcontext current = nullptr;
   CUresult rc = api.ctx_get_current(&current);
@@ -765,7 +773,7 @@ extern "C" cudaError_t cudaSetDeviceFlags(unsigned int flags) {
   } else if (current != primary) {
     // ④ 当前是**驱动建的**非 primary context → 49（实测：Set(4) → 49 且
     //    任何状态不变；但预校验仍先于它 —— Set(0x9f) on ctx2 → 1）。
-    return cudaErrorIncompatibleDriverContext;
+    OC_RETURN_ERR(cudaErrorIncompatibleDriverContext);
   }
   // ⑤ 写当前（=primary）context 的 flags。
   rc = api.ctx_set_flags(flags);
@@ -792,10 +800,10 @@ extern "C" cudaError_t cudaInitDevice(int device, unsigned int deviceFlags, unsi
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!DriverInitOnly()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ② retain：设备校验在 deviceFlags 校验之前（实测 (99, 0xdeadbeef, 0xdead)
   //    → 101）。引用走缓存（每设备一份，有界 —— §六.3）。
@@ -842,10 +850,10 @@ extern "C" cudaError_t cudaDeviceGetPCIBusId(char* pciBusId, int len, int device
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!DriverInitOnly()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.device_get_pci_bus_id(pciBusId, len, static_cast<CUdevice>(device)));
 }
@@ -862,10 +870,10 @@ extern "C" cudaError_t cudaDeviceGetByPCIBusId(int* device, const char* pciBusId
 
   const DriverDeviceLimitsApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (!DriverInitOnly()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(
       api.device_get_by_pci_bus_id(reinterpret_cast<CUdevice*>(device), pciBusId));

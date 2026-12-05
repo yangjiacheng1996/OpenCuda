@@ -86,6 +86,7 @@
 #include <type_traits>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/device/device_properties.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -171,19 +172,26 @@ static_assert(static_cast<int>(CUDA_ERROR_NOT_INITIALIZED) ==
               "CUDA_ERROR_NOT_INITIALIZED 必须与 cudaErrorInitializationError 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    default:
-      // 其余码：两套枚举数值刻意对齐 → 原样转（与本批实测一致）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      default:
+        // 其余码：两套枚举数值刻意对齐 → 原样转（与本批实测一致）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ── 设备号类型 ──────────────────────────────────────────────────────────────
@@ -327,15 +335,15 @@ extern "C" cudaError_t cudaGetDeviceProperties(struct cudaDeviceProp* prop, int 
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ② prop 校验在**前**（官方实测：prop=NULL+device=-1 → 1，不是 101）。
   if (prop == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverDevicePropertiesApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const CUdevice dev = device;  // CUdevice == int（已 static_assert）
 
@@ -546,7 +554,7 @@ extern "C" cudaError_t cudaGetDeviceProperties(struct cudaDeviceProp* prop, int 
 // ⚠ 签名写在一行（gen_forwarders.py 的行扫描要认出它是「已实现的强定义」）。
 extern "C" cudaError_t cudaChooseDevice(int* device, const struct cudaDeviceProp* prop) {
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return OPENCUDA_FORWARD_CUDA(cudaChooseDevice, device, prop);
 }

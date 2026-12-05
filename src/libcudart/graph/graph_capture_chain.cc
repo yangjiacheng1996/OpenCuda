@@ -124,6 +124,7 @@
 #include <type_traits>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/graph/graph_capture_chain.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -278,34 +279,41 @@ static_assert(static_cast<int>(CUDA_ERROR_GRAPH_EXEC_UPDATE_FAILURE) ==
               "CUDA_ERROR_GRAPH_EXEC_UPDATE_FAILURE 必须与 cudaErrorGraphExecUpdateFailure 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_OUT_OF_MEMORY:
-      return cudaErrorMemoryAllocation;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_NO_DEVICE:
-      return cudaErrorNoDevice;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_INVALID_CONTEXT:
-      return cudaErrorDeviceUninitialized;
-    case CUDA_ERROR_INVALID_HANDLE:
-      return cudaErrorInvalidResourceHandle;
-    case CUDA_ERROR_ILLEGAL_STATE:
-      return cudaErrorIllegalState;
-    case CUDA_ERROR_NOT_SUPPORTED:
-      return cudaErrorNotSupported;
-    case CUDA_ERROR_UNKNOWN:
-      return cudaErrorUnknown;
-    default:
-      // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
-      // （两套枚举是刻意对齐的；实测 900/901/906 等捕获相关码也是同值）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_OUT_OF_MEMORY:
+        return cudaErrorMemoryAllocation;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_NO_DEVICE:
+        return cudaErrorNoDevice;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_INVALID_CONTEXT:
+        return cudaErrorDeviceUninitialized;
+      case CUDA_ERROR_INVALID_HANDLE:
+        return cudaErrorInvalidResourceHandle;
+      case CUDA_ERROR_ILLEGAL_STATE:
+        return cudaErrorIllegalState;
+      case CUDA_ERROR_NOT_SUPPORTED:
+        return cudaErrorNotSupported;
+      case CUDA_ERROR_UNKNOWN:
+        return cudaErrorUnknown;
+      default:
+        // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
+        // （两套枚举是刻意对齐的；实测 900/901/906 等捕获相关码也是同值）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -449,11 +457,11 @@ extern "C" cudaError_t cudaStreamBeginCapture(cudaStream_t stream, enum cudaStre
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ mode **原样直传**（0/1/2 逐值相同；越界值由驱动自己校验 → 返回 1，
   //   与官方实测一致）。
@@ -473,11 +481,11 @@ extern "C" cudaError_t cudaStreamEndCapture(cudaStream_t stream, cudaGraph_t *pG
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUgraph discarded = nullptr;
   CUgraph* out = (pGraph != nullptr) ? reinterpret_cast<CUgraph*>(pGraph) : &discarded;
@@ -499,16 +507,16 @@ extern "C" cudaError_t cudaStreamGetCaptureInfo(cudaStream_t stream, enum cudaSt
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ captureStatus_out 不能为 NULL（官方实测：出参全 NULL → 返回 1）。
   //   驱动自己也会拒绝，但**显式挡一道**更稳（不依赖驱动的内部检查顺序）。
   if (captureStatus_out == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 状态枚举：runtime 与 driver 是**两个不同的枚举类型** → 用局部变量中转。
   CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
@@ -539,16 +547,16 @@ extern "C" cudaError_t cudaThreadExchangeStreamCaptureMode(enum cudaStreamCaptur
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (mode == nullptr) {
     // 官方在这里**段错误**（驱动的 cuThreadExchangeStreamCaptureMode 直接
     // 解引用空指针）。我们不崩：返回 InvalidValue。
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // runtime 与 driver 的捕获模式是两个不同的枚举类型 → 用局部变量中转。
   CUstreamCaptureMode exchanged = static_cast<CUstreamCaptureMode>(*mode);
@@ -570,11 +578,11 @@ extern "C" cudaError_t cudaGraphGetNodes(cudaGraph_t graph, cudaGraphNode_t *nod
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.graph_get_nodes(reinterpret_cast<CUgraph>(graph),
                                          reinterpret_cast<CUgraphNode*>(nodes), numNodes));
@@ -591,11 +599,11 @@ extern "C" cudaError_t cudaGraphInstantiateWithFlags(cudaGraphExec_t *pGraphExec
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.graph_instantiate(reinterpret_cast<CUgraphExec*>(pGraphExec),
                                            reinterpret_cast<CUgraph>(graph), flags));
@@ -611,11 +619,11 @@ extern "C" cudaError_t cudaGraphDestroy(cudaGraph_t graph) {
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.graph_destroy(reinterpret_cast<CUgraph>(graph)));
 }
@@ -629,11 +637,11 @@ extern "C" cudaError_t cudaGraphLaunch(cudaGraphExec_t graphExec, cudaStream_t s
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverGraphApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.graph_launch(reinterpret_cast<CUgraphExec>(graphExec),
                                       TranslateStream(stream)));

@@ -128,6 +128,7 @@
 #include <type_traits>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/device/device_props_misc.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -231,19 +232,26 @@ static_assert(static_cast<int>(CUDA_ERROR_INVALID_DEVICE) ==
 //   这一支走下面的 default（原样转数值），结果相同。
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    default:
-      // 其余码：两套枚举数值刻意对齐 → 原样转（与本批实测一致）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      default:
+        // 其余码：两套枚举数值刻意对齐 → 原样转（与本批实测一致）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ── 设备号类型 ──────────────────────────────────────────────────────────────
@@ -459,27 +467,27 @@ extern "C" cudaError_t cudaDeviceGetTexture1DLinearMaxWidth(size_t* maxWidthInEl
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ① 出参先判（实测：两个都 NULL 时回 1，且**不写**出参）。
   if (maxWidthInElements == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ② desc 再判（实测：desc NULL + device 非法 → 1，不是 101）。
   if (fmtDesc == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ③ desc 合法性 + 映射（**必须自己判**：驱动没有 desc 概念，且对 3 通道 /
   //    全 0 等组合给出的码与官方不同 —— §一 / 报告 §五）。
   CUarray_format format = CU_AD_FORMAT_UNSIGNED_INT8;
   unsigned num_channels = 1;
   if (!MapChannelDescToDriver(*fmtDesc, &format, &num_channels)) {
-    return cudaErrorInvalidChannelDescriptor;
+    OC_RETURN_ERR(cudaErrorInvalidChannelDescriptor);
   }
   // ④ 交给驱动（device 非法由驱动回 101）。
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.texture_max_width == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   return ToCudaError(
       api.texture_max_width(maxWidthInElements, format, num_channels, device));
@@ -499,11 +507,11 @@ extern "C" cudaError_t cudaDeviceGetGraphMemAttribute(int device, enum cudaGraph
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.graph_mem_get == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   // 枚举值逐值相同（static_assert 见下）→ 直接透传。
   return ToCudaError(api.graph_mem_get(device, static_cast<CUgraphMem_attribute>(attr), value));
@@ -523,11 +531,11 @@ extern "C" cudaError_t cudaDeviceSetGraphMemAttribute(int device, enum cudaGraph
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.graph_mem_set == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   return ToCudaError(api.graph_mem_set(device, static_cast<CUgraphMem_attribute>(attr), value));
 }
@@ -546,11 +554,11 @@ extern "C" cudaError_t cudaDeviceGraphMemTrim(int device) {
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.graph_mem_trim == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   return ToCudaError(api.graph_mem_trim(device));
 }
@@ -571,20 +579,20 @@ extern "C" cudaError_t cudaDeviceGetHostAtomicCapabilities(unsigned int* capabil
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.host_atomic_caps == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   // ① 指针 / count 校验（**先于** device：实测 dev99+capsNULL → 1）。
   //    count == 0 也判非法（实测：ptrs ok + cnt0 → 1）。
   if (capabilities == nullptr || operations == nullptr || count == 0) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ② count 上限：驱动不设上限（回 0），runtime 设 → 我们自己挡。
   if (count > static_cast<unsigned int>(CU_ATOMIC_OPERATION_MAX)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ③ 交给驱动（device 非法由驱动回 101；op 数组里的非法枚举由驱动回 1）。
   return ToCudaError(api.host_atomic_caps(
@@ -607,11 +615,11 @@ extern "C" cudaError_t cudaDeviceGetNvSciSyncAttributes(void* nvSciSyncAttrList,
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.nvsci_attrs == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   return ToCudaError(api.nvsci_attrs(nvSciSyncAttrList, device, flags));
 }
@@ -636,11 +644,11 @@ extern "C" cudaError_t cudaDeviceFlushGPUDirectRDMAWrites(enum cudaFlushGPUDirec
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.flush_rdma == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   // 枚举值逐值相同 → 直接透传（scope 100/200、target 0 两侧一致）。
   return ToCudaError(api.flush_rdma(static_cast<CUflushGPUDirectRDMAWritesTarget>(target),
@@ -679,11 +687,11 @@ extern "C" cudaError_t cudaDeviceRegisterAsyncNotification(int device, cudaAsync
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.register_async == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   // 回调指针与句柄都是 ABI 相同的（②③）→ 原样透传。
   // ⚠ 出参 NULL 时驱动会段错误 —— 与官方一致，**不**替它挡（挡了就不等价了）。
@@ -706,11 +714,11 @@ extern "C" cudaError_t cudaDeviceUnregisterAsyncNotification(int device, cudaAsy
   CountLocal();
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMiscApi& api = GetDriverMiscApi();
   if (api.unregister_async == nullptr) {
-    return cudaErrorSymbolNotFound;
+    OC_RETURN_ERR(cudaErrorSymbolNotFound);
   }
   return ToCudaError(api.unregister_async(
       device, reinterpret_cast<CUasyncCallbackHandle>(callback)));
@@ -757,7 +765,7 @@ extern "C" cudaError_t cudaDeviceUnregisterAsyncNotification(int device, cudaAsy
 // ⚠ 签名写在一行。
 extern "C" cudaError_t cudaGetSymbolAddress(void** devPtr, const void* symbol) {
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return OPENCUDA_FORWARD_CUDA(cudaGetSymbolAddress, devPtr, symbol);
 }
@@ -775,7 +783,7 @@ extern "C" cudaError_t cudaGetSymbolAddress(void** devPtr, const void* symbol) {
 // ⚠ 签名写在一行。
 extern "C" cudaError_t cudaGetSymbolSize(size_t* size, const void* symbol) {
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return OPENCUDA_FORWARD_CUDA(cudaGetSymbolSize, size, symbol);
 }

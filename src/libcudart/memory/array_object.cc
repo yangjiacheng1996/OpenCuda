@@ -205,6 +205,7 @@
 #include <mutex>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/memory/array_object.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -340,28 +341,35 @@ static_assert(static_cast<int>(cudaErrorInvalidResourceHandle) == 400,
 static_assert(static_cast<int>(cudaErrorInvalidValue) == 1, "cudaErrorInvalidValue 必须是 1");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_OUT_OF_MEMORY:
-      return cudaErrorMemoryAllocation;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_INVALID_CONTEXT:
-      return cudaErrorDeviceUninitialized;
-    case CUDA_ERROR_INVALID_HANDLE:
-      return cudaErrorInvalidResourceHandle;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_NOT_SUPPORTED:
-      return cudaErrorNotSupported;
-    default:
-      // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
-      // （两套枚举是刻意对齐的）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_OUT_OF_MEMORY:
+        return cudaErrorMemoryAllocation;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_INVALID_CONTEXT:
+        return cudaErrorDeviceUninitialized;
+      case CUDA_ERROR_INVALID_HANDLE:
+        return cudaErrorInvalidResourceHandle;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_NOT_SUPPORTED:
+        return cudaErrorNotSupported;
+      default:
+        // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
+        // （两套枚举是刻意对齐的）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -810,23 +818,23 @@ extern "C" cudaError_t cudaMallocArray(cudaArray_t* array, const struct cudaChan
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ① 出参 NULL（实测：+width0 / +kind99 都是 1，无法也无需区分先后）
   if (array == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ② width == 0（实测：先于 desc 格式校验 —— kind99+width0 → 1 不是 20）
   if (width == 0) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ③ desc NULL
   if (desc == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ④ desc → (fmt, ch)。⚠️ 官方是「flags 判定先于 desc 映射」（实测：
   //    flags=1 + kind=99 → 1 不是 20）→ 映射失败时先用驱动探针对 flags
@@ -839,7 +847,7 @@ extern "C" cudaError_t cudaMallocArray(cudaArray_t* array, const struct cudaChan
     if (flags_rc != cudaSuccess) {
       return flags_rc;
     }
-    return cudaErrorInvalidChannelDescriptor;
+    OC_RETURN_ERR(cudaErrorInvalidChannelDescriptor);
   }
   // ⑤ 驱动创建（1D = Height 0, Depth 0；2D = Depth 0；flags 原样透传，
   //    由驱动裁决 —— 实测与官方裁决逐点一致，见文件头 §2.2）
@@ -872,30 +880,30 @@ extern "C" cudaError_t cudaMalloc3DArray(cudaArray_t* array, const struct cudaCh
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (array == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (extent.width == 0) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (extent.height == 0) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (desc == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ⚠️ 3D API 是「desc 映射先于 flags」（实测：flags=8 + kind=99 → 20 不是 1）
   // → 映射失败直接 20；映射成功则 flags 原样透传、由驱动裁决。
   CUarray_format fmt = CU_AD_FORMAT_UNSIGNED_INT8;
   unsigned channels = 1;
   if (!MapChannelDescToDriver(*desc, &fmt, &channels)) {
-    return cudaErrorInvalidChannelDescriptor;
+    OC_RETURN_ERR(cudaErrorInvalidChannelDescriptor);
   }
   CUDA_ARRAY3D_DESCRIPTOR allocate = {};
   allocate.Width = extent.width;
@@ -924,11 +932,11 @@ extern "C" cudaError_t cudaFreeArray(cudaArray_t array) {
     return cudaSuccess;
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.array_destroy(reinterpret_cast<CUarray>(array)));
 }
@@ -944,20 +952,20 @@ extern "C" cudaError_t cudaMallocMipmappedArray(cudaMipmappedArray_t* mipmappedA
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (mipmappedArray == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (extent.width == 0) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (desc == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ⚠️ 官方是「flags 判定先于 desc 映射」（实测：flags=1 + kind=99 → 1 不是 20）
   // → 映射失败时先用驱动探针裁决 flags，再决定返回驱动的 rc 还是 20。
@@ -969,7 +977,7 @@ extern "C" cudaError_t cudaMallocMipmappedArray(cudaMipmappedArray_t* mipmappedA
     if (flags_rc != cudaSuccess) {
       return flags_rc;
     }
-    return cudaErrorInvalidChannelDescriptor;
+    OC_RETURN_ERR(cudaErrorInvalidChannelDescriptor);
   }
   CUDA_ARRAY3D_DESCRIPTOR allocate = {};
   allocate.Width = extent.width;
@@ -996,11 +1004,11 @@ extern "C" cudaError_t cudaFreeMipmappedArray(cudaMipmappedArray_t mipmappedArra
     return cudaSuccess;
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mip_destroy(reinterpret_cast<CUmipmappedArray>(mipmappedArray)));
 }
@@ -1016,17 +1024,17 @@ extern "C" cudaError_t cudaGetChannelDesc(struct cudaChannelFormatDesc* desc, cu
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (desc == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (array == nullptr) {
-    return cudaErrorInvalidResourceHandle;
+    OC_RETURN_ERR(cudaErrorInvalidResourceHandle);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUDA_ARRAY_DESCRIPTOR descriptor = {};
   const CUresult result = api.array_get_descriptor(
@@ -1036,7 +1044,7 @@ extern "C" cudaError_t cudaGetChannelDesc(struct cudaChannelFormatDesc* desc, cu
   }
   cudaChannelFormatDesc mapped = {};
   if (!MapDriverToChannelDesc(descriptor.Format, descriptor.NumChannels, &mapped)) {
-    return cudaErrorInvalidChannelDescriptor;
+    OC_RETURN_ERR(cudaErrorInvalidChannelDescriptor);
   }
   *desc = mapped;
   return cudaSuccess;
@@ -1064,14 +1072,14 @@ extern "C" cudaError_t cudaArrayGetInfo(struct cudaChannelFormatDesc* desc, stru
     if (flags != nullptr) {
       *flags = 0;
     }
-    return cudaErrorInvalidResourceHandle;
+    OC_RETURN_ERR(cudaErrorInvalidResourceHandle);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUDA_ARRAY3D_DESCRIPTOR descriptor = {};
   const CUresult result =
@@ -1092,7 +1100,7 @@ extern "C" cudaError_t cudaArrayGetInfo(struct cudaChannelFormatDesc* desc, stru
     if (flags != nullptr) {
       *flags = 0;
     }
-    return cudaErrorInvalidChannelDescriptor;
+    OC_RETURN_ERR(cudaErrorInvalidChannelDescriptor);
   }
   if (desc != nullptr) {
     *desc = mapped;
@@ -1119,17 +1127,17 @@ extern "C" cudaError_t cudaArrayGetPlane(cudaArray_t* pPlaneArray, cudaArray_t h
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (hArray == nullptr) {
-    return cudaErrorInvalidResourceHandle;
+    OC_RETURN_ERR(cudaErrorInvalidResourceHandle);
   }
   if (pPlaneArray == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUarray plane = nullptr;
   const CUresult result =
@@ -1151,17 +1159,17 @@ extern "C" cudaError_t cudaArrayGetMemoryRequirements(struct cudaArrayMemoryRequ
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (memoryRequirements == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (array == nullptr) {
-    return cudaErrorInvalidResourceHandle;
+    OC_RETURN_ERR(cudaErrorInvalidResourceHandle);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 官方失败时出参为全 0（实测）→ 先写 0。
   std::memset(memoryRequirements, 0, sizeof(*memoryRequirements));
@@ -1185,17 +1193,17 @@ extern "C" cudaError_t cudaArrayGetSparseProperties(struct cudaArraySparseProper
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (sparseProperties == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (array == nullptr) {
-    return cudaErrorInvalidResourceHandle;
+    OC_RETURN_ERR(cudaErrorInvalidResourceHandle);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   std::memset(sparseProperties, 0, sizeof(*sparseProperties));
   CUDA_ARRAY_SPARSE_PROPERTIES driver_props = {};
@@ -1221,17 +1229,17 @@ extern "C" cudaError_t cudaMipmappedArrayGetMemoryRequirements(struct cudaArrayM
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (memoryRequirements == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (mipmap == nullptr) {
-    return cudaErrorInvalidResourceHandle;
+    OC_RETURN_ERR(cudaErrorInvalidResourceHandle);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   std::memset(memoryRequirements, 0, sizeof(*memoryRequirements));
   CUDA_ARRAY_MEMORY_REQUIREMENTS driver_req = {};
@@ -1253,17 +1261,17 @@ extern "C" cudaError_t cudaMipmappedArrayGetSparseProperties(struct cudaArraySpa
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (sparseProperties == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (mipmap == nullptr) {
-    return cudaErrorInvalidResourceHandle;
+    OC_RETURN_ERR(cudaErrorInvalidResourceHandle);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   std::memset(sparseProperties, 0, sizeof(*sparseProperties));
   CUDA_ARRAY_SPARSE_PROPERTIES driver_props = {};
@@ -1292,17 +1300,17 @@ extern "C" cudaError_t cudaGetMipmappedArrayLevel(cudaArray_t* levelArray, cudaM
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (mipmappedArray == nullptr) {
-    return cudaErrorInvalidResourceHandle;
+    OC_RETURN_ERR(cudaErrorInvalidResourceHandle);
   }
   if (levelArray == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUarray level_array = nullptr;
   CUmipmappedArray driver_mip = reinterpret_cast<CUmipmappedArray>(

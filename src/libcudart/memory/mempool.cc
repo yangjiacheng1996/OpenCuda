@@ -225,6 +225,7 @@
 #include <vector>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/memory/mempool.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -401,36 +402,43 @@ static_assert(static_cast<int>(CUDA_ERROR_UNKNOWN) == static_cast<int>(cudaError
               "CUDA_ERROR_UNKNOWN 必须与 cudaErrorUnknown 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_OUT_OF_MEMORY:
-      return cudaErrorMemoryAllocation;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_NO_DEVICE:
-      return cudaErrorNoDevice;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_INVALID_CONTEXT:
-      return cudaErrorDeviceUninitialized;
-    case CUDA_ERROR_INVALID_HANDLE:
-      return cudaErrorInvalidResourceHandle;
-    case CUDA_ERROR_ILLEGAL_STATE:
-      return cudaErrorIllegalState;
-    case CUDA_ERROR_NOT_PERMITTED:
-      return cudaErrorNotPermitted;
-    case CUDA_ERROR_NOT_SUPPORTED:
-      return cudaErrorNotSupported;
-    case CUDA_ERROR_UNKNOWN:
-      return cudaErrorUnknown;
-    default:
-      // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
-      // （两套枚举是刻意对齐的；本批实测 101 / 400 / 801 全部同值）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_OUT_OF_MEMORY:
+        return cudaErrorMemoryAllocation;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_NO_DEVICE:
+        return cudaErrorNoDevice;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_INVALID_CONTEXT:
+        return cudaErrorDeviceUninitialized;
+      case CUDA_ERROR_INVALID_HANDLE:
+        return cudaErrorInvalidResourceHandle;
+      case CUDA_ERROR_ILLEGAL_STATE:
+        return cudaErrorIllegalState;
+      case CUDA_ERROR_NOT_PERMITTED:
+        return cudaErrorNotPermitted;
+      case CUDA_ERROR_NOT_SUPPORTED:
+        return cudaErrorNotSupported;
+      case CUDA_ERROR_UNKNOWN:
+        return cudaErrorUnknown;
+      default:
+        // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
+        // （两套枚举是刻意对齐的；本批实测 101 / 400 / 801 全部同值）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -796,16 +804,16 @@ extern "C" cudaError_t cudaMallocAsync(void **devPtr, size_t size, cudaStream_t 
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ 出参为空：官方返回 1（且**先于** size 被校验）→ 这里显式挡一道。
   //   不能把 nullptr 交给驱动之外再转换（我们需要一个局部 CUdeviceptr 中转）。
   if (devPtr == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUdeviceptr dptr = 0;
   const cudaError_t rc = ToCudaError(api.alloc_async(&dptr, size, TranslateStream(hStream)));
@@ -833,11 +841,11 @@ extern "C" cudaError_t cudaFreeAsync(void *devPtr, cudaStream_t hStream) {
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.free_async(reinterpret_cast<CUdeviceptr>(devPtr),
                                     TranslateStream(hStream)));
@@ -857,14 +865,14 @@ extern "C" cudaError_t cudaMallocFromPoolAsync(void **ptr, size_t size, cudaMemP
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (ptr == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUdeviceptr dptr = 0;
   const cudaError_t rc = ToCudaError(api.alloc_from_pool_async(
@@ -895,16 +903,16 @@ extern "C" cudaError_t cudaMemPoolCreate(cudaMemPool_t *memPool, const struct cu
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ poolProps 为 NULL：官方返回 1（不解引用）→ 我们**不能**去转换它。
   //   （与 memPool 同时为 NULL 也是 1 —— 两者顺序无所谓。）
   if (poolProps == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ `memPool` 原样透传（NULL 也透传 → 驱动返回 1，与官方一致）。
   //   `cudaMemPool_t*` 与 `CUmemoryPool*` 是同一个类型（见上面的 is_same 断言）。
@@ -927,11 +935,11 @@ extern "C" cudaError_t cudaMemPoolDestroy(cudaMemPool_t memPool) {
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.pool_destroy(reinterpret_cast<CUmemoryPool>(memPool)));
 }
@@ -953,7 +961,7 @@ extern "C" cudaError_t cudaMemPoolSetAttribute(cudaMemPool_t memPool, enum cudaM
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ value 为 NULL：官方与驱动**都段错误**（实测）→ 显式挡一道，返回
   //   cudaErrorInvalidValue(1)。理由：一个库因为参数为空就崩是内存安全缺陷。
@@ -961,11 +969,11 @@ extern "C" cudaError_t cudaMemPoolSetAttribute(cudaMemPool_t memPool, enum cudaM
   //    任何一个官方返回码 —— 官方在 pool==NULL 时返回 1，在 value==NULL 时崩，
   //    我们统一返回 1。）
   if (value == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ `value` **原样透传**：驱动自己知道每个 attr 的值宽度（int 4 字节 /
   //   cuuint64_t 8 字节，实测官方与驱动写的字节数完全一致）。
@@ -990,11 +998,11 @@ extern "C" cudaError_t cudaMemPoolGetAttribute(cudaMemPool_t memPool, enum cudaM
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ `value` **原样透传**（官方在 value==NULL 时返回 1，不崩 → 驱动也一样）。
   return ToCudaError(api.pool_get_attr(reinterpret_cast<CUmemoryPool>(memPool),
@@ -1012,11 +1020,11 @@ extern "C" cudaError_t cudaMemPoolTrimTo(cudaMemPool_t memPool, size_t minBytesT
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(
       api.pool_trim(reinterpret_cast<CUmemoryPool>(memPool), minBytesToKeep));
@@ -1045,7 +1053,7 @@ extern "C" cudaError_t cudaMemPoolSetAccess(cudaMemPool_t memPool, const struct 
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠️ **官方与驱动的唯一差异**（实测，重复验证两次）：
   //   官方 `cudaMemPoolSetAccess(合法池, NULL, 0)` → **0**（纯 no-op，连驱动都不调）
@@ -1057,7 +1065,7 @@ extern "C" cudaError_t cudaMemPoolSetAccess(cudaMemPool_t memPool, const struct 
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // `descList == NULL` 且 count != 0：官方**段错误**，驱动返回 1。
   //   → 我们把 nullptr 原样交给驱动（驱动自己挡，返回 1，不崩）。
@@ -1105,15 +1113,15 @@ extern "C" cudaError_t cudaMemPoolGetAccess(enum cudaMemAccessFlags *flags, cuda
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // `location == NULL`：官方返回 1（不解引用）→ 我们不能去转换它。
   if (location == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // `flags == NULL`：官方**段错误**，驱动返回 1 → 把 nullptr 原样交给驱动（不崩）。
   CUmemAccess_flags driver_flags = CU_MEM_ACCESS_FLAGS_PROT_NONE;
@@ -1143,11 +1151,11 @@ extern "C" cudaError_t cudaMemPoolExportPointer(struct cudaMemPoolPtrExportData 
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // `exportData == NULL`：官方返回 1（不解引用）→ nullptr 原样交给驱动。
   if (exportData == nullptr) {
@@ -1183,11 +1191,11 @@ extern "C" cudaError_t cudaMemPoolImportPointer(void **ptr, cudaMemPool_t memPoo
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // `ptr == NULL` / `exportData == NULL`：官方都返回 1 → nullptr 原样交给驱动。
   CUmemPoolPtrExportData local;
@@ -1235,11 +1243,11 @@ extern "C" cudaError_t cudaMemPoolExportToShareableHandle(void *shareableHandle,
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ `flags` 零扩展：4 字节 → 8 字节。
   return ToCudaError(api.pool_export_handle(
@@ -1262,11 +1270,11 @@ extern "C" cudaError_t cudaMemPoolImportFromShareableHandle(cudaMemPool_t *memPo
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // ⚠ `memPool` 原样透传（NULL 也透传 → 驱动返回 1，与官方一致）。
   return ToCudaError(api.pool_import_handle(
@@ -1293,20 +1301,20 @@ extern "C" cudaError_t cudaMemSetMemPool(struct cudaMemLocation *location, enum 
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // `location == NULL`：官方返回 1（不解引用）→ 显式挡。
   if (location == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   // ⚠ `{Device, id<0}`：官方与驱动**都段错误**（实测）→ 显式返回 1。
   //   （`{Host, id<0}` 与 `{HostNuma, id<0}` 都**不会**崩 → 不挡。）
   if (IsCrashingLocation(location)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUmemLocation driver_location = ToDriverLocation(*location);
   return ToCudaError(api.mem_set_pool(&driver_location,
@@ -1332,17 +1340,17 @@ extern "C" cudaError_t cudaMemGetMemPool(cudaMemPool_t *memPool, struct cudaMemL
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (location == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (IsCrashingLocation(location)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUmemLocation driver_location = ToDriverLocation(*location);
   // ⚠ `memPool` **原样透传**（含 NULL —— 官方返回 0）。
@@ -1362,17 +1370,17 @@ extern "C" cudaError_t cudaMemGetDefaultMemPool(cudaMemPool_t *memPool, struct c
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (location == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (IsCrashingLocation(location)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUmemLocation driver_location = ToDriverLocation(*location);
   return ToCudaError(
@@ -1392,11 +1400,11 @@ extern "C" cudaError_t cudaDeviceGetMemPool(cudaMemPool_t *memPool, int device) 
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(
       api.device_get_pool(reinterpret_cast<CUmemoryPool*>(memPool), static_cast<CUdevice>(device)));
@@ -1414,11 +1422,11 @@ extern "C" cudaError_t cudaDeviceSetMemPool(int device, cudaMemPool_t memPool) {
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.device_set_pool(static_cast<CUdevice>(device),
                                          reinterpret_cast<CUmemoryPool>(memPool)));
@@ -1438,11 +1446,11 @@ extern "C" cudaError_t cudaDeviceGetDefaultMemPool(cudaMemPool_t *memPool, int d
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMempoolApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.device_get_default_pool(reinterpret_cast<CUmemoryPool*>(memPool),
                                                  static_cast<CUdevice>(device)));

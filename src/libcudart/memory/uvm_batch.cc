@@ -340,6 +340,7 @@
 #include <type_traits>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/memory/uvm_batch.h"
 #include "libcudart/runtime/runtime_default_stream_variants.h"
 #include "opencuda/opencuda_forward_template.h"
@@ -462,35 +463,42 @@ static_assert(static_cast<int>(CUDA_ERROR_UNKNOWN) == static_cast<int>(cudaError
               "CUDA_ERROR_UNKNOWN 必须与 cudaErrorUnknown 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_OUT_OF_MEMORY:
-      return cudaErrorMemoryAllocation;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_NO_DEVICE:
-      return cudaErrorNoDevice;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_INVALID_CONTEXT:
-      return cudaErrorDeviceUninitialized;
-    case CUDA_ERROR_INVALID_HANDLE:
-      return cudaErrorInvalidResourceHandle;
-    case CUDA_ERROR_ILLEGAL_STATE:
-      return cudaErrorIllegalState;
-    case CUDA_ERROR_NOT_PERMITTED:
-      return cudaErrorNotPermitted;
-    case CUDA_ERROR_NOT_SUPPORTED:
-      return cudaErrorNotSupported;
-    case CUDA_ERROR_UNKNOWN:
-      return cudaErrorUnknown;
-    default:
-      // 其余码：数值逐个相同（本批实测含 101 / 400 / 801）→ 直转。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_OUT_OF_MEMORY:
+        return cudaErrorMemoryAllocation;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_NO_DEVICE:
+        return cudaErrorNoDevice;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_INVALID_CONTEXT:
+        return cudaErrorDeviceUninitialized;
+      case CUDA_ERROR_INVALID_HANDLE:
+        return cudaErrorInvalidResourceHandle;
+      case CUDA_ERROR_ILLEGAL_STATE:
+        return cudaErrorIllegalState;
+      case CUDA_ERROR_NOT_PERMITTED:
+        return cudaErrorNotPermitted;
+      case CUDA_ERROR_NOT_SUPPORTED:
+        return cudaErrorNotSupported;
+      case CUDA_ERROR_UNKNOWN:
+        return cudaErrorUnknown;
+      default:
+        // 其余码：数值逐个相同（本批实测含 101 / 400 / 801）→ 直转。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -774,11 +782,11 @@ extern "C" cudaError_t cudaMemAdvise(const void* devPtr, size_t count, enum cuda
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_advise(reinterpret_cast<CUdeviceptr>(devPtr), count,
                                     static_cast<CUmem_advise>(static_cast<int>(advice)),
@@ -795,11 +803,11 @@ extern "C" cudaError_t cudaMemRangeGetAttribute(void* data, size_t dataSize, enu
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_range_get_attribute(data, dataSize,
                                                  static_cast<CUmem_range_attribute>(static_cast<int>(attribute)),
@@ -816,11 +824,11 @@ extern "C" cudaError_t cudaMemRangeGetAttributes(void** data, size_t* dataSizes,
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // `attributes` 是指针 → 枚举逐个相同（上面 static_assert）→ 指针可以直接换类型。
   return ToCudaError(api.mem_range_get_attributes(
@@ -839,11 +847,11 @@ extern "C" cudaError_t cudaMemPrefetchAsync(const void* devPtr, size_t count, st
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_prefetch_async(reinterpret_cast<CUdeviceptr>(devPtr), count,
                                             ToDriverLocation(location), flags, ToDriverStream(stream)));
@@ -858,11 +866,11 @@ extern "C" cudaError_t cudaMemPrefetchAsync_ptsz(const void* devPtr, size_t coun
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_prefetch_async(reinterpret_cast<CUdeviceptr>(devPtr), count,
                                             ToDriverLocation(location), flags,
@@ -881,11 +889,11 @@ extern "C" cudaError_t cudaMemPrefetchBatchAsync(void** dptrs, size_t* sizes, si
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_prefetch_batch_async(
       ToDriverPtrArray(dptrs), sizes, count,
@@ -899,11 +907,11 @@ extern "C" cudaError_t cudaMemPrefetchBatchAsync_ptsz(void** dptrs, size_t* size
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_prefetch_batch_async(
       ToDriverPtrArray(dptrs), sizes, count,
@@ -920,11 +928,11 @@ extern "C" cudaError_t cudaMemDiscardBatchAsync(void** dptrs, size_t* sizes, siz
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_discard_batch_async(ToDriverPtrArray(dptrs), sizes, count,
                                                  flags, ToDriverStream(stream)));
@@ -936,11 +944,11 @@ extern "C" cudaError_t cudaMemDiscardBatchAsync_ptsz(void** dptrs, size_t* sizes
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_discard_batch_async(ToDriverPtrArray(dptrs), sizes, count, flags,
                                                  ToDriverStream(::opencuda::cudart::TranslateDefaultStream(stream))));
@@ -955,11 +963,11 @@ extern "C" cudaError_t cudaMemDiscardAndPrefetchBatchAsync(void** dptrs, size_t*
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_discard_and_prefetch_batch_async(
       ToDriverPtrArray(dptrs), sizes, count,
@@ -973,11 +981,11 @@ extern "C" cudaError_t cudaMemDiscardAndPrefetchBatchAsync_ptsz(void** dptrs, si
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.mem_discard_and_prefetch_batch_async(
       ToDriverPtrArray(dptrs), sizes, count,
@@ -999,11 +1007,11 @@ extern "C" cudaError_t cudaMemcpyBatchAsync(void* const* dsts, const void* const
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.memcpy_batch_async(
       ToDriverPtrArray(dsts), ToDriverSrcPtrArray(srcs),
@@ -1022,11 +1030,11 @@ extern "C" cudaError_t cudaMemcpyBatchAsync_ptsz(void* const* dsts, const void* 
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
 
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverUvmBatchApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return ToCudaError(api.memcpy_batch_async(
       ToDriverPtrArray(dsts), ToDriverSrcPtrArray(srcs),

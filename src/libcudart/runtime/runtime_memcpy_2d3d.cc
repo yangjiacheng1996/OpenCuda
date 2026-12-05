@@ -194,6 +194,7 @@
 #include <vector>
 
 #include "common/driver_init.h"
+#include "common/last_error.h"
 #include "libcudart/runtime/runtime_memcpy_2d3d.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -308,28 +309,35 @@ static_assert(static_cast<int>(CUDA_ERROR_UNKNOWN) == static_cast<int>(cudaError
               "CUDA_ERROR_UNKNOWN 必须与 cudaErrorUnknown 同值");
 
 cudaError_t ToCudaError(CUresult result) {
-  switch (result) {
-    case CUDA_SUCCESS:
-      return cudaSuccess;
-    case CUDA_ERROR_INVALID_VALUE:
-      return cudaErrorInvalidValue;
-    case CUDA_ERROR_OUT_OF_MEMORY:
-      return cudaErrorMemoryAllocation;
-    case CUDA_ERROR_NOT_INITIALIZED:
-      return cudaErrorInitializationError;
-    case CUDA_ERROR_INVALID_CONTEXT:
-      return cudaErrorDeviceUninitialized;
-    case CUDA_ERROR_INVALID_HANDLE:
-      return cudaErrorInvalidResourceHandle;
-    case CUDA_ERROR_INVALID_DEVICE:
-      return cudaErrorInvalidDevice;
-    case CUDA_ERROR_NOT_SUPPORTED:
-      return cudaErrorNotSupported;
-    default:
-      // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
-      // （两套枚举是刻意对齐的）。
-      return static_cast<cudaError_t>(static_cast<int>(result));
-  }
+  // [SA-0055/0054b] last-error 写点（S2：一切同步失败都写；S3：成功 no-op）。
+  // 映射逻辑本身一字未动（IIFE 原样保留各 case 的 return）；映射结果
+  // 统一过 SetThreadLastError 再返回。
+  const cudaError_t oc_mapped_ = [result] {
+    switch (result) {
+      case CUDA_SUCCESS:
+        return cudaSuccess;
+      case CUDA_ERROR_INVALID_VALUE:
+        return cudaErrorInvalidValue;
+      case CUDA_ERROR_OUT_OF_MEMORY:
+        return cudaErrorMemoryAllocation;
+      case CUDA_ERROR_NOT_INITIALIZED:
+        return cudaErrorInitializationError;
+      case CUDA_ERROR_INVALID_CONTEXT:
+        return cudaErrorDeviceUninitialized;
+      case CUDA_ERROR_INVALID_HANDLE:
+        return cudaErrorInvalidResourceHandle;
+      case CUDA_ERROR_INVALID_DEVICE:
+        return cudaErrorInvalidDevice;
+      case CUDA_ERROR_NOT_SUPPORTED:
+        return cudaErrorNotSupported;
+      default:
+        // 其余的码：驱动的 CUresult 与 runtime 的 cudaError_t 数值逐个相同
+        // （两套枚举是刻意对齐的）。
+        return static_cast<cudaError_t>(static_cast<int>(result));
+    }
+  }();
+  ::opencuda::error::SetThreadLastError(oc_mapped_);
+  return oc_mapped_;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -587,7 +595,7 @@ struct Copy2DPlan {
 cudaError_t RunMemcpy2D(const Copy2DPlan& plan, cudaStream_t stream, bool async) {
   const DriverMemcpyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   CUDA_MEMCPY2D copy = {};
   copy.srcXInBytes = plan.src_x_bytes;
@@ -668,11 +676,11 @@ Side3D BuildSide3D(const cudaArray_t array, const cudaPitchedPtr& pitched, const
 cudaError_t RunMemcpy3D(const cudaMemcpy3DParms* params, cudaStream_t stream, bool async) {
   const DriverMemcpyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (params == nullptr) {
     // 官方实测：cudaMemcpy3D(NULL) → 1
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
 
   // ── kind ──────────────────────────────────────────────────────────────────
@@ -683,7 +691,7 @@ cudaError_t RunMemcpy3D(const cudaMemcpy3DParms* params, cudaStream_t stream, bo
   if (!KindToSides(params->kind, params->srcPtr.ptr, params->dstPtr.ptr, &src_side,
                     &dst_side)) {
     // 官方实测：kind 越界 → 21
-    return cudaErrorInvalidMemcpyDirection;
+    OC_RETURN_ERR(cudaErrorInvalidMemcpyDirection);
   }
   if (src_is_array) {
     src_side = MemSide::kDevice;
@@ -695,10 +703,10 @@ cudaError_t RunMemcpy3D(const cudaMemcpy3DParms* params, cudaStream_t stream, bo
   // ── 字段互斥（官方文档 cuda_runtime_api.h:5476） ─────────────────────────
   if (src_is_array == (params->srcPtr.ptr != nullptr)) {
     // 既没有 array 也没有指针，或两者都有 → 官方返回 1
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (dst_is_array == (params->dstPtr.ptr != nullptr)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
 
   // ── array 的元素大小 ─────────────────────────────────────────────────────
@@ -712,7 +720,7 @@ cudaError_t RunMemcpy3D(const cudaMemcpy3DParms* params, cudaStream_t stream, bo
       size = ArrayElementSize(params->dstArray, &ok);
     }
     if (!ok) {
-      return cudaErrorInvalidValue;
+      OC_RETURN_ERR(cudaErrorInvalidValue);
     }
     element_size = size;
     if (src_is_array && dst_is_array) {
@@ -720,7 +728,7 @@ cudaError_t RunMemcpy3D(const cudaMemcpy3DParms* params, cudaStream_t stream, bo
       bool dst_ok = false;
       const size_t dst_size = ArrayElementSize(params->dstArray, &dst_ok);
       if (!dst_ok || dst_size != element_size) {
-        return cudaErrorInvalidValue;
+        OC_RETURN_ERR(cudaErrorInvalidValue);
       }
     }
   }
@@ -733,14 +741,14 @@ cudaError_t RunMemcpy3D(const cudaMemcpy3DParms* params, cudaStream_t stream, bo
     const size_t ysize = params->srcPtr.ysize;
     if ((params->extent.depth > 1 && ysize == 0) ||
         (ysize != 0 && ysize < params->extent.height)) {
-      return cudaErrorInvalidPitchValue;
+      OC_RETURN_ERR(cudaErrorInvalidPitchValue);
     }
   }
   if (!dst_is_array) {
     const size_t ysize = params->dstPtr.ysize;
     if ((params->extent.depth > 1 && ysize == 0) ||
         (ysize != 0 && ysize < params->extent.height)) {
-      return cudaErrorInvalidPitchValue;
+      OC_RETURN_ERR(cudaErrorInvalidPitchValue);
     }
   }
 
@@ -794,20 +802,20 @@ cudaError_t RunMemcpy3DPeer(const cudaMemcpy3DPeerParms* params, cudaStream_t st
                              bool async) {
   const DriverMemcpyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (params == nullptr) {
     // 官方实测：cudaMemcpy3DPeer(NULL) → 1
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
 
   const bool src_is_array = params->srcArray != nullptr;
   const bool dst_is_array = params->dstArray != nullptr;
   if (src_is_array == (params->srcPtr.ptr != nullptr)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (dst_is_array == (params->dstPtr.ptr != nullptr)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
 
   // ⚠ **peer 拷贝的指针必须是设备内存**（官方实测，CUDA 13.0）：
@@ -839,10 +847,10 @@ cudaError_t RunMemcpy3DPeer(const cudaMemcpy3DPeerParms* params, cudaStream_t st
   }
 
   if (!src_is_array && !IsDevicePointer(params->srcPtr.ptr)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (!dst_is_array && !IsDevicePointer(params->dstPtr.ptr)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
 
   // ── 元素大小（array 参与时） ─────────────────────────────────────────────
@@ -856,7 +864,7 @@ cudaError_t RunMemcpy3DPeer(const cudaMemcpy3DPeerParms* params, cudaStream_t st
       size = ArrayElementSize(params->dstArray, &ok);
     }
     if (!ok) {
-      return cudaErrorInvalidValue;
+      OC_RETURN_ERR(cudaErrorInvalidValue);
     }
     element_size = size;
   }
@@ -941,15 +949,15 @@ extern "C" cudaError_t cudaMemcpy2D(void* dst, size_t dpitch, const void* src, s
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   MemSide src_side = MemSide::kHost;
   MemSide dst_side = MemSide::kHost;
   if (!KindToSides(kind, src, dst, &src_side, &dst_side)) {
-    return cudaErrorInvalidMemcpyDirection;
+    OC_RETURN_ERR(cudaErrorInvalidMemcpyDirection);
   }
   if (!PitchIsValid(width, height, dpitch, spitch)) {
-    return cudaErrorInvalidPitchValue;
+    OC_RETURN_ERR(cudaErrorInvalidPitchValue);
   }
   Copy2DPlan plan;
   plan.src_type = (src_side == MemSide::kDevice) ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_HOST;
@@ -979,15 +987,15 @@ extern "C" cudaError_t cudaMemcpy2DAsync(void* dst, size_t dpitch, const void* s
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   MemSide src_side = MemSide::kHost;
   MemSide dst_side = MemSide::kHost;
   if (!KindToSides(kind, src, dst, &src_side, &dst_side)) {
-    return cudaErrorInvalidMemcpyDirection;
+    OC_RETURN_ERR(cudaErrorInvalidMemcpyDirection);
   }
   if (!PitchIsValid(width, height, dpitch, spitch)) {
-    return cudaErrorInvalidPitchValue;
+    OC_RETURN_ERR(cudaErrorInvalidPitchValue);
   }
   Copy2DPlan plan;
   plan.src_type = (src_side == MemSide::kDevice) ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_HOST;
@@ -1019,7 +1027,7 @@ extern "C" cudaError_t cudaMemcpy2DFromArray(void* dst, size_t dpitch, cudaArray
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
   // 官方直接 0，**连 pitch / kind / array 句柄都不查**（与 1D 族 count==0
@@ -1035,16 +1043,16 @@ extern "C" cudaError_t cudaMemcpy2DFromArray(void* dst, size_t dpitch, cudaArray
   //   实测明细见 docs/reports/surface/SA-0044.md。
   if (width != 0 && height != 0 && dpitch < width) {
     // 官方实测：cudaMemcpy2DFromArray dpitch < width → 12
-    return cudaErrorInvalidPitchValue;
+    OC_RETURN_ERR(cudaErrorInvalidPitchValue);
   }
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyDeviceToHost &&
       kind != cudaMemcpyDeviceToDevice) {
     // 官方实测：cudaMemcpy2DFromArray kind=H2D → 21
-    return cudaErrorInvalidMemcpyDirection;
+    OC_RETURN_ERR(cudaErrorInvalidMemcpyDirection);
   }
   if (src == nullptr) {
     // 官方实测：cudaMemcpy2DFromArray src=NULL → 400
-    return kNullArrayHandle;
+    OC_RETURN_ERR(kNullArrayHandle);
   }
   MemSide src_side = MemSide::kDevice;
   MemSide dst_side = MemSide::kHost;
@@ -1080,7 +1088,7 @@ extern "C" cudaError_t cudaMemcpy2DFromArrayAsync(void* dst, size_t dpitch, cuda
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
   // 官方直接 0，**连 pitch / kind / array 句柄都不查**（同 cudaMemcpy2DFromArray）。
@@ -1089,14 +1097,14 @@ extern "C" cudaError_t cudaMemcpy2DFromArrayAsync(void* dst, size_t dpitch, cuda
   }
   // ⚠ 校验顺序同 cudaMemcpy2DFromArray（SA-0044 实测）：pitch → kind → array 句柄。
   if (width != 0 && height != 0 && dpitch < width) {
-    return cudaErrorInvalidPitchValue;
+    OC_RETURN_ERR(cudaErrorInvalidPitchValue);
   }
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyDeviceToHost &&
       kind != cudaMemcpyDeviceToDevice) {
-    return cudaErrorInvalidMemcpyDirection;
+    OC_RETURN_ERR(cudaErrorInvalidMemcpyDirection);
   }
   if (src == nullptr) {
-    return kNullArrayHandle;
+    OC_RETURN_ERR(kNullArrayHandle);
   }
   MemSide dst_side = MemSide::kHost;
   if (kind == cudaMemcpyDefault) {
@@ -1130,7 +1138,7 @@ extern "C" cudaError_t cudaMemcpy2DToArray(cudaArray_t dst, size_t wOffset, size
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
   // 官方直接 0，**连 pitch / kind / array 句柄都不查**（与 1D 族 count==0
@@ -1142,16 +1150,16 @@ extern "C" cudaError_t cudaMemcpy2DToArray(cudaArray_t dst, size_t wOffset, size
   //   **pitch → kind → array 句柄**（同 cudaMemcpy2DFromArray）。
   if (width != 0 && height != 0 && spitch < width) {
     // 官方实测：cudaMemcpy2DToArray spitch < width → 12
-    return cudaErrorInvalidPitchValue;
+    OC_RETURN_ERR(cudaErrorInvalidPitchValue);
   }
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyHostToDevice &&
       kind != cudaMemcpyDeviceToDevice) {
     // 官方实测：cudaMemcpy2DToArray kind=H2H / D2H → 21
-    return cudaErrorInvalidMemcpyDirection;
+    OC_RETURN_ERR(cudaErrorInvalidMemcpyDirection);
   }
   if (dst == nullptr) {
     // 官方实测：cudaMemcpy2DToArray dst=NULL → 400
-    return kNullArrayHandle;
+    OC_RETURN_ERR(kNullArrayHandle);
   }
   MemSide src_side = MemSide::kHost;
   if (kind == cudaMemcpyDefault) {
@@ -1183,7 +1191,7 @@ extern "C" cudaError_t cudaMemcpy2DToArrayAsync(cudaArray_t dst, size_t wOffset,
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
   // 官方直接 0，**连 pitch / kind / array 句柄都不查**（同 cudaMemcpy2DToArray）。
@@ -1192,14 +1200,14 @@ extern "C" cudaError_t cudaMemcpy2DToArrayAsync(cudaArray_t dst, size_t wOffset,
   }
   // ⚠ 校验顺序同 cudaMemcpy2DToArray（SA-0044 实测）：pitch → kind → array 句柄。
   if (width != 0 && height != 0 && spitch < width) {
-    return cudaErrorInvalidPitchValue;
+    OC_RETURN_ERR(cudaErrorInvalidPitchValue);
   }
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyHostToDevice &&
       kind != cudaMemcpyDeviceToDevice) {
-    return cudaErrorInvalidMemcpyDirection;
+    OC_RETURN_ERR(cudaErrorInvalidMemcpyDirection);
   }
   if (dst == nullptr) {
-    return kNullArrayHandle;
+    OC_RETURN_ERR(kNullArrayHandle);
   }
   MemSide src_side = MemSide::kHost;
   if (kind == cudaMemcpyDefault) {
@@ -1233,7 +1241,7 @@ extern "C" cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t wOffsetD
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   // 零维度静默 no-op（ISSUE-0004 / SA-0051 实测）：width==0 或 height==0 →
   // 官方直接 0，**连 kind / 句柄都不查**（本符号没有 pitch 参数；与 1D 族
@@ -1248,15 +1256,15 @@ extern "C" cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, size_t wOffsetD
   //   实测明细见 docs/reports/surface/SA-0044.md。
   if (kind != cudaMemcpyDefault && kind != cudaMemcpyDeviceToDevice) {
     // 官方实测：cudaMemcpy2DArrayToArray kind=H2H → 21
-    return cudaErrorInvalidMemcpyDirection;
+    OC_RETURN_ERR(cudaErrorInvalidMemcpyDirection);
   }
   if (src == nullptr) {
     // 官方实测：cudaMemcpy2DArrayToArray src=NULL → 400
-    return kNullArrayHandle;
+    OC_RETURN_ERR(kNullArrayHandle);
   }
   if (dst == nullptr) {
     // 官方实测：cudaMemcpy2DArrayToArray dst=NULL → 1（与上面不对称！）
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   Copy2DPlan plan;
   plan.src_type = CU_MEMORYTYPE_ARRAY;
@@ -1280,7 +1288,7 @@ extern "C" cudaError_t cudaMemcpy3D(const struct cudaMemcpy3DParms* p) {
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return RunMemcpy3D(p, nullptr, /*async=*/false);
 }
@@ -1291,7 +1299,7 @@ extern "C" cudaError_t cudaMemcpy3DAsync(const struct cudaMemcpy3DParms* p, cuda
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return RunMemcpy3D(p, stream, /*async=*/true);
 }
@@ -1302,7 +1310,7 @@ extern "C" cudaError_t cudaMemcpy3DPeer(const struct cudaMemcpy3DPeerParms* p) {
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return RunMemcpy3DPeer(p, nullptr, /*async=*/false);
 }
@@ -1313,7 +1321,7 @@ extern "C" cudaError_t cudaMemcpy3DPeerAsync(const struct cudaMemcpy3DPeerParms*
   LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   return RunMemcpy3DPeer(p, stream, /*async=*/true);
 }
@@ -1334,20 +1342,20 @@ extern "C" cudaError_t cudaMemcpy3DBatchAsync(size_t numOps, struct cudaMemcpy3D
 
   // 驱动直通入口：先保证驱动已初始化（官方 runtime 会惰性初始化驱动）。
   if (!::opencuda::common::EnsureDriverInitialized()) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   const DriverMemcpyApi& api = GetDriverApi();
   if (!api.ok) {
-    return cudaErrorInitializationError;
+    OC_RETURN_ERR(cudaErrorInitializationError);
   }
   if (flags != 0) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (numOps == 0 || opList == nullptr) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
   if (IsLegacyStream(stream)) {
-    return cudaErrorInvalidValue;
+    OC_RETURN_ERR(cudaErrorInvalidValue);
   }
 
   // 逐个转换操作数（布局相同，只有指针 / array 句柄要换类型）。
