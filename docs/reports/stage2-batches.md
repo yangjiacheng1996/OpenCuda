@@ -76,7 +76,11 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | 16 | **`cudaStreamAttachMemAsync` 只挂**托管内存** | 实测：托管内存 → 0；设备 / 固定页宿主 / 可分页宿主内存 → **1** |
 | 17 | **排队（耗时）判据对「异步」符号根本不适用**（SA-0050 更正） | 「基名被 legacy 自旋拖住、`_ptsz` 不被拖住」这条判据只对**同步** API 成立；`cudaMallocAsync` / `cudaMemset*Async` / `cudaMemcpy*Async` **入队即返回**，mempool 首次分配那 ~12–28 ms 是**池/VA 初始化**。误读方法 = 拿「冷启动 vs 热」的差当排队语义的差。**判别 = 预热后再测**；替代判据 = **落点判据**（大操作后 `cudaStreamQuery(per-thread)`：`_ptsz`(0) → **600**，基名(0) → **0**）+ **计数钩子** + **与官方逐项同码** |
 | 18 | **`cudaStreamQuery` 对 legacy 是上下文全局的、对 per-thread 是流局部的** | 实测：per-thread 上有活 → `query(legacy)` 也回 **600**；legacy 上有活 → `query(per-thread)` 仍 **0** → 落点判据**只能查 per-thread**，不能拿 legacy 的查询当反证 |
-| 19 | ~~本机分配不了托管内存~~ → **⚠️ 已推翻（2026-12-05）：那是探针的 ABI 假象** | 原记录：`cudaMallocManaged` → rc=1。**真相**：官方签名是 **3 参**（`devPtr, size, flags`），`cudaMemAttachGlobal = 0x01`；**少传一个参数 → 第 3 参是垃圾 → rc=1 假象**。正确签名下**官方与我们的产物都 rc=0**（PM 2026-12-05 复测）。⚠️ 但**行为效果**在本机仍不可观测：`prefetch({Device,0})` 官方也回 **101**、`SET_READ_MOSTLY` 后 `READ_MOSTLY` 官方也回 **0**（`CONCURRENT_MANAGED_ACCESS(89)=0`）→ E2c 的行为验证上限是「**我们 == 官方**」，不是「效果真的发生」 |
+| 19 | ~~本机分配不了托管内存~~ → **⚠️ 已推翻（2026-12-05）：那是探针的 ABI 假象** | 原记录：`cudaMallocManaged` → rc=1。**真相**：官方签名是 **3 参**（`devPtr, size, flags`），`cudaMemAttachGlobal = 0x01`；**少传一个参数 → 第 3 参是垃圾 → rc=1 假象**。正确签名下**官方与我们的产物都 rc=0**（PM 2026-12-05 复测）。⚠️ 但**行为效果**在本机仍不可观测：`prefetch({Device,0})` 官方也回 **101**、`SET_READ_MOSTLY` 后 `READ_MOSTLY` 官方也回 **0**（`CONCURRENT_MANAGED_ACCESS(89)=0`）→ E2c 的行为验证上限是「**我们 == 官方**」，不是「效果真的发生」。
+> **⚠️ 再更正一层（2026-12-05，SA-0059）**：官方 `cudaMallocManaged` 的成败还取决于**调用方二进制的优化级别** ——
+> 同一份最小探针源码 **-O0→1、-O1→0、-O2→1**（3/3 确定性）。单测二进制是 -O0 → 托管内存单测**永远 SKIP**；
+> 「本机没有 UVM」的措辞**两次都不准确**（第一次是 ABI 假象，第二次是 -O 级别）。
+> **要真覆盖托管内存路径，单测/差分二进制需 -O1 构建**（CMakeLists 在 Agent 白名单外 → PM 待定） |
 | 20 | **符号带版本后缀，检查脚本要允许 `@@libcudart.so.13`** | 用 `nm -D --defined-only \| grep -E " [TtWw] ${s}$"` 会**全部误报缺失**（PM 栽过）→ 正确模式 `grep -E " [TtWw] ${s}(@|$)"` |
 | 21 | **行数一律用 WSL 的 `wc -l`** | PowerShell 的 `Get-Content \| Measure-Object -Line` 与 `wc -l` 差过 **257 行**（779 vs 1036）→ 交付说明里的行数别用 PowerShell 数 |
 | 22 | **ctypes/typedef **少传一个参数** = 垃圾参数 = rc=1 假象**（2026-12-05，SA-0045 发现、PM 复核确认） | `cudaMallocManaged` 官方是 **3 参**、`cudaMallocArray` 是 **5 参**；探针/单测的 typedef 少一个 → 第 N 参是栈上垃圾 → **返回码全错**，进而得出「机器不支持某能力」的**错误结论**（第 19 条坑就是这么来的）。→ **核签名要数参数个数**，与 `cuda_runtime_api.h` 逐一对；「机器不支持 X」这种结论**必须先排除 ABI 假象**才能写进台账 |
