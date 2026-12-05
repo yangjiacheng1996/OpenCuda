@@ -108,13 +108,13 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | --- | --- | --- | --- | --- |
 | **E1** 显存池 | `SA-0038` | 20 | ✅ 验收 | 全部自研；libcudart **T 148→159** |
 | **E2a** 2D/3D memset + array 拷贝 | `SA-0040` | 9 | ✅ 验收 | 全部自研（3D memset 与 array 拷贝**自己拼**）；**T 159→168** |
-| **E2b** array / mipmapped 对象 | `SA-0041` | 13 | 🟡 **在途** | `cudaMallocArray` `cudaMalloc3DArray` `cudaFreeArray` `cudaMalloc{,3D}Array` 的 mipmapped 版 · `cudaGetChannelDesc` `cudaArrayGetInfo` `cudaArrayGetPlane` `cuda{,Mipmapped}ArrayGet{MemoryRequirements,SparseProperties}` `cudaGetMipmappedArrayLevel` |
-| **E2c** UVM / 批量 | `SA-0042` | 13 | 🟡 **在途** | `cudaMemAdvise` `cudaMemPrefetch{,Batch}Async` `cudaMemDiscard{,AndPrefetch}BatchAsync` `cudaMemRangeGetAttribute(s)` `cudaMemcpyBatchAsync` + 5 个 `_ptsz` |
-| **E2d** `_ptsz` 收口 + 符号拷贝 + peer | `SA-0043` | 15 | 🟡 **在途** | mempool / memset / array 拷贝的 `_ptsz` · `cudaMemcpy{To,From}SymbolAsync(+_ptsz)` · `cudaMemcpyPeer(Async)` |
+| **E2b** array / mipmapped 对象 | `SA-0041` → **`SA-0048`** | 13 | 🟡 **在途**（重派） | `cudaMallocArray` `cudaMalloc3DArray` `cudaFreeArray` `cudaMalloc{,3D}Array` 的 mipmapped 版 · `cudaGetChannelDesc` `cudaArrayGetInfo` `cudaArrayGetPlane` `cuda{,Mipmapped}ArrayGet{MemoryRequirements,SparseProperties}` `cudaGetMipmappedArrayLevel` |
+| **E2c** UVM / 批量 | `SA-0042` → **`SA-0049`** | 13 | 🟡 **在途**（续派） | `cudaMemAdvise` `cudaMemPrefetch{,Batch}Async` `cudaMemDiscard{,AndPrefetch}BatchAsync` `cudaMemRangeGetAttribute(s)` `cudaMemcpyBatchAsync` + 5 个 `_ptsz`；**盘上已有 767 行未验证实现** → 新 Agent 先复核再收尾 |
+| **E2d** `_ptsz` 收口 + 符号拷贝 + peer | `SA-0043` → **`SA-0050`** | 15 | 🟡 **在途**（续派） | mempool / memset / array 拷贝的 `_ptsz` · `cudaMemcpy{To,From}SymbolAsync(+_ptsz)` · `cudaMemcpyPeer(Async)`；**盘上只有头文件**（9 个声明），无 `.cc` |
 | **E2e** 修 `ISSUE-0002`（校验顺序） | `SA-0044` | 5（已 `T`） | ⚪ **待发** | 只改 5 个入口的校验顺序（官方 **21** / 我们 **400**） |
 | **E3a** device 的 limit/cache/flags/PCI/指针属性 | `SA-0045` | 12 | ⚪ **待发**（任务书已写好） | `cudaDevice{Get,Set}Limit` `cudaDevice{Get,Set}CacheConfig` `cudaDevice{Get,Set}SharedMemConfig` `cudaGet/SetDeviceFlags` `cudaInitDevice` `cudaDeviceGetPCIBusId` `cudaDeviceGetByPCIBusId` `cudaPointerGetAttributes` |
 | **E3p** `cudaGetDeviceProperties` + `cudaChooseDevice` | `SA-0046` | 2 | ⚪ **待发**（任务书已写好） | **工作量最大的一批**：`cudaDeviceProp` 上百字段逐个填 + 逐字段与官方比对；框架启动必读 |
-| **E3m** device 零散能力 + 「驱动没导出」的那几个 | `SA-0047` | 11 | ⚪ **待发**（等 SA-0043 的 B 组结论） | 6 个自研（纹理宽度 / 图显存属性 / 原子能力 / NvSciSync）+ 5 个**显式转发并记录原因** |
+| **E3m** device 零散能力 + 「驱动没导出」的那几个 | `SA-0047` | 11 | ⚪ **待发**（等 **`SA-0050`** 的 B 组结论） | 6 个自研（纹理宽度 / 图显存属性 / 原子能力 / NvSciSync）+ 5 个**显式转发并记录原因** |
 | **E4** 外部内存/信号量 8 + 指针属性 4 + host 2 | 待发 | 14 | ⚪ | — |
 | **E5** library 8 + array/纹理 7 | 待发 | 15 | ⚪ | — |
 | **A** 图族 102 | 待发 | 102 | ⚪ | 拆 A1/A2/A3 |
@@ -145,6 +145,32 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 （该节自己写明「仅当模型来自 MiniMax 供应商时适用」）。
 **仍然生效的是 §0.5 / R14 的并发闸门**：同时在途 Sub Agent **≤ 3**。
 → 派单前不再跑 `tools/quota/minimax_quota.py`；**改派单前数在途会话**。
+
+### 4.3 ⚠️ 换模型会**取消**在途 Sub Agent（2026-12-05 实测）
+
+人类第二次换模型（`strata/iq3_s` → **`strata/qwen4-35b`**，上下文 **1M**，
+目的是「Sub Agent 不用频繁压缩上下文」）时，**三个在途 Agent 全部被取消**。
+盘上留下的东西：
+
+| 批次 | 原会话 | 盘上残留 | 重派 |
+| --- | --- | --- | --- |
+| E2b | `SA-0041` | **零落盘** | **`SA-0048`**（从零开始） |
+| E2c | `SA-0042` | `uvm_batch.cc` **767 行**（13 个符号全有定义，**从未编译/测试**）+ `uvm_batch.h` 60 行 | **`SA-0049`**（**先复核再收尾**，不许盲目相信既有实现） |
+| E2d | `SA-0043` | `async_ptsz_peer.h` 54 行（9 个声明），**无 `.cc`** | **`SA-0050`**（从头实现，头文件可复用） |
+
+**处置规则**（PM 已按此执行）：
+
+1. 旧行**不删**：`status` → **`interrupted`**，加 `interrupt_reason`（「模型切换 → 会话被取消，非违规」）
+   与 `interrupt_state`（盘上有什么）；
+2. 重派**用新登记 ID**（`SA-0048/49/50`）+ `supersedes` 指向旧 ID，`task` 与任务书**不变** →
+   任务台账与登记表都能追到「同一件事换了谁做」；
+3. **有半成品时不重写成「干净的一批」** —— 半成品是**情报**（哪怕错），新 Agent 的任务是
+   **先判它能不能用**，判据是「能不能通过新 Agent 自己写的单测」，不是「看着像不像」。
+
+**教训（应写进 AGENTS.md 或至少写进派单习惯）**：
+**不要在三个 Sub Agent 在途时换模型** —— 换模型等价于「取消 + 丢上下文」，
+而且**被取消的 Agent 已经写了一半文件**（这正是 §0.5 里「静默排队比报错更难排查」的同一类代价）。
+→ 换模型的正确时机：**在途为 0 时**，或者**先让 PM 把半成品状态记盘**再换。
 
 
 ---
