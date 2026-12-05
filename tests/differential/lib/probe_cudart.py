@@ -3457,6 +3457,29 @@ def case_ext_destroy_sem_null(api: Api):
     fn = api.fn("cudaDestroyExternalSemaphore", [ctypes.c_void_p])
     return [err("rc", fn(None))]
 
+# ── 图族 A1 生命周期（SA-0056）──────────────────────────────────────────────
+#
+# ⚠️ 重复 DestroyNode / 伪造句柄等**两侧都段错误**的路径不进差分（§9.2.1 第 3 条）。
+# ⚠️ 捕获中做同步操作会作废捕获（901）→ 本组用例**不做捕获**，只测生命周期。
+
+
+
+def case_graph_create_null_outparam(api: Api):
+    """cudaGraphCreate(NULL, 0) → 1。"""
+    api.clear_last_error()
+    fn = api.fn("cudaGraphCreate", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint])
+    return [err("rc", fn(None, ctypes.c_uint(0)))]
+
+
+def case_graph_add_empty_node_null_graph(api: Api):
+    """cudaGraphAddEmptyNode(out, NULL, NULL, 0) → 1。"""
+    api.clear_last_error()
+    out = ctypes.c_void_p()
+    fn = api.fn("cudaGraphAddEmptyNode",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                 ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t])
+    return [err("rc", fn(ctypes.byref(out), None, None, ctypes.c_size_t(0)))]
+
 CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.version": case_runtime_version,
     "runtime.driver_version": case_runtime_driver_version,
@@ -3661,6 +3684,9 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.ext_import_sem_bad_fd": case_ext_import_sem_bad_fd,
     "runtime.ext_destroy_mem_null": case_ext_destroy_mem_null,
     "runtime.ext_destroy_sem_null": case_ext_destroy_sem_null,
+    # 图族 A1 生命周期（SA-0056）
+    "runtime.graph_create_null_outparam": case_graph_create_null_outparam,
+    "runtime.graph_add_empty_node_null_graph": case_graph_add_empty_node_null_graph,
 }
 
 

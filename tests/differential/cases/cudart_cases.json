@@ -4360,6 +4360,46 @@
           "kind": "error_code"
         }
       ]
+    },
+    {
+      "id": "runtime.graph_create_null_outparam",
+      "symbol": "cudaGraphCreate",
+      "title": "出参 NULL → 1",
+      "purpose": [
+        "本族约定 + 官方基线自检校验。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.graph_add_empty_node_null_graph",
+      "symbol": "cudaGraphAddEmptyNode",
+      "title": "图为 NULL → 1",
+      "purpose": [
+        "本族约定 + 官方基线自检校验。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
     }
   ]
 }
