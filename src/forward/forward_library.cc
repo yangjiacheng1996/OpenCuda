@@ -89,7 +89,18 @@ bool ForwardLibrary::EnsureLoadedLocked() {
   handle_ = handle;
   loaded_path_ = real_path;
   last_status_ = ForwardStatus::kOk;
-  common::LogInfo("已加载官方库改名副本: " + soname_ + " -> " + real_path);
+
+  // 来源标注（SA-0078）：FindRealLibraryPath 的优先级是
+  //   ① <改名区>/<soname>.real（dir）  ② manifest 条目（manifest）。
+  // 这里用「结果是否等于目录候选路径」反推来源：① 优先级最高且候选存在时
+  // 必然返回候选本身，所以相等 ⇒ 来自目录；不等 ⇒ 只能来自 manifest。
+  // 判据就是命名约定本身（与 forward_manifest.cc 的 ① 一致），不需要改
+  // forward_manifest.h 的接口。「从哪加载的」必须永远可日志追溯。
+  const std::string dir_candidate =
+      common::JoinPath(common::RealLibDir(), soname_ + ".real");
+  const char* source = (real_path == dir_candidate) ? "dir" : "manifest";
+  common::LogInfo("已加载官方库改名副本: " + soname_ + " [来源:" + source +
+                  "] -> " + real_path);
   return true;
 }
 

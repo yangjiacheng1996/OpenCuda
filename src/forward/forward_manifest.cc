@@ -98,6 +98,29 @@ Manifest LoadManifest() {
 }
 
 std::string FindRealLibraryPath(const std::string& soname) {
+  // 优先级（SA-0078 起，根治「manifest 陈旧」陷阱 —— 已踩 6 次）：
+  //
+  //   ① <改名区>/<soname>.real 存在（常规文件） → 用它（来源标注 dir）
+  //   ② 否则 manifest 条目 → 用它（来源标注 manifest）
+  //   ③ 否则 → 空串（调用方报「找不到官方库 …」，语义与从前一致）
+  //
+  // 为什么目录优先于 manifest：manifest 钉的是**绝对路径**，构建目录换代后
+  // （如 cp -r 旧 cuda-real）条目仍指向**旧目录**的副本 → 转发层会静默从旧
+  // 目录加载，「产物认为自己在用新目录」是错的。OPENCUDA_REAL_LIB_DIR 是调用
+  // 方声明的**权威目录**：那里有同名 .real 就必须用它。manifest 只作
+  // 「副本名不符合默认命名约定」（如 libcudart.so.13.0.real）时的 fallback。
+  const std::string dir_candidate =
+      common::JoinPath(common::RealLibDir(), soname + ".real");
+  if (common::FileExists(dir_candidate)) {
+    return dir_candidate;
+  }
+
+  // ② fallback：manifest 条目。
+  //
+  // ⚠️ 注意语义：**条目在就直接返回，不检查文件存在性** —— 这是本函数在
+  // SA-0078 之前的既有失败语义：存在性检查与错误消息（「改名副本不存在:
+  // <路径>」）由调用方 forward_library.cc 负责。不在这里改成「返回空串」，
+  // 否则失败时的错误码/日志会变（AGENTS §5.3：错误语义不得变更）。
   const Manifest manifest = LoadManifest();
   if (manifest.loaded) {
     const auto it = manifest.entries.find(soname);
@@ -106,12 +129,7 @@ std::string FindRealLibraryPath(const std::string& soname) {
     }
   }
 
-  // 回退：<改名区>/<soname>.real
-  // 这是「准备脚本的默认命名」，也是 §5.3 里 "libcudart.so.13.0.real" 那种约定的泛化。
-  const std::string fallback = common::JoinPath(common::RealLibDir(), soname + ".real");
-  if (common::FileExists(fallback)) {
-    return fallback;
-  }
+  // ③ 两处都没有 → 空串（调用方报 kLibraryNotFound）。
   return std::string();
 }
 
