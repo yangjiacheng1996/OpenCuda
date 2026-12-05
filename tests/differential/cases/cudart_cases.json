@@ -4564,6 +4564,298 @@
           "kind": "numeric"
         }
       ]
+    },
+    {
+      "id": "runtime.tex_get_res_null_outparam",
+      "symbol": "cudaGetTextureObjectResourceDesc",
+      "title": "E7 纹理：取资源描述符（出参 NULL + 句柄 0）→ 1（纯透传）",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0060 §7.3）。get-res 是**纯透传**：出参 NULL → 官方回 1（驱动也 1）。",
+        "作为 get-texdesc/get-surfres「官方自判」的对照组。错误码必须与官方完全一致。"
+      ],
+      "tags": ["error_code", "edge_case", "texture"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {"name": "rc", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.tex_get_texdesc_null_outparam",
+      "symbol": "cudaGetTextureObjectTextureDesc",
+      "title": "E7 纹理：取纹理描述符（出参 NULL）→ **400**（官方自判；驱动是 1）",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0060 §7.3）的**反直觉码**之一：出参 NULL → 官方回 **400**",
+        "（cudaErrorInvalidResourceHandle），而驱动对 NULL 出参回 1 → 官方**自判** 400。",
+        "校验顺序：**先查出参**（句柄 0 + 出参 NULL 也是 400）。"
+      ],
+      "tags": ["error_code", "edge_case", "texture"],
+      "expect": "error",
+      "expect_error_code": 400,
+      "checks": [
+        {"name": "rc", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.tex_get_surfres_null_outparam",
+      "symbol": "cudaGetSurfaceObjectResourceDesc",
+      "title": "E7 表面：取资源描述符（出参 NULL）→ **101**（官方自判；驱动是 1）",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0060 §7.3）的**反直觉码**之一：出参 NULL → 官方回 **101**",
+        "（cudaErrorInvalidDevice），而驱动回 1 → 官方**自判** 101。",
+        "校验顺序：**先查出参**（句柄 0 + 出参 NULL 也是 101）。"
+      ],
+      "tags": ["error_code", "edge_case", "surface"],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        {"name": "rc", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.tex_get_view_null_outparam",
+      "symbol": "cudaGetTextureObjectResourceViewDesc",
+      "title": "E7 纹理：取视图描述符（**合法句柄** + 出参 NULL）→ **0**（反直觉短接）",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0060 §7.3）的**反直觉码**之一：合法句柄 + 出参 NULL → 官方回 **0**。",
+        "头文件写「no view → cudaErrorInvalidValue」，但官方对 NULL 出参**短接**",
+        "（不写出参、不调驱动）→ 回 0 而不是 1；驱动对 NULL 出参回 1 → 官方自判。",
+        "⚠ 必须用**合法句柄**（建真实纹理对象）：句柄 0 + 出参 NULL → 1（get-view 先查句柄）。",
+        "⚠ 建纹理对象用 2D int8 array（Point + ElementType，避开 26/27 规则）；自清理。"
+      ],
+      "tags": ["error_code", "edge_case", "texture", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {"name": "rc", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.lib_ptx_success_path",
+      "symbol": "cudaLibraryLoadData",
+      "title": "库族：PTX 夹具**成功路径** LoadData→GetKernel→GetGlobal→GetKernelCount→Unload",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0067 §五.1）。手写 PTX 夹具（.version 8.0 / .target sm_80 / 无参 kernel）。",
+        "期望（drv/rt/ours 三侧逐行相同）：load=0 + lib 非空；get_kernel=0 + kern 非空；",
+        "get_global=0 + dptr 非空 + **bytes=4**；kernel_count=0 + **count=1**；unload=0。",
+        "⚠ lazy 加载：坏镜像 load 时也回 0（首次使用才报错）—— 本用例用**好**镜像走成功路径。",
+        "⚠ 自清理：Unload。先确保 context 就绪（cudaMalloc/cudaFree）。"
+      ],
+      "tags": ["numeric", "data", "library"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "lib_nonnull", "kind": "numeric"},
+        {"name": "rc_get_kernel", "kind": "error_code"},
+        {"name": "kern_nonnull", "kind": "numeric"},
+        {"name": "rc_get_global", "kind": "error_code"},
+        {"name": "dptr_nonnull", "kind": "numeric"},
+        {"name": "global_bytes", "kind": "numeric"},
+        {"name": "rc_kernel_count", "kind": "error_code"},
+        {"name": "kernel_count", "kind": "numeric"},
+        {"name": "rc_unload", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.lib_errors_no_lib",
+      "symbol": "cudaLibraryLoadData",
+      "title": "库族：错误路径（**不需要**合法库句柄）—— 出参 / 句柄 NULL 系",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0067 §四）。LoadData(出参 NULL)→1；LoadData(双 NULL)→1；",
+        "Unload(NULL)→**400**（INVALID_HANDLE 系，不是 1）；GetKernel(出参 NULL, lib=NULL)→400；",
+        "GetKernel(双 NULL)→1；GetGlobal(出参双 NULL)→**1**（先于 library）；GetGlobal(出参有效, lib=NULL)→400；",
+        "GetManaged(lib=NULL)→400；GetManaged(双 NULL)→1。"
+      ],
+      "tags": ["error_code", "edge_case", "library", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "rc_load_both_null", "kind": "error_code"},
+        {"name": "rc_unload_null", "kind": "error_code"},
+        {"name": "rc_get_kernel_lib_null", "kind": "error_code"},
+        {"name": "rc_get_kernel_both_null", "kind": "error_code"},
+        {"name": "rc_get_global_double_null", "kind": "error_code"},
+        {"name": "rc_get_global_lib_null", "kind": "error_code"},
+        {"name": "rc_get_managed_lib_null", "kind": "error_code"},
+        {"name": "rc_get_managed_both_null", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.lib_errors_with_lib",
+      "symbol": "cudaLibraryGetKernel",
+      "title": "库族：错误路径（**需要**合法库句柄）—— 不存在名 / 类型不匹配 / managed",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0067 §四.2/§四.3/§五.4）。先 LoadData(PTX) 拿合法句柄。",
+        "GetKernel(name=NULL)→1；GetKernel(不存在名)→**500**（cudaErrorSymbolNotFound）；",
+        "GetGlobal(name=NULL)→1；GetGlobal(不存在名)→500；GetGlobal(**kernel 名当 global 名**)→**1**（类型不匹配，不是 500）；",
+        "GetManaged(**.global 名**)→**500**（PTX 无 managed 状态空间）。Unload→0。⚠ 自清理：Unload。"
+      ],
+      "tags": ["error_code", "edge_case", "library", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "rc_get_kernel_notfound", "kind": "error_code"},
+        {"name": "rc_get_global_name_null", "kind": "error_code"},
+        {"name": "rc_get_global_notfound", "kind": "error_code"},
+        {"name": "rc_get_global_type_mismatch", "kind": "error_code"},
+        {"name": "rc_get_managed_global_name", "kind": "error_code"},
+        {"name": "rc_unload", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.graph_a2b_memset_node_roundtrip",
+      "symbol": "cudaGraphAddMemsetNode",
+      "title": "图 A2b：memset 节点 round-trip —— Add→Get 六字段==构造→Set→Get==新值",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0062 §四.3/§八）。Add(es1,v=0x5A,w=256,h=1,pitch=0)→0；",
+        "GetParams 六字段逐个读回 == 构造；Set(es4,v=0xA5,w=8,h=2,pitch=64)→0；读回 == 新值。",
+        "⚠ 图族 → 逐用例子进程隔离（ISSUE-0007）。⚠ 只 Add/Get/Set，**不 launch**（launch 语义由单测覆盖）。",
+        "⚠ 自清理：图 + 设备内存。"
+      ],
+      "tags": ["numeric", "data", "graph"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "rc_get1", "kind": "error_code"},
+        {"name": "dst_matches", "kind": "numeric"},
+        {"name": "pitch1", "kind": "numeric"},
+        {"name": "value1", "kind": "numeric"},
+        {"name": "es1", "kind": "numeric"},
+        {"name": "w1", "kind": "numeric"},
+        {"name": "h1", "kind": "numeric"},
+        {"name": "rc_set", "kind": "error_code"},
+        {"name": "rc_get2", "kind": "error_code"},
+        {"name": "pitch2", "kind": "numeric"},
+        {"name": "value2", "kind": "numeric"},
+        {"name": "es2", "kind": "numeric"},
+        {"name": "w2", "kind": "numeric"},
+        {"name": "h2", "kind": "numeric"}
+      ]
+    },
+    {
+      "id": "runtime.graph_a2b_memset_node_errors",
+      "symbol": "cudaGraphAddMemsetNode",
+      "title": "图 A2b：memset 节点错误路径 —— es/w/h/dst NULL → 1；⚠ pitch<w*es → **0**（不校验）",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0062 §四.3/§七）。es=0/3→1；width=0→1；height=0→1；dst=NULL→1。",
+        "⚠ **pitch=4 < width*es=16 → 0**：Add 时**不校验** pitch 与 width×elementSize 的关系 ——",
+        "  实现若本地补校验会与官方不同码（这是最有区分度的一条）。",
+        "对**空节点** Get/SetParams → 1 / 1（类型不匹配）。⚠ 图族 → 隔离。⚠ 自清理。"
+      ],
+      "tags": ["error_code", "edge_case", "graph", "failure"],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "rc_es3", "kind": "error_code"},
+        {"name": "rc_w0", "kind": "error_code"},
+        {"name": "rc_h0", "kind": "error_code"},
+        {"name": "rc_dst_null", "kind": "error_code"},
+        {"name": "rc_pitch_lt", "kind": "error_code"},
+        {"name": "rc_get_empty", "kind": "error_code"},
+        {"name": "rc_set_empty", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.graph_a3a_memcpy_node_roundtrip",
+      "symbol": "cudaGraphAddMemcpyNode",
+      "title": "图 A3a：memcpy 节点 round-trip（D2D）—— ⚠ xsize 读回恒 0（驱动无该字段）",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0063 §六/§十三）。Add(D2D,W=64)→0；GetParams：extent/kind/pitch/ysize 原样，",
+        "⚠ **xsize 读回恒 0**（驱动无对应字段 → 全量重建的证据）；ptr 读回 == 构造（同侧比较）。",
+        "Set(W=128)→0；Get：extent.width==128。⚠ 图族 → 隔离。⚠ 只 Add/Get/Set，**不 launch**。⚠ 自清理。"
+      ],
+      "tags": ["numeric", "data", "graph"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "rc_get1", "kind": "error_code"},
+        {"name": "ext_w", "kind": "numeric"},
+        {"name": "ext_h", "kind": "numeric"},
+        {"name": "ext_d", "kind": "numeric"},
+        {"name": "kind", "kind": "numeric"},
+        {"name": "src_pitch", "kind": "numeric"},
+        {"name": "src_ysize", "kind": "numeric"},
+        {"name": "src_xsize", "kind": "numeric"},
+        {"name": "src_ptr_matches", "kind": "numeric"},
+        {"name": "dst_ptr_matches", "kind": "numeric"},
+        {"name": "rc_set", "kind": "error_code"},
+        {"name": "rc_get2", "kind": "error_code"},
+        {"name": "ext_w2", "kind": "numeric"}
+      ]
+    },
+    {
+      "id": "runtime.graph_a3a_from_symbol_null",
+      "symbol": "cudaGraphAddMemcpyNodeFromSymbol",
+      "title": "图 A3a：FromSymbol / ToSymbol 非法符号（symbol=NULL）→ **13**（解析先于一切）",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0063 §七.1）。symbol=NULL → **13**（cudaErrorInvalidSymbol）；",
+        "「解析先于一切」，kind 压不住；**全部不段错误**（D 系列 exit=0）。",
+        "这 6 个符号是显式转发（SA-0063 §3.2）→ 转发到官方 → 码天然一致。⚠ 图族 → 隔离。"
+      ],
+      "tags": ["error_code", "edge_case", "graph", "failure"],
+      "expect": "error",
+      "expect_error_code": 13,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "rc_to_symbol", "kind": "error_code"}
+      ]
+    },
+    {
+      "id": "runtime.graph_a3d_degenerate_node_roundtrip",
+      "symbol": "cudaGraphAddExternalSemaphoresSignalNode",
+      "title": "图 A3d：外部信号量**退化节点**（numExtSems=0）round-trip + 节点类型 8/9",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0066 §3.3/§八）。Add(signal, numExtSems=0)→0；GetType→**8**；",
+        "GetParams→0 + numExtSems=0；Set(零值)→0；再 Get→0/0；Add(wait)→0；GetType(wait)→**9**。",
+        "⚠ 读回的数组指针**不钉**（驱动内部分配，进程相关）—— 只钉 rc 与 numExtSems。",
+        "⚠ **numExtSems=1 + NULL 数组严禁进**（两侧对称段错误，§4.4）。⚠ 只 Add/Get/Set，**不 launch**。⚠ 图族 → 隔离。"
+      ],
+      "tags": ["numeric", "data", "graph"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "rc_type", "kind": "error_code"},
+        {"name": "node_type", "kind": "numeric"},
+        {"name": "rc_get1", "kind": "error_code"},
+        {"name": "num_ext_sems", "kind": "numeric"},
+        {"name": "rc_set", "kind": "error_code"},
+        {"name": "rc_get2", "kind": "error_code"},
+        {"name": "num_ext_sems2", "kind": "numeric"},
+        {"name": "rc_wait_add", "kind": "error_code"},
+        {"name": "rc_wait_type", "kind": "error_code"},
+        {"name": "wait_node_type", "kind": "numeric"}
+      ]
+    },
+    {
+      "id": "runtime.graph_a3d_user_object_roundtrip",
+      "symbol": "cudaUserObjectCreate",
+      "title": "图 A3d：user object 引用计数 round-trip + 错误路径（**不触发析构**）",
+      "purpose": [
+        "SA-0071 补差分欠账（SA-0066 §5.1/§5.2/§八）。create(ptr=NULL, dtor=noop, refcount=1, **flags=1**)→0",
+        "（⚠ flags=0 被拒 → 1）；错误：retain(对象 NULL)/retain(图 NULL)/retain(count=0)/retain(flags=99) → 1；",
+        "round-trip：graph retain→0；graph release→0。",
+        "⚠ **不触发析构**：create 的用户引用始终保留 → 析构回调不被调（NO_DESTRUCTOR_SYNC 下异步，避免不确定性）。",
+        "⚠ **超释放严禁进**（UB 区，graph_destroy 必段错误，§5.3）。⚠ 图族 → 隔离。"
+      ],
+      "tags": ["error_code", "graph", "data"],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {"name": "rc", "kind": "error_code"},
+        {"name": "rc_retain_null_obj", "kind": "error_code"},
+        {"name": "rc_retain_null_graph", "kind": "error_code"},
+        {"name": "rc_retain_count0", "kind": "error_code"},
+        {"name": "rc_retain_flags99", "kind": "error_code"},
+        {"name": "rc_graph_retain", "kind": "error_code"},
+        {"name": "rc_graph_release", "kind": "error_code"}
+      ]
     }
   ]
 }

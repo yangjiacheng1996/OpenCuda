@@ -3687,6 +3687,788 @@ def case_graph_get_edges_readback(api: Api) -> List[Tuple[str, str, Any]]:
             destroy_graph(graph)
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# SA-0071 · 差分用例欠账补齐（纹理/表面 · 库族 · 图 A2b/A3a/A3d）
+# ══════════════════════════════════════════════════════════════════════════
+# 来源（docs/reports/surface/ 的「建议」节）：
+#   · SA-0060（E7 纹理/表面）        §6.2/§7.3 → 三个反直觉出参 NULL 码 + get-res 透传
+#   · SA-0062（A2b memset 节点）     §四/§七/§八 → round-trip + 错误路径
+#   · SA-0063（A3a memcpy 节点）     §四/§七/§十三 → round-trip + FromSymbol 错误路径
+#   · SA-0066（A3d 外部信号量/用户对象）§三/§四/§五 → 退化节点 + user object round-trip
+#   · SA-0067（库族）                §四/§五 → 错误路径 + PTX 成功路径
+#
+# 铁律（AGENTS.md §9.2.1 / README §19）：
+#   1. 期望值以「官方在**本输入**下的返回值」为准；基线自检校验 expect_error_code；
+#   2. 会改状态的用例必须**自清理**（图 / 内存 / 库全部释放）；
+#   3. 段错误路径一律**不进**（官方崩 / 两侧对称崩，§9.2.1 第 3 条）；
+#   4. 不用伪造句柄探错误路径（只「合法句柄 + 非法状态」或 NULL，第 4 条）；
+#   5. 多出参 API：出参「原样透传」，哨兵预置验证「不写」（第 5 条）；
+#   6. 图族 id 用 runtime.graph_ 前缀 → diff_driver 逐用例子进程隔离（ISSUE-0007）。
+
+# ── 结构体布局（offset / sizeof 用 gcc + offsetof 对官方头实测，见交付说明）──
+
+
+class _ResLinear(ctypes.Structure):
+    """cudaResourceDesc::res.linear：devPtr@0 desc@8 sizeInBytes@32（sizeof=40）。"""
+    _fields_ = [("devPtr", ctypes.c_void_p),
+                ("desc", _ChannelDesc),
+                ("sizeInBytes", ctypes.c_size_t)]
+
+
+class _ResReserved(ctypes.Structure):
+    """cudaResourceDesc::res.reserved：int[32]（128 字节 —— 把 union 撑到 128）。"""
+    _fields_ = [("reserved", ctypes.c_int * 32)]
+
+
+class _ResUnion(ctypes.Union):
+    """cudaResourceDesc::res（union，sizeof=128，由 reserved 主导）。"""
+    _fields_ = [("array", ctypes.c_void_p),
+                ("linear", _ResLinear),
+                ("reserved", _ResReserved)]
+
+
+class _CudaResourceDesc(ctypes.Structure):
+    """cudaResourceDesc（driver_types.h:1569）：resType@0 res@8 flags@136，sizeof=144。"""
+    _fields_ = [("resType", ctypes.c_int),
+                ("_pad", ctypes.c_int),
+                ("res", _ResUnion),
+                ("flags", ctypes.c_uint)]
+
+
+class _CudaTextureDesc(ctypes.Structure):
+    """cudaTextureDesc（texture_types.h:115）最小布局：addressMode@0 filterMode@12
+    readMode@16，其余**全零 = 全部默认值**。sizeof=72。"""
+    _fields_ = [("addressMode", ctypes.c_int * 3),
+                ("filterMode", ctypes.c_int),
+                ("readMode", ctypes.c_int),
+                ("_rest", ctypes.c_byte * 52)]
+
+
+class _MemsetParams(ctypes.Structure):
+    """cudaMemsetParams（driver_types.h:1338）：dst@0 pitch@8 value@16 es@20 w@24 h@32，
+    sizeof=40。value/elementSize 是 unsigned int（4 字节）。"""
+    _fields_ = [("dst", ctypes.c_void_p),
+                ("pitch", ctypes.c_size_t),
+                ("value", ctypes.c_uint),
+                ("elementSize", ctypes.c_uint),
+                ("width", ctypes.c_size_t),
+                ("height", ctypes.c_size_t)]
+
+
+class _CudaPos(ctypes.Structure):
+    """cudaPos（x/y/z，sizeof=24）。"""
+    _fields_ = [("x", ctypes.c_size_t), ("y", ctypes.c_size_t), ("z", ctypes.c_size_t)]
+
+
+class _CudaPitchedPtr(ctypes.Structure):
+    """cudaPitchedPtr（ptr/pitch/xsize/ysize，sizeof=32）。"""
+    _fields_ = [("ptr", ctypes.c_void_p), ("pitch", ctypes.c_size_t),
+                ("xsize", ctypes.c_size_t), ("ysize", ctypes.c_size_t)]
+
+
+class _CudaExtent(ctypes.Structure):
+    """cudaExtent（width/height/depth，sizeof=24）。"""
+    _fields_ = [("width", ctypes.c_size_t), ("height", ctypes.c_size_t),
+                ("depth", ctypes.c_size_t)]
+
+
+class _Memcpy3DParms(ctypes.Structure):
+    """cudaMemcpy3DParms：srcArray@0 srcPos@8 srcPtr@32 dstArray@64 dstPos@72
+    dstPtr@96 extent@128 kind@152，sizeof=160。"""
+    _fields_ = [("srcArray", ctypes.c_void_p),
+                ("srcPos", _CudaPos),
+                ("srcPtr", _CudaPitchedPtr),
+                ("dstArray", ctypes.c_void_p),
+                ("dstPos", _CudaPos),
+                ("dstPtr", _CudaPitchedPtr),
+                ("extent", _CudaExtent),
+                ("kind", ctypes.c_int)]
+
+
+class _ExtSemNodeParams(ctypes.Structure):
+    """cudaExternalSemaphore{Signal,Wait}NodeParams（两者同布局）：
+    extSemArray@0 paramsArray@8 numExtSems@16，sizeof=24。"""
+    _fields_ = [("extSemArray", ctypes.c_void_p),
+                ("paramsArray", ctypes.c_void_p),
+                ("numExtSems", ctypes.c_uint)]
+
+
+# 布局自检（等价 static_assert：漂移 = 导入即错，而不是静默读错字段）
+assert ctypes.sizeof(_CudaResourceDesc) == 144, "cudaResourceDesc 布局漂移"
+assert ctypes.sizeof(_CudaTextureDesc) == 72, "cudaTextureDesc 布局漂移"
+assert ctypes.sizeof(_MemsetParams) == 40, "cudaMemsetParams 布局漂移"
+assert ctypes.sizeof(_Memcpy3DParms) == 160, "cudaMemcpy3DParms 布局漂移"
+assert ctypes.sizeof(_ExtSemNodeParams) == 24, "ExtSemNodeParams 布局漂移"
+
+# cudaResourceType（driver_types.h:1518）
+_CUDA_RES_TYPE_ARRAY = 0x00
+# cudaGraphNodeType（driver_types.h:3392+，SA-0066 §3.3 实测 signal=8 / wait=9）
+_GRAPH_NODE_TYPE_EXT_SEM_SIGNAL = 0x08
+_GRAPH_NODE_TYPE_EXT_SEM_WAIT = 0x09
+
+# PTX 夹具（SA-0067 §五.1：手写 PTX，.version 8.0 / .target sm_80 / **无参** kernel。
+# ⚠ SA-0064 坑 #7：.version 7.0 + 带参在本机驱动有 JIT 疑点 → 用无参 + 较新版本）
+_LIB_PTX = (
+    b".version 8.0\n"
+    b".target sm_80\n"
+    b".address_size 64\n\n"
+    b".visible .entry opencuda_lib_family_kernel()\n{\n\tret;\n}\n\n"
+    b".visible .global .align 4 .u32 opencuda_lib_family_var = 42;\n"
+)
+_LIB_PTX_KERNEL_NAME = b"opencuda_lib_family_kernel"
+_LIB_PTX_GLOBAL_NAME = b"opencuda_lib_family_var"
+
+# user object 析构回调（no-op）。cudaUserObjectCreate 的 dtor **不可为 NULL**
+# （SA-0060 §9：create(dtor=NULL) → 1）→ 传一个合法 no-op；模块级常量保证进程内不被回收。
+_UserObjectNoopDtor = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(lambda _p: None)
+
+
+def _mk_graph(api: Api):
+    """建图（用完必须销毁）。返回 (graph, rc)。"""
+    graph = ctypes.c_void_p()
+    fn = api.fn("cudaGraphCreate", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint],
+                ctypes.c_int)
+    return graph, fn(ctypes.byref(graph), ctypes.c_uint(0))
+
+
+def _destroy_graph(api: Api, graph) -> None:
+    if graph is not None and graph.value:
+        api.fn("cudaGraphDestroy", [ctypes.c_void_p], ctypes.c_int)(graph)
+
+
+def _mk_device_buf(api: Api, size: int):
+    """分配设备内存（用完必须释放，顺带确保 context 就绪）。返回 (ptr, rc)。"""
+    ptr = ctypes.c_void_p()
+    rc = api.cudaMalloc()(ctypes.byref(ptr), ctypes.c_size_t(size))
+    return ptr, rc
+
+
+# ── E7 纹理 / 表面（SA-0060 §7.3）：三个反直觉出参 NULL 码 ──────────────────
+#
+# 官方「自判」错误码（驱动对这些一律回 1，官方自己拦）：
+#   · get-view    出参 NULL → **0**  （官方**短接**：合法句柄 + 出参 NULL → 直接回 0，
+#                                       不写出参、不调驱动）
+#   · get-texdesc 出参 NULL → **400**（驱动是 1 → 官方自判 400）
+#   · get-surfres 出参 NULL → **101**（驱动是 1 → 官方自判 101，cudaErrorInvalidDevice）
+#   · get-res     出参 NULL → **1**  （纯透传，驱动也 1）
+# 校验顺序：get-view **先查句柄**（句柄 0 + 出参 NULL → 1）；其余三个**先查出参**。
+
+
+def case_tex_get_res_null_outparam(api: Api):
+    """cudaGetTextureObjectResourceDesc(NULL, 句柄=0) → **1**（纯透传；不写出参）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaGetTextureObjectResourceDesc",
+                [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int)
+    return [err("rc", fn(None, 0))]
+
+
+def case_tex_get_texdesc_null_outparam(api: Api):
+    """cudaGetTextureObjectTextureDesc(NULL, 句柄=0) → **400**（官方自判；驱动是 1）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaGetTextureObjectTextureDesc",
+                [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int)
+    return [err("rc", fn(None, 0))]
+
+
+def case_tex_get_surfres_null_outparam(api: Api):
+    """cudaGetSurfaceObjectResourceDesc(NULL, 句柄=0) → **101**（官方自判；驱动是 1）。"""
+    api.clear_last_error()
+    fn = api.fn("cudaGetSurfaceObjectResourceDesc",
+                [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int)
+    return [err("rc", fn(None, 0))]
+
+
+def case_tex_get_view_null_outparam(api: Api):
+    """cudaGetTextureObjectResourceViewDesc(NULL, **合法句柄**) → **0**（反直觉短接）。
+
+    建一个真实纹理对象（2D int8 array、**无 view**）→ get-view(NULL 出参) → **0**。
+    ⚠ 反直觉点：头文件写「no view → cudaErrorInvalidValue」，但官方对 **NULL 出参短接**
+      （不写出参、不调驱动）→ 回 **0** 而不是 1。驱动对 NULL 出参回 1 → 官方自判。
+    ⚠ 必须用**合法句柄**：句柄 0 + 出参 NULL → 1（get-view 先查句柄）。
+    ⚠ 自清理：销毁纹理对象 + 释放 array。
+    """
+    api.clear_last_error()
+    arr, mk_rc = _mk_2d_array(api, 64, 16)
+    if arr.value is None:
+        _free_array(api, arr)
+        return [err("rc", mk_rc[0] or mk_rc[1] or 1)]
+    rd = _CudaResourceDesc()
+    rd.resType = _CUDA_RES_TYPE_ARRAY
+    rd.res.array = arr
+    rd.flags = 0
+    td = _CudaTextureDesc()          # 全零 = 默认（filterMode=Point readMode=ElementType）
+    tex = ctypes.c_uint64()
+    create = api.fn("cudaCreateTextureObject",
+                    [ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(_CudaResourceDesc),
+                     ctypes.POINTER(_CudaTextureDesc), ctypes.c_void_p], ctypes.c_int)
+    get_view = api.fn("cudaGetTextureObjectResourceViewDesc",
+                      [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int)
+    destroy = api.fn("cudaDestroyTextureObject", [ctypes.c_uint64], ctypes.c_int)
+    try:
+        rc_create = create(ctypes.byref(tex), ctypes.byref(rd), ctypes.byref(td), None)
+        if rc_create != 0 or not tex.value:
+            return [err("rc", rc_create)]
+        return [err("rc", get_view(None, tex))]   # 出参 NULL + 合法句柄 → 0（短接）
+    finally:
+        if tex.value:
+            destroy(tex)
+        _free_array(api, arr)
+
+
+# ── 库族（SA-0067）：错误路径 + PTX 成功路径（非图族 → 普通双段）──────────────
+#
+# 关键实测（SA-0067 §四/§五，三方 drv/rt/ours 逐码一致）：
+#   · **lazy 加载**：LoadData(坏镜像) → 0 + 非空句柄（load 时不校验）；首次使用才报错；
+#   · Unload(NULL) → **400**（INVALID_HANDLE 系，不是 1）；
+#   · LoadFromFile(不存在) → **301**；GetKernel(不存在名) → **500**；GetGlobal(不存在名) → **500**；
+#   · GetGlobal 出参对（双 NULL）→ **1**（先于 library 检查）；lib=NULL（出参有效）→ **400**；
+#   · GetManaged：PTX 无 managed 状态空间 → .global 名也 → **500**。
+
+
+def _lib_load_ptx(api: Api):
+    """加载 PTX 夹具库（cudaLibraryLoadData 8 参形态）。返回 (lib, rc)；调用方负责 Unload。"""
+    lib = ctypes.c_uint64()
+    code = ctypes.create_string_buffer(_LIB_PTX)
+    fn = api.fn("cudaLibraryLoadData",
+                [ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_void_p,
+                 ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint, ctypes.c_void_p,
+                 ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint], ctypes.c_int)
+    rc = fn(ctypes.byref(lib), code, None, None, 0, None, None, 0)
+    return lib, rc
+
+
+def _lib_unload(api: Api, lib) -> int:
+    return api.fn("cudaLibraryUnload", [ctypes.c_uint64], ctypes.c_int)(lib)
+
+
+def case_lib_ptx_success_path(api: Api):
+    """PTX 夹具**成功路径**：LoadData → GetKernel → GetGlobal → GetKernelCount → Unload。
+
+    期望与 SA-0067 §五.1（drv/rt/ours 三侧逐行相同）一致：
+      load=0 + lib 非空；get_kernel=0 + kern 非空；get_global=0 + dptr 非空 + bytes=4；
+      kernel_count=0 + count=1；unload=0。
+    ⚠ 自清理：Unload（库随之内存释放）。⚠ 先确保 context 就绪（cudaMalloc/cudaFree）。
+    """
+    api.clear_last_error()
+    dev, rc_dev = _mk_device_buf(api, 16)
+    if rc_dev != 0:
+        return [err("rc", rc_dev)]
+    api.cudaFree()(dev)
+
+    lib, rc_load = _lib_load_ptx(api)
+    unloaded = False
+    try:
+        if rc_load != 0 or not lib.value:
+            return [err("rc", rc_load)]
+        kern = ctypes.c_uint64()
+        rc_gk = api.fn("cudaLibraryGetKernel",
+                       [ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint64, ctypes.c_char_p],
+                       ctypes.c_int)(ctypes.byref(kern), lib, _LIB_PTX_KERNEL_NAME)
+        dptr = ctypes.c_void_p()
+        nbytes = ctypes.c_size_t()
+        rc_gg = api.fn("cudaLibraryGetGlobal",
+                       [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                        ctypes.c_uint64, ctypes.c_char_p], ctypes.c_int)(
+                           ctypes.byref(dptr), ctypes.byref(nbytes), lib, _LIB_PTX_GLOBAL_NAME)
+        count = ctypes.c_uint()
+        rc_cnt = api.fn("cudaLibraryGetKernelCount",
+                        [ctypes.POINTER(ctypes.c_uint), ctypes.c_uint64], ctypes.c_int)(
+                           ctypes.byref(count), lib)
+        rc_unload = _lib_unload(api, lib)
+        unloaded = True
+        return [
+            err("rc", rc_load),
+            num("lib_nonnull", 1 if lib.value else 0),
+            err("rc_get_kernel", rc_gk),
+            num("kern_nonnull", 1 if kern.value else 0),
+            err("rc_get_global", rc_gg),
+            num("dptr_nonnull", 1 if dptr.value else 0),
+            num("global_bytes", nbytes.value),
+            err("rc_kernel_count", rc_cnt),
+            num("kernel_count", count.value),
+            err("rc_unload", rc_unload),
+        ]
+    finally:
+        if not unloaded and lib.value:
+            _lib_unload(api, lib)
+
+
+def case_lib_errors_no_lib(api: Api):
+    """库族错误路径（**不需要**合法库句柄）：出参 / 句柄 NULL 系。
+
+    期望（SA-0067 §四.1/§四.2/§四.3）：
+      LoadData(出参 NULL) → 1；LoadData(双 NULL) → 1；Unload(NULL) → 400；
+      GetKernel(出参 NULL, lib=NULL) → 400；GetKernel(双 NULL) → 1；
+      GetGlobal(出参双 NULL) → 1；GetGlobal(出参有效, lib=NULL) → 400；
+      GetManaged(lib=NULL) → 400；GetManaged(双 NULL) → 1。
+    """
+    api.clear_last_error()
+    code = ctypes.create_string_buffer(b"x")
+    load = api.fn("cudaLibraryLoadData",
+                  [ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_void_p,
+                   ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint, ctypes.c_void_p,
+                   ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint], ctypes.c_int)
+    unload = api.fn("cudaLibraryUnload", [ctypes.c_uint64], ctypes.c_int)
+    get_kernel = api.fn("cudaLibraryGetKernel",
+                        [ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint64, ctypes.c_char_p],
+                        ctypes.c_int)
+    get_global = api.fn("cudaLibraryGetGlobal",
+                        [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                         ctypes.c_uint64, ctypes.c_char_p], ctypes.c_int)
+    get_managed = api.fn("cudaLibraryGetManaged",
+                         [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                          ctypes.c_uint64, ctypes.c_char_p], ctypes.c_int)
+    k = ctypes.c_uint64()
+    dp = ctypes.c_void_p()
+    nb = ctypes.c_size_t()
+    return [
+        err("rc", load(None, code, None, None, 0, None, None, 0)),
+        err("rc_load_both_null", load(None, None, None, None, 0, None, None, 0)),
+        err("rc_unload_null", unload(0)),
+        err("rc_get_kernel_lib_null", get_kernel(ctypes.byref(k), 0, b"x")),
+        err("rc_get_kernel_both_null", get_kernel(None, 0, None)),
+        err("rc_get_global_double_null", get_global(None, None, 0, b"x")),
+        err("rc_get_global_lib_null", get_global(ctypes.byref(dp), ctypes.byref(nb), 0, b"x")),
+        # #34：出参**有效** + lib=NULL → 400（出参对先于 library，故必须给出参才探到 lib 校验）
+        err("rc_get_managed_lib_null", get_managed(ctypes.byref(dp), ctypes.byref(nb), 0, b"x")),
+        # #35：出参对双 NULL → 1（先于 library）
+        err("rc_get_managed_both_null", get_managed(None, None, 0, None)),
+    ]
+
+
+def case_lib_errors_with_lib(api: Api):
+    """库族错误路径（**需要**合法库句柄）：先 LoadData(PTX)，再探不存在名 / 类型不匹配。
+
+    期望（SA-0067 §四.2/§四.3/§五.4）：
+      GetKernel(name=NULL) → 1；GetKernel(不存在名) → 500；
+      GetGlobal(name=NULL) → 1；GetGlobal(不存在名) → 500；
+      GetGlobal(**kernel 名当 global 名**) → 1（类型不匹配，不是 500）；
+      GetManaged(**.global 名**) → 500（PTX 无 managed 状态空间）；Unload → 0。
+    ⚠ 自清理：Unload。
+    """
+    api.clear_last_error()
+    dev, rc_dev = _mk_device_buf(api, 16)
+    if rc_dev != 0:
+        return [err("rc", rc_dev)]
+    api.cudaFree()(dev)
+    lib, rc_load = _lib_load_ptx(api)
+    unloaded = False
+    try:
+        if rc_load != 0 or not lib.value:
+            return [err("rc", rc_load)]
+        k = ctypes.c_uint64()
+        rc_gk_name_null = api.fn("cudaLibraryGetKernel",
+                                 [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint64,
+                                  ctypes.c_char_p], ctypes.c_int)(ctypes.byref(k), lib, None)
+        rc_gk_notfound = api.fn("cudaLibraryGetKernel",
+                                [ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint64,
+                                 ctypes.c_char_p], ctypes.c_int)(
+                                    ctypes.byref(k), lib, b"no_such_kernel_xyz")
+        dp = ctypes.c_void_p()
+        nb = ctypes.c_size_t()
+        rc_gg_name_null = api.fn("cudaLibraryGetGlobal",
+                                 [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                                  ctypes.c_uint64, ctypes.c_char_p], ctypes.c_int)(
+                                     ctypes.byref(dp), ctypes.byref(nb), lib, None)
+        rc_gg_notfound = api.fn("cudaLibraryGetGlobal",
+                                [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                                 ctypes.c_uint64, ctypes.c_char_p], ctypes.c_int)(
+                                    ctypes.byref(dp), ctypes.byref(nb), lib, b"no_such_global_xyz")
+        rc_gg_type_mismatch = api.fn("cudaLibraryGetGlobal",
+                                     [ctypes.POINTER(ctypes.c_void_p),
+                                      ctypes.POINTER(ctypes.c_size_t),
+                                      ctypes.c_uint64, ctypes.c_char_p], ctypes.c_int)(
+                                         ctypes.byref(dp), ctypes.byref(nb), lib,
+                                         _LIB_PTX_KERNEL_NAME)
+        rc_gm_global_name = api.fn("cudaLibraryGetManaged",
+                                   [ctypes.POINTER(ctypes.c_void_p),
+                                    ctypes.POINTER(ctypes.c_size_t),
+                                    ctypes.c_uint64, ctypes.c_char_p], ctypes.c_int)(
+                                       ctypes.byref(dp), ctypes.byref(nb), lib,
+                                       _LIB_PTX_GLOBAL_NAME)
+        rc_unload = _lib_unload(api, lib)
+        unloaded = True
+        return [
+            err("rc", rc_gk_name_null),
+            err("rc_get_kernel_notfound", rc_gk_notfound),
+            err("rc_get_global_name_null", rc_gg_name_null),
+            err("rc_get_global_notfound", rc_gg_notfound),
+            err("rc_get_global_type_mismatch", rc_gg_type_mismatch),
+            err("rc_get_managed_global_name", rc_gm_global_name),
+            err("rc_unload", rc_unload),
+        ]
+    finally:
+        if not unloaded and lib.value:
+            _lib_unload(api, lib)
+
+
+# ── 图 A2b：memset 节点（SA-0062 §四/§七/§八）—— round-trip + 错误路径 ────────
+#
+# ⚠ 图族 → id 前缀 runtime.graph_ → 逐用例子进程隔离（ISSUE-0007）。
+# ⚠ 只到「Add → Get → Set → Get」，**不 launch**（launch 类语义由单测覆盖，§八）。
+
+
+def case_graph_a2b_memset_node_roundtrip(api: Api):
+    """memset 节点 round-trip：Add → GetParams 六字段 == 构造 → Set → Get == 新值。
+
+    期望（SA-0062 §四.3）：Add(es1,v=0x5A,w=256,h=1,pitch=0) → 0；六字段逐个读回 == 构造；
+    Set(es4,v=0xA5,w=8,h=2,pitch=64) → 0；读回 == 新值。
+    ⚠ dst 用真实设备内存（Add 不 launch，但 dst 必须非空合法）。⚠ 自清理：图 + 内存。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    dev, rc_dev = _mk_device_buf(api, 4096)
+    if rc_graph != 0 or rc_dev != 0 or not graph.value or not dev.value:
+        _destroy_graph(api, graph)
+        api.cudaFree()(dev)
+        return [err("rc", rc_graph or rc_dev)]
+    add = api.fn("cudaGraphAddMemsetNode",
+                 [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                  ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                  ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+    get = api.fn("cudaGraphMemsetNodeGetParams",
+                 [ctypes.c_void_p, ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+    setp = api.fn("cudaGraphMemsetNodeSetParams",
+                  [ctypes.c_void_p, ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+    node = ctypes.c_void_p()
+    mp = _MemsetParams()
+    mp.dst = dev
+    mp.pitch = 0
+    mp.value = 0x5A
+    mp.elementSize = 1
+    mp.width = 256
+    mp.height = 1
+    mp_out = _MemsetParams()
+    try:
+        rc_add = add(ctypes.byref(node), graph, None, ctypes.c_size_t(0), ctypes.byref(mp))
+        rc_get1 = get(node, ctypes.byref(mp_out)) if rc_add == 0 else -1
+        results = [
+            err("rc", rc_add),
+            err("rc_get1", rc_get1),
+            num("dst_matches", 1 if (rc_get1 == 0 and mp_out.dst == dev.value) else 0),
+            num("pitch1", mp_out.pitch if rc_get1 == 0 else -1),
+            num("value1", mp_out.value if rc_get1 == 0 else -1),
+            num("es1", mp_out.elementSize if rc_get1 == 0 else -1),
+            num("w1", mp_out.width if rc_get1 == 0 else -1),
+            num("h1", mp_out.height if rc_get1 == 0 else -1),
+        ]
+        mp2 = _MemsetParams()
+        mp2.dst = dev
+        mp2.pitch = 64
+        mp2.value = 0xA5
+        mp2.elementSize = 4
+        mp2.width = 8
+        mp2.height = 2
+        rc_set = setp(node, ctypes.byref(mp2)) if rc_add == 0 else -1
+        rc_get2 = get(node, ctypes.byref(mp_out)) if rc_set == 0 else -1
+        results += [
+            err("rc_set", rc_set),
+            err("rc_get2", rc_get2),
+            num("pitch2", mp_out.pitch if rc_get2 == 0 else -1),
+            num("value2", mp_out.value if rc_get2 == 0 else -1),
+            num("es2", mp_out.elementSize if rc_get2 == 0 else -1),
+            num("w2", mp_out.width if rc_get2 == 0 else -1),
+            num("h2", mp_out.height if rc_get2 == 0 else -1),
+        ]
+        return results
+    finally:
+        _destroy_graph(api, graph)
+        api.cudaFree()(dev)
+
+
+def case_graph_a2b_memset_node_errors(api: Api):
+    """memset 节点错误路径（SA-0062 §四.3 / §七）。
+
+    期望：es=0/3 → 1；width=0 → 1；height=0 → 1；dst=NULL → 1；
+    ⚠ **pitch=4 < width*es=16 → 0**（Add 时**不校验** pitch 与 width×elementSize 的关系，
+      补校验反而与官方不同码）；对**空节点** Get/SetParams → 1 / 1。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    dev, rc_dev = _mk_device_buf(api, 4096)
+    if rc_graph != 0 or rc_dev != 0 or not graph.value or not dev.value:
+        _destroy_graph(api, graph)
+        api.cudaFree()(dev)
+        return [err("rc", rc_graph or rc_dev)]
+    add = api.fn("cudaGraphAddMemsetNode",
+                 [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                  ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                  ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+    get = api.fn("cudaGraphMemsetNodeGetParams",
+                 [ctypes.c_void_p, ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+    setp = api.fn("cudaGraphMemsetNodeSetParams",
+                  [ctypes.c_void_p, ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+    add_empty = api.fn("cudaGraphAddEmptyNode",
+                       [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                        ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t], ctypes.c_int)
+
+    def _try(dst, pitch, value, es, w, h):
+        mp = _MemsetParams()
+        mp.dst = dst
+        mp.pitch = pitch
+        mp.value = value
+        mp.elementSize = es
+        mp.width = w
+        mp.height = h
+        node = ctypes.c_void_p()
+        return add(ctypes.byref(node), graph, None, ctypes.c_size_t(0), ctypes.byref(mp))
+
+    try:
+        empty = ctypes.c_void_p()
+        add_empty(ctypes.byref(empty), graph, None, ctypes.c_size_t(0))
+        mp_out = _MemsetParams()
+        return [
+            err("rc", _try(dev.value, 0, 0x5A, 0, 256, 1)),            # es=0 → 1
+            err("rc_es3", _try(dev.value, 0, 0x5A, 3, 256, 1)),        # es=3 → 1
+            err("rc_w0", _try(dev.value, 0, 0x5A, 1, 0, 1)),           # width=0 → 1
+            err("rc_h0", _try(dev.value, 0, 0x5A, 1, 256, 0)),         # height=0 → 1
+            err("rc_dst_null", _try(None, 0, 0x5A, 1, 256, 1)),        # dst=NULL → 1
+            err("rc_pitch_lt", _try(dev.value, 4, 0x5A, 4, 4, 1)),     # pitch=4<w*es=16 → **0**
+            err("rc_get_empty", get(empty, ctypes.byref(mp_out))),     # 空节点 Get → 1
+            err("rc_set_empty", setp(empty, ctypes.byref(mp_out))),    # 空节点 Set → 1
+        ]
+    finally:
+        _destroy_graph(api, graph)
+        api.cudaFree()(dev)
+
+
+# ── 图 A3a：memcpy 节点（SA-0063 §四/§七/§十三）—— round-trip + FromSymbol ────
+
+
+def case_graph_a3a_memcpy_node_roundtrip(api: Api):
+    """memcpy 节点 round-trip（D2D）：Add → GetParams → Set → Get。
+
+    期望（SA-0063 §六 读回重建）：extent/kind/pitch/ysize 原样读回；
+    ⚠ **xsize 读回恒 0**（驱动无对应字段 → 全量重建的证据）；ptr 读回 == 构造（同侧比较）。
+    ⚠ 只 Add/Get/Set，**不 launch**。⚠ 自清理：图 + 两块内存。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    src, rc_src = _mk_device_buf(api, 4096)
+    dst, rc_dst = _mk_device_buf(api, 4096)
+    if rc_graph != 0 or rc_src != 0 or rc_dst != 0 or not graph.value \
+            or not src.value or not dst.value:
+        _destroy_graph(api, graph)
+        api.cudaFree()(src)
+        api.cudaFree()(dst)
+        return [err("rc", rc_graph or rc_src or rc_dst)]
+    add = api.fn("cudaGraphAddMemcpyNode",
+                 [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                  ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                  ctypes.POINTER(_Memcpy3DParms)], ctypes.c_int)
+    get = api.fn("cudaGraphMemcpyNodeGetParams",
+                 [ctypes.c_void_p, ctypes.POINTER(_Memcpy3DParms)], ctypes.c_int)
+    setp = api.fn("cudaGraphMemcpyNodeSetParams",
+                  [ctypes.c_void_p, ctypes.POINTER(_Memcpy3DParms)], ctypes.c_int)
+
+    def _parms(width):
+        p = _Memcpy3DParms()
+        p.srcArray = None
+        p.dstArray = None
+        p.srcPtr.ptr = src
+        p.srcPtr.pitch = 0
+        p.srcPtr.xsize = 64
+        p.srcPtr.ysize = 1
+        p.dstPtr.ptr = dst
+        p.dstPtr.pitch = 0
+        p.dstPtr.xsize = 64
+        p.dstPtr.ysize = 1
+        p.extent.width = width
+        p.extent.height = 1
+        p.extent.depth = 1
+        p.kind = 3                       # D2D
+        return p
+
+    node = ctypes.c_void_p()
+    p_out = _Memcpy3DParms()
+    try:
+        rc_add = add(ctypes.byref(node), graph, None, ctypes.c_size_t(0),
+                     ctypes.byref(_parms(64)))
+        rc_get1 = get(node, ctypes.byref(p_out)) if rc_add == 0 else -1
+        ok1 = rc_get1 == 0
+        results = [
+            err("rc", rc_add),
+            err("rc_get1", rc_get1),
+            num("ext_w", p_out.extent.width if ok1 else -1),
+            num("ext_h", p_out.extent.height if ok1 else -1),
+            num("ext_d", p_out.extent.depth if ok1 else -1),
+            num("kind", p_out.kind if ok1 else -1),
+            num("src_pitch", p_out.srcPtr.pitch if ok1 else -1),
+            num("src_ysize", p_out.srcPtr.ysize if ok1 else -1),
+            num("src_xsize", p_out.srcPtr.xsize if ok1 else -1),   # 读回恒 0
+            num("src_ptr_matches", 1 if (ok1 and p_out.srcPtr.ptr == src.value) else 0),
+            num("dst_ptr_matches", 1 if (ok1 and p_out.dstPtr.ptr == dst.value) else 0),
+        ]
+        rc_set = setp(node, ctypes.byref(_parms(128))) if rc_add == 0 else -1
+        rc_get2 = get(node, ctypes.byref(p_out)) if rc_set == 0 else -1
+        ok2 = rc_get2 == 0
+        results += [
+            err("rc_set", rc_set),
+            err("rc_get2", rc_get2),
+            num("ext_w2", p_out.extent.width if ok2 else -1),
+        ]
+        return results
+    finally:
+        _destroy_graph(api, graph)
+        api.cudaFree()(src)
+        api.cudaFree()(dst)
+
+
+def case_graph_a3a_from_symbol_null(api: Api):
+    """FromSymbol / ToSymbol 的**非法符号**路径（SA-0063 §七.1）。
+
+    期望：symbol=NULL → **13**（cudaErrorInvalidSymbol）——「解析先于一切」，
+    kind 压不住；**全部不段错误**（D 系列 exit=0，§七.1）。这 6 个符号是显式转发
+    （SA-0063 §3.2）→ 转发到官方 → 码天然一致。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    dev, rc_dev = _mk_device_buf(api, 4096)
+    if rc_graph != 0 or rc_dev != 0 or not graph.value or not dev.value:
+        _destroy_graph(api, graph)
+        api.cudaFree()(dev)
+        return [err("rc", rc_graph or rc_dev)]
+    add_from = api.fn("cudaGraphAddMemcpyNodeFromSymbol",
+                      [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                       ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                       ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+    add_to = api.fn("cudaGraphAddMemcpyNodeToSymbol",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                     ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                     ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                     ctypes.c_size_t, ctypes.c_int], ctypes.c_int)
+    node = ctypes.c_void_p()
+    node2 = ctypes.c_void_p()
+    try:
+        rc_from = add_from(ctypes.byref(node), graph, None, ctypes.c_size_t(0),
+                           dev, None, 64, 0, 1)      # symbol=NULL → 13
+        rc_to = add_to(ctypes.byref(node2), graph, None, ctypes.c_size_t(0),
+                       None, dev, 64, 0, 1)          # symbol=NULL → 13
+        return [err("rc", rc_from), err("rc_to_symbol", rc_to)]
+    finally:
+        _destroy_graph(api, graph)
+        api.cudaFree()(dev)
+
+
+# ── 图 A3d：外部信号量退化节点 + 图 user object（SA-0066 §三/§四/§五）──────────
+#
+# ⚠ 段错误路径**严禁进**（SA-0066 §4.4/§5.3）：numExtSems=1 + NULL 数组（两侧对称崩）、
+#   user object 超释放（UB 区，graph_destroy 必崩）。本组用例只碰**退化节点**（numExtSems=0）
+#   与**合法引用计数**，绝不超释放。
+
+
+def case_graph_a3d_degenerate_node_roundtrip(api: Api):
+    """外部信号量**退化节点**（numExtSems=0）round-trip（SA-0066 §3.3）。
+
+    期望：Add(signal) → 0；GetType → **8**；GetParams → 0 + numExtSems=0；
+    Set(零值) → 0；再 Get → 0 / numExtSems=0；Add(wait) → 0；GetType(wait) → **9**。
+    ⚠ 读回的数组指针**不钉**（驱动内部分配，进程相关，§7.5）—— 只钉 rc 与 numExtSems。
+    ⚠ 只 Add/Get/Set，**不 launch**（执行语义不在本批范围，§7.2）。⚠ 自清理：图。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    if rc_graph != 0 or not graph.value:
+        _destroy_graph(api, graph)
+        return [err("rc", rc_graph)]
+    add_sig = api.fn("cudaGraphAddExternalSemaphoresSignalNode",
+                     [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                      ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                      ctypes.POINTER(_ExtSemNodeParams)], ctypes.c_int)
+    add_wait = api.fn("cudaGraphAddExternalSemaphoresWaitNode",
+                      [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                       ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                       ctypes.POINTER(_ExtSemNodeParams)], ctypes.c_int)
+    get_sig = api.fn("cudaGraphExternalSemaphoresSignalNodeGetParams",
+                     [ctypes.c_void_p, ctypes.POINTER(_ExtSemNodeParams)], ctypes.c_int)
+    set_sig = api.fn("cudaGraphExternalSemaphoresSignalNodeSetParams",
+                     [ctypes.c_void_p, ctypes.POINTER(_ExtSemNodeParams)], ctypes.c_int)
+    get_type = api.fn("cudaGraphNodeGetType",
+                      [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)], ctypes.c_int)
+
+    sp = _ExtSemNodeParams()
+    sp.extSemArray = None
+    sp.paramsArray = None
+    sp.numExtSems = 0
+    sp_out = _ExtSemNodeParams()
+    node = ctypes.c_void_p()
+    ntype = ctypes.c_int(-1)
+    try:
+        rc_add = add_sig(ctypes.byref(node), graph, None, ctypes.c_size_t(0),
+                         ctypes.byref(sp))
+        rc_type = get_type(node, ctypes.byref(ntype)) if rc_add == 0 else -1
+        # ⚠ 求值顺序陷阱（SA-0065 §九.2）：ntype 会被后面的 get_type(wait) 覆写，
+        #   必须在每次调用后**立即**把值拷进独立变量，不能在 return 列表里懒读。
+        sig_type = ntype.value if rc_type == 0 else -1
+        rc_get1 = get_sig(node, ctypes.byref(sp_out)) if rc_add == 0 else -1
+        num_ext1 = sp_out.numExtSems if rc_get1 == 0 else -1
+        rc_set = set_sig(node, ctypes.byref(sp)) if rc_add == 0 else -1
+        rc_get2 = get_sig(node, ctypes.byref(sp_out)) if rc_set == 0 else -1
+        num_ext2 = sp_out.numExtSems if rc_get2 == 0 else -1
+        wnode = ctypes.c_void_p()
+        rc_wadd = add_wait(ctypes.byref(wnode), graph, None, ctypes.c_size_t(0),
+                           ctypes.byref(sp))
+        rc_wtype = get_type(wnode, ctypes.byref(ntype)) if rc_wadd == 0 else -1
+        wait_type = ntype.value if rc_wtype == 0 else -1
+        return [
+            err("rc", rc_add),
+            err("rc_type", rc_type),
+            num("node_type", sig_type),        # signal = 8
+            err("rc_get1", rc_get1),
+            num("num_ext_sems", num_ext1),
+            err("rc_set", rc_set),
+            err("rc_get2", rc_get2),
+            num("num_ext_sems2", num_ext2),
+            err("rc_wait_add", rc_wadd),
+            err("rc_wait_type", rc_wtype),
+            num("wait_node_type", wait_type),  # wait = 9
+        ]
+    finally:
+        _destroy_graph(api, graph)
+
+
+def case_graph_a3d_user_object_roundtrip(api: Api):
+    """图 user object 引用计数 round-trip + 错误路径（SA-0066 §5.1/§5.2）。
+
+    期望：create(ptr=NULL, dtor=noop, refcount=1, **flags=1**) → 0（⚠ flags=0 被拒 → 1）；
+    错误：graph retain(对象 NULL) → 1；retain(图 NULL) → 1；retain(count=0) → 1；
+    retain(flags=99) → 1；round-trip：graph retain → 0；graph release → 0。
+    ⚠ **不触发析构**：create 的用户引用（refcount=1）始终保留 → 析构回调**不会被调**
+      （NO_DESTRUCTOR_SYNC 下析构异步，§5.2）→ 避免异步回调进差分的不确定性。
+    ⚠ 超释放**严禁**（UB 区，§5.3）—— 本用例只做合法引用计数。⚠ 自清理：图。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    if rc_graph != 0 or not graph.value:
+        _destroy_graph(api, graph)
+        return [err("rc", rc_graph)]
+    create = api.fn("cudaUserObjectCreate",
+                    [ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_void_p,
+                     ctypes.c_uint, ctypes.c_uint], ctypes.c_int)
+    g_retain = api.fn("cudaGraphRetainUserObject",
+                      [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint, ctypes.c_uint],
+                      ctypes.c_int)
+    g_release = api.fn("cudaGraphReleaseUserObject",
+                       [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint], ctypes.c_int)
+    obj = ctypes.c_uint64()
+    try:
+        rc_create = create(ctypes.byref(obj), None, _UserObjectNoopDtor, 1, 1)
+        if rc_create != 0 or not obj.value:
+            return [err("rc", rc_create)]
+        return [
+            err("rc", rc_create),
+            err("rc_retain_null_obj", g_retain(graph, 0, 1, 0)),
+            err("rc_retain_null_graph", g_retain(None, obj, 1, 0)),
+            err("rc_retain_count0", g_retain(graph, obj, 0, 0)),
+            err("rc_retain_flags99", g_retain(graph, obj, 1, 99)),
+            err("rc_graph_retain", g_retain(graph, obj, 1, 0)),
+            err("rc_graph_release", g_release(graph, obj, 1)),
+        ]
+    finally:
+        # 用户引用（refcount=1）保留 → 析构不触发；对象随进程退出释放（有界，隔离子进程内）
+        _destroy_graph(api, graph)
+
+
 CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.version": case_runtime_version,
     "runtime.driver_version": case_runtime_driver_version,
@@ -3898,6 +4680,24 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     # 会段错误 → 依赖 diff_driver 的逐用例子进程隔离（--isolate-prefix）
     "runtime.graph_lifecycle_full_chain": case_graph_lifecycle_full_chain,
     "runtime.graph_get_edges_readback": case_graph_get_edges_readback,
+    # SA-0071 · 差分欠账补齐：E7 纹理/表面（SA-0060）三个反直觉出参 NULL 码 + get-res 透传
+    "runtime.tex_get_res_null_outparam": case_tex_get_res_null_outparam,
+    "runtime.tex_get_texdesc_null_outparam": case_tex_get_texdesc_null_outparam,
+    "runtime.tex_get_surfres_null_outparam": case_tex_get_surfres_null_outparam,
+    "runtime.tex_get_view_null_outparam": case_tex_get_view_null_outparam,
+    # SA-0071 · 库族（SA-0067）：PTX 成功路径 + 错误路径（非图族 → 普通双段）
+    "runtime.lib_ptx_success_path": case_lib_ptx_success_path,
+    "runtime.lib_errors_no_lib": case_lib_errors_no_lib,
+    "runtime.lib_errors_with_lib": case_lib_errors_with_lib,
+    # SA-0071 · 图 A2b（SA-0062）：memset 节点 round-trip + 错误路径（图族 → 隔离）
+    "runtime.graph_a2b_memset_node_roundtrip": case_graph_a2b_memset_node_roundtrip,
+    "runtime.graph_a2b_memset_node_errors": case_graph_a2b_memset_node_errors,
+    # SA-0071 · 图 A3a（SA-0063）：memcpy 节点 round-trip + FromSymbol 错误路径（图族 → 隔离）
+    "runtime.graph_a3a_memcpy_node_roundtrip": case_graph_a3a_memcpy_node_roundtrip,
+    "runtime.graph_a3a_from_symbol_null": case_graph_a3a_from_symbol_null,
+    # SA-0071 · 图 A3d（SA-0066）：退化节点 + user object round-trip（图族 → 隔离）
+    "runtime.graph_a3d_degenerate_node_roundtrip": case_graph_a3d_degenerate_node_roundtrip,
+    "runtime.graph_a3d_user_object_roundtrip": case_graph_a3d_user_object_roundtrip,
 }
 
 
