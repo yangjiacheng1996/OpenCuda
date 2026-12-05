@@ -154,6 +154,23 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | `struct cudaPointerAttributes` 在 **`cuda_runtime_api.h:8397`**（**不在** `driver_types.h`） | 布局靠 `static_assert` 钉死，别按 CUDA 11 的记忆写 |
 
 
+### 4.4 集成冒烟（SA-0058，2026-12-05）的事实
+
+> DoD 第 1 条（「让三大框架跑在 OpenCuda 上」）的**第一次真实检验**。报告：`docs/reports/surface/SA-0058.md`。
+
+| 事实 | 值 |
+| --- | --- |
+| 框架 | **torch 2.14.1+cu130**（已装）；**TF 2.22 实测为 cu12**（`nvidia-cuda-runtime-cu12`）→ soname 不同，**无法纳入 cu13 栈** → 冒烟只覆盖 PyTorch |
+| 冒烟 | 11 步 × 3 栈（官方基线 / 换 cudart / 换四件）**全 OK，零崩溃零错误码**；还原校验三阶段全过 |
+| 自研被走到 | `graph_capture_local_count=3~4`、cublas GEMM 钩子=1、matmul 数值指纹与官方不同 → **不是碰巧全转发** |
+| torch 调用图 | 105 行：**T=68（64.8%）/ W=34 / 非承载=3** |
+| 定种子比对 | RNG 与 D2D 拷贝**逐位一致**；matmul 差**恰好 2 ulp**（相对 1.3e-7）= 自研 fp32 GEMM 累加顺序 → **在 `rtol=1e-5,atol=1e-4` 容差内 → 非缺陷** |
+| 缺陷清单 | **0 个崩溃级**；3 条建议 ISSUE（coverage status 脱节 / 观测钩子盲区 / manifest 陈旧） |
+| PM 后续 | coverage.csv status 53 行已用 SSOT-2 回填；manifest 加固**延后**到在途清零；图族 A1 落树后如需覆盖它要重跑冒烟 |
+
+⚠️ **`local_count=0` ≠ 没走自研**：核心模块（malloc/memcpy/stream）没有计数钩子 →
+判定要走四重证据链（`nm` T/W + `/proc/maps` + 转发日志 + 有钩子的模块）。
+
 ### 4.2 供应商与闸门（2026-12-04 起）
 
 人类已把模型从 **MiniMax** 切到 **`strata/iq3_s`** → **§0.4 的额度闸门不适用**
