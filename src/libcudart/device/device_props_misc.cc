@@ -1,0 +1,690 @@
+// OpenCuda · libcudart · device · 零散设备能力（SA-0047 · 阶段 2 批次 E3m）
+//
+// 任务：T-m7-device-props-misc-and-symbol-lookup · SA-0047
+//
+// 11 个符号：**9 个自研（驱动直通）+ 2 个显式转发**。
+// 设计依据、枚举对照、映射表、已知限制都写在 device_props_misc.h 的头部注释里；
+// 这里只讲**实现**与**实测事实**。
+//
+// ════════════════════════════════════════════════════════════════════════════
+// 一、官方行为实测（2026-12-05 · CUDA 13.0 · RTX 4070 Laptop sm_89 · 单卡 · WSL2）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 用独立探针（dlopen 官方改名副本 libcudart.so.13.real + dlopen 驱动对照）实测，
+// **每个场景独立进程**（AGENTS.md §9.2.1 第 2 条）。探针不是仓库代码。
+// 完整数据表见 docs/reports/surface/SA-0047.md。
+//
+// ── 1.1 校验顺序（**每个符号都测了「两个参数同时非法」**，本项目已因校验顺序
+//         错过 4 次 —— 这次逐个钉死）────────────────────────────────────────
+//
+//   cudaDeviceGetTexture1DLinearMaxWidth:
+//     ① maxWidth==NULL            → 1     （**先于** desc 与 device）
+//     ② desc==NULL                → 1     （**先于** device：dev99+nulldesc → 1）
+//     ③ desc 非法                 → 20    （**先于** device：dev99+baddesc → 20）
+//     ④ device 非法               → 101
+//   cudaDeviceGetGraphMemAttribute / cudaDeviceSetGraphMemAttribute:
+//     ① device 非法               → 101   （**先于** attr 与 value：
+//                                           dev99+attr99+NULL → 101）
+//     ② value==NULL 或 attr 越界  → 1
+//   cudaDeviceGraphMemTrim:        device 非法 → 101（0 / 99 / -1 / INT_MIN 实测）
+//   cudaDeviceGetHostAtomicCapabilities:
+//     ① 指针 NULL / count==0 / count>13 → 1（**先于** device：
+//                                             dev99+capsNULL → 1、dev99+cnt0 → 1）
+//     ② device 非法               → 101
+//   cudaDeviceGetNvSciSyncAttributes:
+//     ① attrList==NULL            → 400   （**先于** device：NULL+dev99 → 400）
+//     ② device 非法               → 101   （**先于** flags：dev99+flags99 → 101）
+//     ③ flags 非 {1,2,3}          → 1
+//     ④ flags ∈ {1,2,3}           → 801   （本机无 NvSci 栈 → NotSupported）
+//   cudaDeviceFlushGPUDirectRDMAWrites:
+//     scope 非 {100,200} 或 target 非 0 → 1；target=0 且 scope∈{100,200} → 801
+//     （本机无 GPUDirect RDMA → NotSupported）
+//   cudaDeviceRegisterAsyncNotification:
+//     callback==NULL → 1（**先于** device：dev99+cbNULL → 1）；device 非法 → 101
+//     ⚠ **出参 callback==NULL → 官方段错误**（实测 EXIT=139；驱动同样段错误）
+//   cudaGetSymbolAddress / cudaGetSymbolSize: 一律 13（InvalidSymbol），
+//     出参**不写**；symbol=NULL / 0x1234 / 普通主机变量地址都安全回 13，**不崩**。
+//
+// ── 1.2 写-读回语义（graph mem，任务书 §七.4）───────────────────────────────
+//   设 4096：attr 0/1/2/3 **全部 rc=1**（runtime 与驱动一致）；
+//   设 0   ：attr 0/2（CURRENT，只读）→ 1；attr 1/3（HIGH 水位）→ **0**。
+//   → 「HIGH 水位只能清零、CURRENT 只读」这条规则**由驱动自己执行** →
+//     我们直接透传，不自己判（少一层可能出错的复刻）。
+//   读回：4 个 attr 在本机全为 0（没有 graph 用过显存）；Get 与驱动逐个相等。
+//
+// ── 1.3 A 组数值一致（任务书 §七.3）──────────────────────────────────────────
+//   纹理宽度：14 组 (kind,bits,通道) 组合，runtime 与驱动**逐个相等**（12 组
+//            成功且都是 1073741824 / 536870912 / 268435456，2 组 3 通道都失败）。
+//   图显存属性：attr 0..3 读回值 runtime == 驱动（都是 0）。
+//   原子能力位图：13 个 op 逐个查，**bitmap diffs = 0 / 13**（本机全 0）。
+//
+// ════════════════════════════════════════════════════════════════════════════
+// 二、⚠️ 任务书 §二.2 的 B 组前提**实测不成立**（本 Agent 独立复核的结论）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 任务书说 flush / register / unregister 这三个「驱动没导出」。**实测**
+// （`nm -D /usr/lib/wsl/lib/libcuda.so.1`）：
+//
+//     cuDeviceFlushGPUDirectRDMAWrites        <MISSING>   ← 名字不对！
+//     cuFlushGPUDirectRDMAWrites              0x...  T    ← **有**（少一个 Device）
+//     cuDeviceRegisterAsyncNotification       0x...  T    ← **有**（同名）
+//     cuDeviceUnregisterAsyncNotification     0x...  T    ← **有**（同名）
+//
+// 而且**语义对等**（逐错误码对照，报告 §四）：
+//   * flush：10/10 同码（含非法 target / 非法 scope）；枚举值两侧逐值相同；
+//   * async 注册/注销：5/5 同码；**且两侧共用同一张登记表** ——
+//     「驱动注册 → 官方注销」回 0、「官方注册 → 驱动注销」回 0（双向验证）；
+//   * 出参 NULL 时**两侧都段错误**（EXIT=139，各自独立进程实测）→ 透传即等价。
+// → 这三个**改成自研（驱动直通）**。详见报告 §三。
+//
+// 只有 cudaGetSymbol{Address,Size} 维持「显式转发」：驱动侧**确实没有**等价物
+// （`cuModuleGetGlobal` 要「模块句柄 + 符号名」，而 runtime 只给一个**地址**；
+//  公开 API 里没有「地址 → 名字」的反查）→ 理由见这两个函数的头注释。
+//
+// ════════════════════════════════════════════════════════════════════════════
+// 三、实现要点
+// ════════════════════════════════════════════════════════════════════════════
+//
+//   * 驱动符号全部 dlsym，缓存一次（构建期不链接 libcuda.so.1，ADR-002）；
+//   * 每个入口先 `EnsureDriverInitialized()`（ISSUE-0001）；
+//   * CUresult → cudaError_t 用 switch 显式列常用码，其余**原样转**
+//     （两套枚举数值刻意对齐；关键几个用 static_assert 钉成编译期事实）；
+//   * 只有两处**必须自己判**（驱动判不出来）：
+//       ① texture 的 desc 校验（驱动没有 desc 概念）；
+//       ② atomic 的 `count > 13`（驱动接受 14，runtime 拒绝 → 实测 DIFF）。
+
+#include <cuda.h>
+#include <cuda_runtime_api.h>
+
+#include <dlfcn.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#include <type_traits>
+
+#include "common/driver_init.h"
+#include "libcudart/device/device_props_misc.h"
+#include "opencuda/opencuda_forward_template.h"
+
+namespace {
+
+// ── 驱动 API 的函数指针类型（自己写，不依赖 cuda.h 的宏）──────────────────
+using CuGetTexture1DLinearMaxWidthFn =
+    CUresult (*)(size_t*, CUarray_format, unsigned, CUdevice);
+using CuGetGraphMemAttributeFn = CUresult (*)(CUdevice, CUgraphMem_attribute, void*);
+using CuSetGraphMemAttributeFn = CUresult (*)(CUdevice, CUgraphMem_attribute, void*);
+using CuGraphMemTrimFn = CUresult (*)(CUdevice);
+using CuGetHostAtomicCapabilitiesFn =
+    CUresult (*)(unsigned int*, const CUatomicOperation*, unsigned, CUdevice);
+using CuGetNvSciSyncAttributesFn = CUresult (*)(void*, CUdevice, int);
+using CuFlushGPUDirectRDMAWritesFn =
+    CUresult (*)(CUflushGPUDirectRDMAWritesTarget, CUflushGPUDirectRDMAWritesScope);
+using CuRegisterAsyncNotificationFn =
+    CUresult (*)(CUdevice, CUasyncCallback, void*, CUasyncCallbackHandle*);
+using CuUnregisterAsyncNotificationFn = CUresult (*)(CUdevice, CUasyncCallbackHandle);
+
+// 驱动 API 的入口集合（全部 dlsym，构建期不链接）。
+struct DriverMiscApi {
+  CuGetTexture1DLinearMaxWidthFn texture_max_width = nullptr;
+  CuGetGraphMemAttributeFn graph_mem_get = nullptr;
+  CuSetGraphMemAttributeFn graph_mem_set = nullptr;
+  CuGraphMemTrimFn graph_mem_trim = nullptr;
+  CuGetHostAtomicCapabilitiesFn host_atomic_caps = nullptr;
+  CuGetNvSciSyncAttributesFn nvsci_attrs = nullptr;
+  CuFlushGPUDirectRDMAWritesFn flush_rdma = nullptr;
+  CuRegisterAsyncNotificationFn register_async = nullptr;
+  CuUnregisterAsyncNotificationFn unregister_async = nullptr;
+};
+
+// dlopen libcuda.so.1（进程内只做一次）。⚠ 用**库名**不是绝对路径（AGENTS.md §8.2）。
+void* DriverHandle() {
+  static void* handle = nullptr;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    handle = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+  }
+  return handle;
+}
+
+// 取驱动 API（进程内只解析一次）。
+//
+// ⚠ **不因某个符号缺失就整体失败**：11 个符号各自只用自己那一个驱动入口，
+//   某一个 dlsym 失败只影响它自己（返回 cudaErrorSymbolNotFound 会让**所有**
+//   符号一起挂，掩盖真实原因）。每个入口自己判空。
+const DriverMiscApi& GetDriverMiscApi() {
+  static DriverMiscApi api;
+  static std::once_flag once;
+  std::call_once(once, []() {
+    void* handle = DriverHandle();
+    if (handle == nullptr) {
+      return;
+    }
+    api.texture_max_width = reinterpret_cast<CuGetTexture1DLinearMaxWidthFn>(
+        dlsym(handle, "cuDeviceGetTexture1DLinearMaxWidth"));
+    api.graph_mem_get = reinterpret_cast<CuGetGraphMemAttributeFn>(
+        dlsym(handle, "cuDeviceGetGraphMemAttribute"));
+    api.graph_mem_set = reinterpret_cast<CuSetGraphMemAttributeFn>(
+        dlsym(handle, "cuDeviceSetGraphMemAttribute"));
+    api.graph_mem_trim =
+        reinterpret_cast<CuGraphMemTrimFn>(dlsym(handle, "cuDeviceGraphMemTrim"));
+    api.host_atomic_caps = reinterpret_cast<CuGetHostAtomicCapabilitiesFn>(
+        dlsym(handle, "cuDeviceGetHostAtomicCapabilities"));
+    api.nvsci_attrs = reinterpret_cast<CuGetNvSciSyncAttributesFn>(
+        dlsym(handle, "cuDeviceGetNvSciSyncAttributes"));
+    // ⚠ 注意名字：驱动侧**没有** "Device" —— 是 cuFlushGPUDirectRDMAWrites。
+    //   任务书 §八.1 写的是 cuDeviceFlushGPUDirectRDMAWrites（实测 <MISSING>）。
+    api.flush_rdma = reinterpret_cast<CuFlushGPUDirectRDMAWritesFn>(
+        dlsym(handle, "cuFlushGPUDirectRDMAWrites"));
+    api.register_async = reinterpret_cast<CuRegisterAsyncNotificationFn>(
+        dlsym(handle, "cuDeviceRegisterAsyncNotification"));
+    api.unregister_async = reinterpret_cast<CuUnregisterAsyncNotificationFn>(
+        dlsym(handle, "cuDeviceUnregisterAsyncNotification"));
+  });
+  return api;
+}
+
+// ── CUresult → cudaError_t ──────────────────────────────────────────────────
+//
+// 驱动的 CUresult 与 runtime 的 cudaError_t 数值上逐个对齐（本批实测同值的：
+// 0 / 1 / 3 / 101 / 400 / 801）。下面用 static_assert 把关键的几个钉成
+// **编译期事实**（换 CUDA 版本时若漂了，编译期报错，而不是运行时静默返回错码）。
+static_assert(static_cast<int>(CUDA_SUCCESS) == static_cast<int>(cudaSuccess),
+              "CUDA_SUCCESS 必须与 cudaSuccess 同值");
+static_assert(static_cast<int>(CUDA_ERROR_INVALID_VALUE) ==
+                  static_cast<int>(cudaErrorInvalidValue),
+              "CUDA_ERROR_INVALID_VALUE 必须与 cudaErrorInvalidValue 同值");
+static_assert(static_cast<int>(CUDA_ERROR_NOT_INITIALIZED) ==
+                  static_cast<int>(cudaErrorInitializationError),
+              "CUDA_ERROR_NOT_INITIALIZED 必须与 cudaErrorInitializationError 同值");
+static_assert(static_cast<int>(CUDA_ERROR_INVALID_DEVICE) ==
+                  static_cast<int>(cudaErrorInvalidDevice),
+              "CUDA_ERROR_INVALID_DEVICE 必须与 cudaErrorInvalidDevice 同值");
+// ⚠ **没有**给 CUDA_ERROR_INVALID_CONTEXT 钉断言：runtime 侧 201 叫
+//   `cudaErrorDeviceUninitialized`（不是 "InvalidContext"）—— 数值巧合相同但
+//   **名字不同**，钉成 static_assert 会误导后人以为两边一一对应。
+//   这一支走下面的 default（原样转数值），结果相同。
+
+cudaError_t ToCudaError(CUresult result) {
+  switch (result) {
+    case CUDA_SUCCESS:
+      return cudaSuccess;
+    case CUDA_ERROR_INVALID_VALUE:
+      return cudaErrorInvalidValue;
+    case CUDA_ERROR_NOT_INITIALIZED:
+      return cudaErrorInitializationError;
+    case CUDA_ERROR_INVALID_DEVICE:
+      return cudaErrorInvalidDevice;
+    default:
+      // 其余码：两套枚举数值刻意对齐 → 原样转（与本批实测一致）。
+      return static_cast<cudaError_t>(static_cast<int>(result));
+  }
+}
+
+// ── 设备号类型 ──────────────────────────────────────────────────────────────
+// runtime 用 int，驱动用 CUdevice（也是 int）→ 同类型。
+static_assert(std::is_same<int, CUdevice>::value, "CUdevice 必须就是 int");
+
+// ── cudaChannelFormatDesc 的 ABI 守卫（抄自 CUDA 13.0 头文件 + 编译器实测）──
+// 与 array_object.cc / runtime_channel_desc.cc 同一组断言（三处独立核对）。
+static_assert(sizeof(cudaChannelFormatDesc) == 20, "cudaChannelFormatDesc 必须 20 字节");
+static_assert(offsetof(cudaChannelFormatDesc, x) == 0, "x 必须在偏移 0");
+static_assert(offsetof(cudaChannelFormatDesc, y) == 4, "y 必须在偏移 4");
+static_assert(offsetof(cudaChannelFormatDesc, z) == 8, "z 必须在偏移 8");
+static_assert(offsetof(cudaChannelFormatDesc, w) == 12, "w 必须在偏移 12");
+static_assert(offsetof(cudaChannelFormatDesc, f) == 16, "f 必须在偏移 16");
+
+// ── cudaDeviceGetTexture1DLinearMaxWidth 的 desc → (format, numChannels) ────
+//
+// 实测规则（报告 §五）：kind ∈ {Signed, Unsigned, Float}；非零通道构成
+// (x,y,z,w) 的前缀且长度 ∈ {1,2,4}；存在通道位数全相等；位数 ∈ {8,16,32}，
+// Float 只允许 {16,32}。不满足 → 调用方回 cudaErrorInvalidChannelDescriptor。
+//
+// 返回 false = desc 非法（官方回 20）。**不**在这里回错误码 —— 让调用方决定。
+bool MapChannelDescToDriver(const cudaChannelFormatDesc& desc, CUarray_format* format,
+                            unsigned* num_channels) {
+  // ① 数非零通道；非零通道必须构成前缀（x 起、连续）。
+  const int bits[4] = {desc.x, desc.y, desc.z, desc.w};
+  int count = 0;
+  bool seen_zero = false;
+  for (int i = 0; i < 4; ++i) {
+    if (bits[i] == 0) {
+      seen_zero = true;
+    } else if (seen_zero) {
+      // 前面已经出现过 0，后面又出现非零 → 不是前缀（实测 {8,0,0,8} → 20）。
+      return false;
+    } else {
+      ++count;
+    }
+  }
+  // ② 通道数只能 1 / 2 / 4（**3 不行** —— 驱动的 CU_AD_FORMAT_*X1/X2/X4
+  //    没有 X3；实测 3 通道官方回 20 而驱动回 1，所以必须我们自己挡）。
+  if (count != 1 && count != 2 && count != 4) {
+    return false;
+  }
+  // ③ 存在的通道位数必须全相等，且必须为正。
+  const int first = bits[0];
+  if (first <= 0) {
+    return false;
+  }
+  for (int i = 1; i < count; ++i) {
+    if (bits[i] != first) {
+      return false;
+    }
+  }
+  // ④ kind + 位数 → CUarray_format。
+  //    ⚠ kind 只认 {Signed(0), Unsigned(1), Float(2)}；None(3) 与各种
+  //      Normalized / NV12（4..17）**一律判非法** —— 官方对它们的实测行为
+  //      与 kind 名字错位（报告 §五「已知限制」），本实现不照抄那个错位表。
+  switch (static_cast<int>(desc.f)) {
+    case 0:  // cudaChannelFormatKindSigned
+      if (first == 8) *format = CU_AD_FORMAT_SIGNED_INT8;
+      else if (first == 16) *format = CU_AD_FORMAT_SIGNED_INT16;
+      else if (first == 32) *format = CU_AD_FORMAT_SIGNED_INT32;
+      else return false;
+      break;
+    case 1:  // cudaChannelFormatKindUnsigned
+      if (first == 8) *format = CU_AD_FORMAT_UNSIGNED_INT8;
+      else if (first == 16) *format = CU_AD_FORMAT_UNSIGNED_INT16;
+      else if (first == 32) *format = CU_AD_FORMAT_UNSIGNED_INT32;
+      else return false;
+      break;
+    case 2:  // cudaChannelFormatKindFloat
+      // 8 位浮点无意义 → 官方回 20（实测 kind=2/bits=8 全组合都是 20）。
+      if (first == 16) *format = CU_AD_FORMAT_HALF;
+      else if (first == 32) *format = CU_AD_FORMAT_FLOAT;
+      else return false;
+      break;
+    default:
+      return false;
+  }
+  *num_channels = static_cast<unsigned>(count);
+  return true;
+}
+
+// ── 观测钩子的计数 ──────────────────────────────────────────────────────────
+std::atomic<uint64_t>& LocalCallCounter() {
+  static std::atomic<uint64_t>* counter = new std::atomic<uint64_t>(0);
+  return *counter;
+}
+
+void CountLocal() {
+  LocalCallCounter().fetch_add(1, std::memory_order_relaxed);
+}
+
+}  // namespace
+
+extern "C" uint64_t opencuda_cudart_device_props_misc_local_count() {
+  return LocalCallCounter().load(std::memory_order_relaxed);
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 1：cudaDeviceGetTexture1DLinearMaxWidth —— 自研（驱动直通 + 自校验）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 校验顺序（实测，§一.1）：maxWidth NULL → 1；desc NULL → 1；desc 非法 → 20；
+// device 非法 → 101（由驱动回）。
+//
+// ⚠ 签名写在一行（gen_forwarders.py 的行扫描要认出它是「已实现的强定义」）。
+extern "C" cudaError_t cudaDeviceGetTexture1DLinearMaxWidth(size_t* maxWidthInElements, const struct cudaChannelFormatDesc* fmtDesc, int device) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceGetTexture1DLinearMaxWidth);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  // ① 出参先判（实测：两个都 NULL 时回 1，且**不写**出参）。
+  if (maxWidthInElements == nullptr) {
+    return cudaErrorInvalidValue;
+  }
+  // ② desc 再判（实测：desc NULL + device 非法 → 1，不是 101）。
+  if (fmtDesc == nullptr) {
+    return cudaErrorInvalidValue;
+  }
+  // ③ desc 合法性 + 映射（**必须自己判**：驱动没有 desc 概念，且对 3 通道 /
+  //    全 0 等组合给出的码与官方不同 —— §一 / 报告 §五）。
+  CUarray_format format = CU_AD_FORMAT_UNSIGNED_INT8;
+  unsigned num_channels = 1;
+  if (!MapChannelDescToDriver(*fmtDesc, &format, &num_channels)) {
+    return cudaErrorInvalidChannelDescriptor;
+  }
+  // ④ 交给驱动（device 非法由驱动回 101）。
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.texture_max_width == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  return ToCudaError(
+      api.texture_max_width(maxWidthInElements, format, num_channels, device));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 2：cudaDeviceGetGraphMemAttribute —— 自研（驱动直通，纯透传）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 逐错误码对照 7/7 一致（报告 §四）：device 非法 → 101（**先于** attr/value）；
+// value NULL 或 attr 越界 → 1；正常 → 0 且读回值与驱动逐个相等。
+// → **不在我们这侧加任何自己的校验**（加了反而可能不一致）。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaDeviceGetGraphMemAttribute(int device, enum cudaGraphMemAttributeType attr, void* value) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceGetGraphMemAttribute);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.graph_mem_get == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  // 枚举值逐值相同（static_assert 见下）→ 直接透传。
+  return ToCudaError(api.graph_mem_get(device, static_cast<CUgraphMem_attribute>(attr), value));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 3：cudaDeviceSetGraphMemAttribute —— 自研（驱动直通，纯透传）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 「CURRENT 只读 / HIGH 只能清零」这条规则**由驱动执行**（实测：设 4096 四个
+// attr 全 1；设 0 时 attr 0/2 → 1、attr 1/3 → 0；runtime 与驱动逐项相同）
+// → 我们不自己判，少一层可能出错的复刻。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaDeviceSetGraphMemAttribute(int device, enum cudaGraphMemAttributeType attr, void* value) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceSetGraphMemAttribute);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.graph_mem_set == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  return ToCudaError(api.graph_mem_set(device, static_cast<CUgraphMem_attribute>(attr), value));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 4：cudaDeviceGraphMemTrim —— 自研（驱动直通，纯透传）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 实测：device 0 → 0；99 / -1 / INT_MIN → 101。runtime 与驱动逐项相同。
+// 本机没有 graph 显存残留 → trim 前后 RESERVED_MEM_CURRENT 都是 0（**无法**
+// 观测「trim 真的释放了东西」；已写进报告的已知限制）。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaDeviceGraphMemTrim(int device) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceGraphMemTrim);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.graph_mem_trim == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  return ToCudaError(api.graph_mem_trim(device));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 5：cudaDeviceGetHostAtomicCapabilities —— 自研（驱动直通 + count 上限）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ⚠ **唯一必须自己判的一处**：`count > 13`。实测 count=14 时官方回 1、
+//   驱动回 **0**（DIFF）→ 驱动接受越界的 op 数组，runtime 不接受。
+//   13 = CU_ATOMIC_OPERATION_MAX（cuda.h 实测）。
+//   其余 12 格逐错误码一致（报告 §四）：指针 NULL / count==0 → 1（**先于**
+//   device）；device 非法 → 101；op 数组里有非法枚举 → 1（驱动也回 1）。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaDeviceGetHostAtomicCapabilities(unsigned int* capabilities, const enum cudaAtomicOperation* operations, unsigned int count, int device) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceGetHostAtomicCapabilities);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.host_atomic_caps == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  // ① 指针 / count 校验（**先于** device：实测 dev99+capsNULL → 1）。
+  //    count == 0 也判非法（实测：ptrs ok + cnt0 → 1）。
+  if (capabilities == nullptr || operations == nullptr || count == 0) {
+    return cudaErrorInvalidValue;
+  }
+  // ② count 上限：驱动不设上限（回 0），runtime 设 → 我们自己挡。
+  if (count > static_cast<unsigned int>(CU_ATOMIC_OPERATION_MAX)) {
+    return cudaErrorInvalidValue;
+  }
+  // ③ 交给驱动（device 非法由驱动回 101；op 数组里的非法枚举由驱动回 1）。
+  return ToCudaError(api.host_atomic_caps(
+      capabilities, reinterpret_cast<const CUatomicOperation*>(operations), count, device));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 6：cudaDeviceGetNvSciSyncAttributes —— 自研（驱动直通，纯透传）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 逐错误码对照 11/11 一致（报告 §四）：attrList NULL → 400（**先于** device）；
+// device 非法 → 101（**先于** flags）；flags ∉ {1,2,3} → 1；flags ∈ {1,2,3}
+// → 801（本机无 NvSci 栈 → NotSupported）。
+// ⚠ 本机**没有 NvSci 栈** → 只能测到「不支持」这一支；有 NvSci 的机器上
+//   官方会真的填属性，我们透传驱动 → 行为仍由驱动决定（一致）。已写进报告。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaDeviceGetNvSciSyncAttributes(void* nvSciSyncAttrList, int device, int flags) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceGetNvSciSyncAttributes);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.nvsci_attrs == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  return ToCudaError(api.nvsci_attrs(nvSciSyncAttrList, device, flags));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 7：cudaDeviceFlushGPUDirectRDMAWrites —— 自研（驱动直通）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ⚠️ **任务书把它归进「驱动没导出」—— 实测不成立**（§二）：驱动导出的是
+//   `cuFlushGPUDirectRDMAWrites`（**少一个 "Device"**），名字不同但语义对等：
+//   10/10 逐错误码一致（含非法 target / 非法 scope）；枚举值两侧逐值相同
+//   （target 0 / scope 100 / 200）。
+//
+// 本机无 GPUDirect RDMA → target=0 且 scope∈{100,200} 时两侧都回 801
+// （NotSupported）；scope 或 target 非法时两侧都回 1。
+// ⚠ **已知限制**：有 GPUDirect RDMA 的机器上「真的 flush」这一支本机测不到；
+//   我们透传驱动 → 行为由驱动决定，与官方同源。已写进报告。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaDeviceFlushGPUDirectRDMAWrites(enum cudaFlushGPUDirectRDMAWritesTarget target, enum cudaFlushGPUDirectRDMAWritesScope scope) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceFlushGPUDirectRDMAWrites);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.flush_rdma == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  // 枚举值逐值相同 → 直接透传（scope 100/200、target 0 两侧一致）。
+  return ToCudaError(api.flush_rdma(static_cast<CUflushGPUDirectRDMAWritesTarget>(target),
+                                    static_cast<CUflushGPUDirectRDMAWritesScope>(scope)));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 8：cudaDeviceRegisterAsyncNotification —— 自研（驱动直通）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ⚠️ **任务书的前提（「驱动没导出 + 依赖 runtime 内部回调登记表」）实测不成立**：
+//
+//   ① 驱动**有**同名导出 `cuDeviceRegisterAsyncNotification`（cuda.h:9133，
+//      `nm -D` 显示 T）；
+//   ② **两侧共用同一张登记表** —— 双向实测：
+//        「驱动注册 → 官方 runtime 注销」→ 0
+//        「官方 runtime 注册 → 驱动注销」→ 0
+//      → runtime 的这个函数就是驱动的薄封装，**没有**自己的第二张表；
+//   ③ 回调结构体 **ABI 相同**：sizeof(CUasyncNotificationInfo) ==
+//      sizeof(cudaAsyncNotificationInfo_t) == 16，布局都是
+//      {type; union { struct { unsigned long long bytesOverBudget; } overBudget; }}；
+//      句柄都是 8 字节不透明指针 → 透传回调指针是安全的；
+//   ④ 逐错误码对照 5/5 一致（callback NULL → 1，**先于** device；
+//      device 非法 → 101；两者同时非法 → 1）。
+//
+// ⚠ **出参 callback == NULL 时官方段错误**（实测 EXIT=139）—— 驱动**同样**
+//   段错误（各自独立进程实测）→ 透传即等价。这条路径**不进单测**
+//   （AGENTS.md §9.2.1 第 3 条：官方会段错误的路径不进差分/单测）。
+//
+// ⚠ **已知限制**：「回调真的被触发」需要「进程超出设备显存预算」才会发生，
+//   本机造不出这个条件 → 只验到注册/注销的句柄语义，没验到回调投递。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaDeviceRegisterAsyncNotification(int device, cudaAsyncCallback callbackFunc, void* userData, cudaAsyncCallbackHandle_t* callback) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceRegisterAsyncNotification);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.register_async == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  // 回调指针与句柄都是 ABI 相同的（②③）→ 原样透传。
+  // ⚠ 出参 NULL 时驱动会段错误 —— 与官方一致，**不**替它挡（挡了就不等价了）。
+  return ToCudaError(api.register_async(
+      device, reinterpret_cast<CUasyncCallback>(callbackFunc), userData,
+      reinterpret_cast<CUasyncCallbackHandle*>(callback)));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 9：cudaDeviceUnregisterAsyncNotification —— 自研（驱动直通）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 与入口 8 同一张登记表（②双向实测）→ 同一套判据。
+// 实测：handle NULL → 1（device 0 与 99 都是 1）。
+// ⚠ 注销一个**已注销过**的句柄 → 官方段错误（实测 EXIT=139）→ 不进单测。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaDeviceUnregisterAsyncNotification(int device, cudaAsyncCallbackHandle_t callback) {
+  OPENCUDA_RECORD_LOCAL(cudaDeviceUnregisterAsyncNotification);
+  CountLocal();
+
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  const DriverMiscApi& api = GetDriverMiscApi();
+  if (api.unregister_async == nullptr) {
+    return cudaErrorSymbolNotFound;
+  }
+  return ToCudaError(api.unregister_async(
+      device, reinterpret_cast<CUasyncCallbackHandle>(callback)));
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 10：cudaGetSymbolAddress —— **显式转发**（不能自研）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// ── 为什么这个符号**不能自研**（复核了 SA-0050 / SA-0043 的 B 组结论）────────
+//
+//   `symbol` 是**主机侧的 device-global 变量桩地址**（nvcc 生成的 host stub 给）。
+//   要回答「这个地址对应哪块设备显存、多大」，必须把「主机桩地址 → 设备全局
+//   地址 + 大小」翻译出来，而这张表由 runtime **内部**的 fat binary 注册机制
+//   建立：`__cudaRegisterFatBinary` / `__cudaRegisterFatBinaryEnd` /
+//   `__cudaRegisterVar`（声明在内部头 crt/host_runtime.h，程序启动时由 host
+//   stub 调用）。
+//
+//   三条路逐条判定，**全部走不通**（与 SA-0043 §三同一结论，本批重新核过）：
+//     ① 复刻注册表 → ❌ 等于复刻 runtime 内部记账；注册时机 / 句柄归属 /
+//        多模块共存任何一处对不上都是「静默改变行为」→ 比转发更糟
+//        （AGENTS.md §3.4 第 5 条）；
+//     ② 驱动侧反查 → ❌ `cuModuleGetGlobal` 需要「**模块句柄 + 符号名**」，
+//        而 runtime 只给一个**地址**；公开 API 里**没有**「地址 → 名字」的反查，
+//        模块句柄是 runtime 内部的 fat-binary 句柄，不公开；
+//     ③ 用 cudaGetSymbolAddress 自己解 → ❌ 它自己也要先有注册表（同①）。
+//
+//   ⚠ **驱动导出表里确实没有等价物**（本批独立复核，`nm -D`）：
+//     与「主机符号地址 → 设备地址」相关的驱动入口只有 cuModuleGetGlobal，
+//     它要模块句柄；没有任何 `cu*GetGlobal*ByAddress` 之类的反查。
+//
+//   → **结论：不能自研，显式转发**。形态 = **强定义（T）+ 实现体 = 转发**
+//     （与 cudaMemcpyToSymbol / SA-0046 的 cudaChooseDevice 同形），
+//     **不是**自动弱桩 —— 强定义让我们能把「为什么只转发」留在头注释里。
+//
+// ── 实测（官方，每场景独立进程）────────────────────────────────────────────
+//   devPtr=NULL, symbol=NULL      → 13（InvalidSymbol）
+//   &p, symbol=NULL               → 13，**不写** p
+//   NULL, &host_var               → 13
+//   &p, symbol=0x1234             → 13，p 保持 0x1234
+//   &p, symbol=&host_var（普通主机变量）→ 13，p 保持 0x1234
+//   → **全部安全回 13，不段错误**（与 SA-0034 / SA-0043 同一行为）→ 可进单测。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaGetSymbolAddress(void** devPtr, const void* symbol) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  return OPENCUDA_FORWARD_CUDA(cudaGetSymbolAddress, devPtr, symbol);
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// 公开入口 11：cudaGetSymbolSize —— **显式转发**（不能自研）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 与入口 10 **同一个依赖**（同一张 fat binary 登记表里的「大小」字段）→
+// 同一套理由（见上），不重复展开。
+//
+// 实测（官方）：size=NULL / symbol=NULL / symbol=0x1234 / symbol=&host_var
+//   → 全部 13，出参**不写**（预填 12345 调用后仍是 12345）→ 不段错误，可进单测。
+//
+// ⚠ 签名写在一行。
+extern "C" cudaError_t cudaGetSymbolSize(size_t* size, const void* symbol) {
+  if (!::opencuda::common::EnsureDriverInitialized()) {
+    return cudaErrorInitializationError;
+  }
+  return OPENCUDA_FORWARD_CUDA(cudaGetSymbolSize, size, symbol);
+}
+
+// ── 枚举值对照的编译期钉死（换 CUDA 版本若漂了，编译期就报错）──────────────
+// runtime 枚举 vs 驱动枚举，逐值相同（本批实测同码；这里把数值也钉死）。
+static_assert(static_cast<int>(cudaGraphMemAttrUsedMemCurrent) ==
+                  static_cast<int>(CU_GRAPH_MEM_ATTR_USED_MEM_CURRENT),
+              "cudaGraphMemAttrUsedMemCurrent 必须 == CU_GRAPH_MEM_ATTR_USED_MEM_CURRENT");
+static_assert(static_cast<int>(cudaGraphMemAttrUsedMemHigh) ==
+                  static_cast<int>(CU_GRAPH_MEM_ATTR_USED_MEM_HIGH),
+              "cudaGraphMemAttrUsedMemHigh 必须 == CU_GRAPH_MEM_ATTR_USED_MEM_HIGH");
+static_assert(static_cast<int>(cudaGraphMemAttrReservedMemCurrent) ==
+                  static_cast<int>(CU_GRAPH_MEM_ATTR_RESERVED_MEM_CURRENT),
+              "cudaGraphMemAttrReservedMemCurrent 必须 == CU_GRAPH_MEM_ATTR_RESERVED_MEM_CURRENT");
+static_assert(static_cast<int>(cudaGraphMemAttrReservedMemHigh) ==
+                  static_cast<int>(CU_GRAPH_MEM_ATTR_RESERVED_MEM_HIGH),
+              "cudaGraphMemAttrReservedMemHigh 必须 == CU_GRAPH_MEM_ATTR_RESERVED_MEM_HIGH");
+static_assert(static_cast<int>(cudaFlushGPUDirectRDMAWritesTargetCurrentDevice) ==
+                  static_cast<int>(CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TARGET_CURRENT_CTX),
+              "flush target 必须同值");
+static_assert(static_cast<int>(cudaFlushGPUDirectRDMAWritesToOwner) ==
+                  static_cast<int>(CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TO_OWNER),
+              "flush scope TO_OWNER 必须同值");
+static_assert(static_cast<int>(cudaFlushGPUDirectRDMAWritesToAllDevices) ==
+                  static_cast<int>(CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TO_ALL_DEVICES),
+              "flush scope TO_ALL_DEVICES 必须同值");
+static_assert(static_cast<int>(cudaAtomicOperationIntegerAdd) ==
+                  static_cast<int>(CU_ATOMIC_OPERATION_INTEGER_ADD),
+              "atomic op 起始值必须同值");
+static_assert(static_cast<int>(cudaAtomicOperationFloatMax) ==
+                  static_cast<int>(CU_ATOMIC_OPERATION_FLOAT_MAX),
+              "atomic op 末值必须同值");
+static_assert(static_cast<int>(CU_ATOMIC_OPERATION_MAX) == 13,
+              "CU_ATOMIC_OPERATION_MAX 必须是 13（count 上限的依据）");
+static_assert(static_cast<int>(cudaNvSciSyncAttrSignal) == 1, "cudaNvSciSyncAttrSignal 必须是 1");
+static_assert(static_cast<int>(cudaNvSciSyncAttrWait) == 2, "cudaNvSciSyncAttrWait 必须是 2");

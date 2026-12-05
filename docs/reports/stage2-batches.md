@@ -80,6 +80,9 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | 20 | **符号带版本后缀，检查脚本要允许 `@@libcudart.so.13`** | 用 `nm -D --defined-only \| grep -E " [TtWw] ${s}$"` 会**全部误报缺失**（PM 栽过）→ 正确模式 `grep -E " [TtWw] ${s}(@|$)"` |
 | 21 | **行数一律用 WSL 的 `wc -l`** | PowerShell 的 `Get-Content \| Measure-Object -Line` 与 `wc -l` 差过 **257 行**（779 vs 1036）→ 交付说明里的行数别用 PowerShell 数 |
 | 22 | **ctypes/typedef **少传一个参数** = 垃圾参数 = rc=1 假象**（2026-12-05，SA-0045 发现、PM 复核确认） | `cudaMallocManaged` 官方是 **3 参**、`cudaMallocArray` 是 **5 参**；探针/单测的 typedef 少一个 → 第 N 参是栈上垃圾 → **返回码全错**，进而得出「机器不支持某能力」的**错误结论**（第 19 条坑就是这么来的）。→ **核签名要数参数个数**，与 `cuda_runtime_api.h` 逐一对；「机器不支持 X」这种结论**必须先排除 ABI 假象**才能写进台账 |
+| 23 | **PM 写的驱动导出表也会错**（第 6 次「记录不可全信」） | `cuDeviceFlushGPUDirectRDMAWrites` **不存在**，但 **`cuFlushGPUDirectRDMAWrites` 存在**（少一个 `Device`）；`cuDeviceRegister/UnregisterAsyncNotification` **存在**。→ **dlsym 前逐字核导出表**；实现里**每个驱动入口单独判空**（猜名字会静默拿到 `nullptr`） |
+| 24 | **「驱动比 runtime 宽」的地方，透传会露馅** | `count > 13`：官方 **1** / 驱动 **0**；texture 的 desc 校验：驱动没有 desc 概念（3 通道 → 驱动 1 / 官方 20；全 0 desc → 驱动 **0** / 官方 20）→ **必须自挡**。且**校验顺序在不同符号上相反**（graph mem 是 device 先判；texture/atomic/NvSci/async 是指针·desc·callback 先判）→ **不能套同一模板** |
+| 25 | **`EXPECT_EQ(f(), g())` 里不要放有副作用的调用** | 「对同一句柄注销第二次」官方与驱动**都段错误**；SA-0047 在两个 `EXPECT_EQ` 里各调了一次注销 → 第二次崩。→ **先存变量再比较** |
 
 ## 4. 剩余的 `W` 按族分布（批次 E/F 排期用）
 
@@ -145,7 +148,7 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | `cuCtxGetLimit(size_t*, CUlimit)` 与 `cuCtxSetLimit(CUlimit, size_t)` **参数顺序相反** | 抄错就是静默错位 → 单测要覆盖 |
 | `CUlimit` 有 **10** 个成员（`0x00..0x09` + `CU_LIMIT_MAX`），**`cudaLimit` 只有 7 个**（`0x00..0x06`），且 `0x07/0x08/0x09`（`SHMEM_SIZE` / `CIG_ENABLED` / `CIG_SHMEM_FALLBACK_ENABLED`）**只能查不能设** | 越界与「只读 limit 去 set」的返回码必须实测 |
 | **没有** `cuChooseDevice` | `cudaChooseDevice` 只能**自己按 `cudaDeviceProp` 比较** → 必须与 `cudaGetDeviceProperties` **同批**做 |
-| **没有** `cuDeviceFlushGPUDirectRDMAWrites`、**没有** `cuDeviceRegister/UnregisterAsyncNotification` | 只能**显式转发 + 记录原因**（AGENTS.md §3.4 第 5 条） |
+| ~~没有 `cuDeviceFlushGPUDirectRDMAWrites`、没有 `cuDeviceRegister/UnregisterAsyncNotification`~~ → **⚠️ 已推翻（2026-12-05，SA-0047 实测 + PM 复核）**：驱动导出的是 **`cuFlushGPUDirectRDMAWrites`**（**少一个 `Device`**）、**`cuDeviceRegisterAsyncNotification` / `cuDeviceUnregisterAsyncNotification` 都有** | → E3m 实际是 **9 自研 + 2 转发**（不是任务书写的 6+5）；只有 `cudaGetSymbol{Address,Size}` 维持转发（驱动确实没有等价物）。**教训：PM 写的导出表也要逐字核 —— 猜名字 `dlsym` 会静默拿到 `nullptr`** |
 | `cuDeviceGetProperties` 存在但 **`__CUDA_DEPRECATED`** 且填的是老结构 `CUdevprop` | **不能**用它做 `cudaGetDeviceProperties` → 主路径是 **`cuDeviceGetAttribute`**（`cuda.h` 里 265 个 `CU_DEVICE_ATTRIBUTE_*`）+ `cuDeviceGetUuid_v2` + `cuDeviceGetName` |
 | `struct cudaPointerAttributes` 在 **`cuda_runtime_api.h:8397`**（**不在** `driver_types.h`） | 布局靠 `static_assert` 钉死，别按 CUDA 11 的记忆写 |
 
