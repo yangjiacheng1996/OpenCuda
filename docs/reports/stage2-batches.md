@@ -74,6 +74,11 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | 15 | **IPC 句柄内容是实现定义的** | 句柄是 64 字节不透明数组，但内容含 UUID / 随机量 → 官方 vs 我们的句柄字节**必然不同** → "
 只能比**行为**（能开/能关）与长度 |
 | 16 | **`cudaStreamAttachMemAsync` 只挂**托管内存** | 实测：托管内存 → 0；设备 / 固定页宿主 / 可分页宿主内存 → **1** |
+| 17 | **排队（耗时）判据对「异步」符号根本不适用**（SA-0050 更正） | 「基名被 legacy 自旋拖住、`_ptsz` 不被拖住」这条判据只对**同步** API 成立；`cudaMallocAsync` / `cudaMemset*Async` / `cudaMemcpy*Async` **入队即返回**，mempool 首次分配那 ~12–28 ms 是**池/VA 初始化**。误读方法 = 拿「冷启动 vs 热」的差当排队语义的差。**判别 = 预热后再测**；替代判据 = **落点判据**（大操作后 `cudaStreamQuery(per-thread)`：`_ptsz`(0) → **600**，基名(0) → **0**）+ **计数钩子** + **与官方逐项同码** |
+| 18 | **`cudaStreamQuery` 对 legacy 是上下文全局的、对 per-thread 是流局部的** | 实测：per-thread 上有活 → `query(legacy)` 也回 **600**；legacy 上有活 → `query(per-thread)` 仍 **0** → 落点判据**只能查 per-thread**，不能拿 legacy 的查询当反证 |
+| 19 | **本机（WSL2 + RTX 4070 Laptop）分配不了托管内存** | runtime `cudaMallocManaged` → **rc=1 `invalid argument`**（4096 与 1 MiB 都失败）；属性 `MANAGED_MEMORY(83)=1` 但 `CONCURRENT_MANAGED_ACCESS(89)=0`、`PAGEABLE_MEMORY_ACCESS(88)=0`、`DIRECT_MANAGED_MEM_ACCESS_FROM_HOST(101)=0` → **UVM 的行为验证（预取/建议是否真生效）在本机做不了**，只能验返回码；测试要写成「有 UVM 自动生效、无 UVM 自动 SKIP」 |
+| 20 | **符号带版本后缀，检查脚本要允许 `@@libcudart.so.13`** | 用 `nm -D --defined-only \| grep -E " [TtWw] ${s}$"` 会**全部误报缺失**（PM 栽过）→ 正确模式 `grep -E " [TtWw] ${s}(@|$)"` |
+| 21 | **行数一律用 WSL 的 `wc -l`** | PowerShell 的 `Get-Content \| Measure-Object -Line` 与 `wc -l` 差过 **257 行**（779 vs 1036）→ 交付说明里的行数别用 PowerShell 数 |
 
 ## 4. 剩余的 `W` 按族分布（批次 E/F 排期用）
 
