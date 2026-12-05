@@ -3480,6 +3480,213 @@ def case_graph_add_empty_node_null_graph(api: Api):
                  ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t])
     return [err("rc", fn(ctypes.byref(out), None, None, ctypes.c_size_t(0)))]
 
+
+class _GraphEdgeData(ctypes.Structure):
+    """cudaGraphEdgeData（官方 driver_types.h：三个 unsigned char，无填充）。"""
+
+    _fields_ = [
+        ("from_port", ctypes.c_ubyte),
+        ("to_port", ctypes.c_ubyte),
+        ("type", ctypes.c_ubyte),
+    ]
+
+
+def case_graph_lifecycle_full_chain(api: Api) -> List[Tuple[str, str, Any]]:
+    """**全生命周期链**（ISSUE-0007 的精确序列，端到端差分）。
+
+    Create → AddEmptyNode×2 → AddDependencies → Instantiate → Launch → Sync
+    → ExecDestroy → Destroy，逐段期望 **0**（与单测
+    ``GraphLifecycle.FullChainMatchesOfficial`` 的两侧实测一致）。
+
+    ⚠️ 这个序列在**旧的双段模式**下会段错误（同一进程跑两遍 → rc=139，
+      与加载哪个库无关）→ 必须由 harness 的**逐用例子进程隔离**模式执行
+      （SA-0068 的修复点）。
+    ⚠️ **自清理**：执行图 / 图 / 流全部释放；**拆除前必须 Sync**
+      （未同步的异步入队会污染后续用例 —— SA-0056 的坑）。
+    """
+    api.clear_last_error()
+    graph = ctypes.c_void_p()
+    exec_graph = ctypes.c_void_p()
+    stream = ctypes.c_void_p()
+    results: List[Tuple[str, str, Any]] = []
+    destroy_exec = api.fn("cudaGraphExecDestroy", [ctypes.c_void_p], ctypes.c_int)
+    destroy_graph = api.fn("cudaGraphDestroy", [ctypes.c_void_p], ctypes.c_int)
+    destroy_stream = api.fn("cudaStreamDestroy", [ctypes.c_void_p], ctypes.c_int)
+    try:
+        create = api.fn("cudaGraphCreate",
+                        [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint], ctypes.c_int)
+        add_empty = api.fn("cudaGraphAddEmptyNode",
+                           [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                            ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t], ctypes.c_int)
+        add_deps = api.fn("cudaGraphAddDependencies",
+                          [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                           ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_size_t],
+                          ctypes.c_int)
+        inst = api.fn("cudaGraphInstantiate",
+                      [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint64],
+                      ctypes.c_int)
+        launch = api.fn("cudaGraphLaunch", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+        sync = api.fn("cudaStreamSynchronize", [ctypes.c_void_p], ctypes.c_int)
+
+        rc_create = create(ctypes.byref(graph), ctypes.c_uint(0))
+        results.append(err("rc_create", rc_create))
+        results.append(num("graph_created", 1 if graph.value else 0))
+        if rc_create != 0 or not graph.value:
+            return results
+
+        a = ctypes.c_void_p()
+        b = ctypes.c_void_p()
+        rc_add1 = add_empty(ctypes.byref(a), graph, None, ctypes.c_size_t(0))
+        rc_add2 = add_empty(ctypes.byref(b), graph, None, ctypes.c_size_t(0))
+        results.append(err("rc_add1", rc_add1))
+        results.append(err("rc_add2", rc_add2))
+        if rc_add1 != 0 or rc_add2 != 0:
+            return results
+
+        rc_deps = add_deps(graph, ctypes.byref(a), ctypes.byref(b), None, ctypes.c_size_t(1))
+        results.append(err("rc_add_deps", rc_deps))
+        if rc_deps != 0:
+            return results
+
+        rc_inst = inst(ctypes.byref(exec_graph), graph, ctypes.c_uint64(0))
+        results.append(err("rc_instantiate", rc_inst))
+        results.append(num("exec_created", 1 if exec_graph.value else 0))
+        if rc_inst != 0 or not exec_graph.value:
+            return results
+
+        rc_stream = api.cudaStreamCreate()(ctypes.byref(stream))
+        results.append(err("rc_stream_create", rc_stream))
+        if rc_stream != 0:
+            return results
+
+        rc_launch = launch(exec_graph, stream)
+        results.append(err("rc_launch", rc_launch))
+        # 拆除前必须同步（§9.2.1 第 2 条：会改状态的用例必须自清理）
+        rc_sync = sync(stream)
+        results.append(err("rc_sync", rc_sync))
+
+        rc_exec_destroy = destroy_exec(exec_graph)
+        results.append(err("rc_exec_destroy", rc_exec_destroy))
+        exec_graph = ctypes.c_void_p()  # 已释放 → 置空，防 finally 二次释放
+        rc_destroy = destroy_graph(graph)
+        results.append(err("rc_destroy", rc_destroy))
+        graph = ctypes.c_void_p()
+        return results
+    finally:
+        if exec_graph.value:
+            destroy_exec(exec_graph)
+        if graph.value:
+            destroy_graph(graph)
+        if stream.value:
+            destroy_stream(stream)
+
+
+def case_graph_get_edges_readback(api: Api) -> List[Tuple[str, str, Any]]:
+    """**边 / 拓扑读回**：构造一条 2 节点 1 边的图，逐项读回。
+
+    Create → AddEmptyNode×2 → AddDependencies →
+    GetEdges（先数量 → 再内容，边数据预置 0xFF 哨兵）→
+    GetRootNodes → GetDependencies(b) → GetDependentNodes(a)。
+
+    期望值与单测 ``GraphLifecycle.FullChainMatchesOfficial`` 的实测一致：
+    num_edges=1、边数据被官方**覆写为全零**（默认边）、num_roots=1、
+    num_deps=1、num_dependents=1、from/to 与构造时的节点句柄一致。
+    ⚠️ **自清理**：图释放（节点随图释放）。
+    """
+    api.clear_last_error()
+    graph = ctypes.c_void_p()
+    results: List[Tuple[str, str, Any]] = []
+    destroy_graph = api.fn("cudaGraphDestroy", [ctypes.c_void_p], ctypes.c_int)
+    try:
+        create = api.fn("cudaGraphCreate",
+                        [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint], ctypes.c_int)
+        add_empty = api.fn("cudaGraphAddEmptyNode",
+                           [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                            ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t], ctypes.c_int)
+        add_deps = api.fn("cudaGraphAddDependencies",
+                          [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                           ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_size_t],
+                          ctypes.c_int)
+        get_edges = api.fn("cudaGraphGetEdges",
+                           [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                            ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)], ctypes.c_int)
+        get_roots = api.fn("cudaGraphGetRootNodes",
+                           [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)],
+                           ctypes.c_int)
+        node_deps = api.fn("cudaGraphNodeGetDependencies",
+                           [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                            ctypes.POINTER(ctypes.c_size_t)], ctypes.c_int)
+        node_dependents = api.fn("cudaGraphNodeGetDependentNodes",
+                                 [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                  ctypes.POINTER(ctypes.c_size_t)], ctypes.c_int)
+
+        rc_create = create(ctypes.byref(graph), ctypes.c_uint(0))
+        results.append(err("rc_create", rc_create))
+        results.append(num("graph_created", 1 if graph.value else 0))
+        if rc_create != 0 or not graph.value:
+            return results
+
+        a = ctypes.c_void_p()
+        b = ctypes.c_void_p()
+        rc_add1 = add_empty(ctypes.byref(a), graph, None, ctypes.c_size_t(0))
+        rc_add2 = add_empty(ctypes.byref(b), graph, None, ctypes.c_size_t(0))
+        results.append(err("rc_add1", rc_add1))
+        results.append(err("rc_add2", rc_add2))
+        if rc_add1 != 0 or rc_add2 != 0:
+            return results
+
+        rc_deps = add_deps(graph, ctypes.byref(a), ctypes.byref(b), None, ctypes.c_size_t(1))
+        results.append(err("rc_add_deps", rc_deps))
+        if rc_deps != 0:
+            return results
+
+        # ① GetEdges：先问数量
+        nedges = ctypes.c_size_t(99)
+        rc_edges_count = get_edges(graph, None, None, None, ctypes.byref(nedges))
+        results.append(err("rc_get_edges_count", rc_edges_count))
+        results.append(num("num_edges", nedges.value))
+        if rc_edges_count != 0 or nedges.value != 1:
+            return results
+
+        # ② GetEdges：再取内容（边数据预置 0xFF 哨兵 → 官方应覆写为全零）
+        from_arr = (ctypes.c_void_p * 2)()
+        to_arr = (ctypes.c_void_p * 2)()
+        edge_data = (_GraphEdgeData * 2)()
+        for e in edge_data:
+            e.from_port = 0xFF
+            e.to_port = 0xFF
+            e.type = 0xFF
+        rc_edges = get_edges(graph, from_arr, to_arr, edge_data, ctypes.byref(nedges))
+        results.append(err("rc_get_edges", rc_edges))
+        results.append(num("edge_from_port", edge_data[0].from_port))
+        results.append(num("edge_to_port", edge_data[0].to_port))
+        results.append(num("edge_type", edge_data[0].type))
+        # 句柄一致性（同一侧内部比较：GetEdges 报告的 from/to 必须就是构造时的 a/b）
+        results.append(num("from_matches", 1 if from_arr[0] == a.value else 0))
+        results.append(num("to_matches", 1 if to_arr[0] == b.value else 0))
+
+        # ③ GetRootNodes：a 是根（无前驱）
+        nroot = ctypes.c_size_t(99)
+        rc_roots = get_roots(graph, None, ctypes.byref(nroot))
+        results.append(err("rc_get_root_nodes", rc_roots))
+        results.append(num("num_roots", nroot.value))
+
+        # ④ GetDependencies(b) = {a}；GetDependentNodes(a) = {b}
+        ndeps = ctypes.c_size_t(99)
+        rc_node_deps = node_deps(b, None, None, ctypes.byref(ndeps))
+        results.append(err("rc_node_get_dependencies", rc_node_deps))
+        results.append(num("num_deps", ndeps.value))
+
+        ndeps2 = ctypes.c_size_t(99)
+        rc_dependents = node_dependents(a, None, None, ctypes.byref(ndeps2))
+        results.append(err("rc_node_get_dependent_nodes", rc_dependents))
+        results.append(num("num_dependents", ndeps2.value))
+        return results
+    finally:
+        if graph.value:
+            destroy_graph(graph)
+
+
 CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.version": case_runtime_version,
     "runtime.driver_version": case_runtime_driver_version,
@@ -3687,6 +3894,10 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     # 图族 A1 生命周期（SA-0056）
     "runtime.graph_create_null_outparam": case_graph_create_null_outparam,
     "runtime.graph_add_empty_node_null_graph": case_graph_add_empty_node_null_graph,
+    # 图族全链 / 拓扑读回（SA-0068 · ISSUE-0007）：⚠️ 这两条在旧的双段模式下
+    # 会段错误 → 依赖 diff_driver 的逐用例子进程隔离（--isolate-prefix）
+    "runtime.graph_lifecycle_full_chain": case_graph_lifecycle_full_chain,
+    "runtime.graph_get_edges_readback": case_graph_get_edges_readback,
 }
 
 

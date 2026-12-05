@@ -4400,6 +4400,170 @@
           "kind": "error_code"
         }
       ]
+    },
+    {
+      "id": "runtime.graph_lifecycle_full_chain",
+      "symbol": "cudaGraphInstantiate",
+      "title": "Graph **全生命周期链**：Create → AddEmptyNode×2 → AddDependencies → Instantiate → Launch → Sync → ExecDestroy → Destroy（逐段 0）",
+      "purpose": [
+        "ISSUE-0007 的**精确序列**（SA-0056 从差分里撤掉的那条全链）。",
+        "与单测 GraphLifecycle.FullChainMatchesOfficial 的两侧实测一致：逐段全 0。",
+        "⚠️ 该序列在旧的双段模式（同一进程跑两遍）下**段错误** → 必须由 harness 的",
+        "逐用例子进程隔离模式执行（SA-0068 的 --isolate-prefix）。",
+        "⚠️ 自清理：执行图 / 图 / 流全部释放；拆除前必须 Sync（SA-0056 的坑）。"
+      ],
+      "tags": [
+        "numeric",
+        "data"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc_create",
+          "kind": "error_code"
+        },
+        {
+          "name": "graph_created",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_add1",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_add2",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_add_deps",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_instantiate",
+          "kind": "error_code"
+        },
+        {
+          "name": "exec_created",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_stream_create",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_launch",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_sync",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_exec_destroy",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_destroy",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.graph_get_edges_readback",
+      "symbol": "cudaGraphGetEdges",
+      "title": "Graph **拓扑读回**：2 节点 1 边 → GetEdges（数量 + 内容 + 边数据哨兵被覆写为 0）→ GetRootNodes / GetDependencies / GetDependentNodes 计数一致",
+      "purpose": [
+        "构造 Create → AddEmptyNode×2 → AddDependencies 后逐项读回。",
+        "期望值与单测 GraphLifecycle.FullChainMatchesOfficial 实测一致：",
+        "num_edges=1、边数据被官方覆写为全零（from_port/to_port/type=0）、",
+        "num_roots=1、num_deps=1、num_dependents=1、from/to 与构造句柄一致。",
+        "⚠️ 自清理：图释放（节点随图释放）。"
+      ],
+      "tags": [
+        "numeric",
+        "data"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc_create",
+          "kind": "error_code"
+        },
+        {
+          "name": "graph_created",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_add1",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_add2",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_add_deps",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_get_edges_count",
+          "kind": "error_code"
+        },
+        {
+          "name": "num_edges",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_get_edges",
+          "kind": "error_code"
+        },
+        {
+          "name": "edge_from_port",
+          "kind": "numeric"
+        },
+        {
+          "name": "edge_to_port",
+          "kind": "numeric"
+        },
+        {
+          "name": "edge_type",
+          "kind": "numeric"
+        },
+        {
+          "name": "from_matches",
+          "kind": "numeric"
+        },
+        {
+          "name": "to_matches",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_get_root_nodes",
+          "kind": "error_code"
+        },
+        {
+          "name": "num_roots",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_node_get_dependencies",
+          "kind": "error_code"
+        },
+        {
+          "name": "num_deps",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_node_get_dependent_nodes",
+          "kind": "error_code"
+        },
+        {
+          "name": "num_dependents",
+          "kind": "numeric"
+        }
+      ]
     }
   ]
 }

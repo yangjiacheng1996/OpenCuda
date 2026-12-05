@@ -1551,3 +1551,62 @@ W=/tmp/oc-fault; mkdir -p "$W"
 → 「**流语义**」（哪个默认流、与谁排序）只能由单元测试覆盖 →
    自旋内核**必须带全局写副作用**（纯计数循环会被驱动 JIT 优化掉 → 耗时都是 ~1 ms），
    且**每个测量独立进程**（sticky error 只能取走不能还原）。
+
+## 20. 图族用例的**逐用例子进程隔离**（ISSUE-0007 · SA-0068 · 2026-12-06）
+
+### 20.1 背景：图生命周期链在「同进程双段」下会段错误
+
+`two-segment` 把官方基线段与被测段放在**同一个进程**里依次跑（§5 的防假阴性设计）。
+但**图生命周期链**（Create→AddEmptyNode→AddDependencies→Instantiate→Launch→Sync→
+ExecDestroy→Destroy）跑**两遍**时会出现**段错误（rc=139）**：
+
+- PM 实测：**official-vs-official / ours-vs-ours / official-vs-ours 三种组合都崩**
+  → **与加载哪个库无关**，是 harness 双段机制与图生命周期的交互问题（ISSUE-0007）；
+- **单载**（每侧独立进程）两侧都 OK；单测里同样的链是绿的（进程模型不同）；
+- SA-0056 的两条全链差分用例因此被**撤出**差分（改由单测覆盖）。
+
+⚠️ **SA-0068 的复核结论（如实记录）**：用 SA-0068 自己写的全链实现
+（`runtime.graph_lifecycle_full_chain`）在**未修复**的 harness 上复现，
+**没有**再触发段错误（官方vs官方 5 轮 + 完整 191 条目录均绿）。
+PM 当时的崩溃实现（`runtime.graph_full_chain_ok`）未入库、无法逐字复现 →
+崩溃与**具体操作序列 / 时序**相关（间歇性）。**无论能否稳定复现，隔离机制照做** ——
+这类「偶发段错误」比稳定段错误更危险（它让「改了什么都会崩」变成薛定谔状态）。
+
+### 20.2 机制：`--isolate-prefix`（默认 `runtime.graph_`）
+
+`diff_driver.py two-segment` 现在按用例 id 前缀把目录分成两桶：
+
+| 桶 | 执行方式 | 语义 |
+| --- | --- | --- |
+| 普通用例 | 同一进程双段（原样） | **完全不变** |
+| 前缀匹配的用例 | **每条用例每个侧各起一个独立子进程**（复用 `probe_cudart.py` 的单段 CLI） | 新增 |
+
+- 前缀可重复指定：`--isolate-prefix runtime.graph_ --isolate-prefix runtime.xxx_`；
+  不传 → 默认 `("runtime.graph_",)`。**传一个匹配不到的前缀 = 完全回到旧行为**。
+- 子进程**段错误 / 超时 / 探针异常** → 该用例记 `status=error` 并保留证据
+  （rc、stderr 尾部），**不再带崩整个运行** —— 比对会把它判 FAIL，失败可见、可归因。
+- 每个子进程同样做 **dladdr 归属反查**：加载的不是该侧的隔离副本 →
+  隔离失败（退出码 5），绝不产出假结果（与 §5 的安全网同纪律）。
+- 合并后的 `baseline.json` / `subject.json` **字段与顺序不变**（按目录原序），
+  `results.tsv` / `summary.json` 的格式不变（验收标准 §五.3）。
+- `isolation.json` 新增 `isolate_prefixes` 与 `isolated_cases.runs[]`
+  （每条隔离运行的 side / case_id / rc / dladdr / dladdr_matches）—— 纯增字段。
+
+### 20.3 计数口径不变
+
+`cases` 仍是 **目录用例数 × 2**（`inproc` + `installed` 两对对照，§19.6）。
+隔离只改变**图族用例的执行进程模型**，不改变对照结构与汇总口径。
+
+⚠️ `probe` 子命令（「替换后」那一侧，run.sh 第 ⑦ 步）**不做**隔离：
+它是单段单次执行，PM 实测单载不崩；保持原样是最小变更。
+若未来某条积压用例在单载下也崩，再单独评估（那将是一个**新的、真实的**发现）。
+
+### 20.4 本批新增的两条图族用例（SA-0068）
+
+| 用例 | 覆盖 | 期望 |
+| --- | --- | --- |
+| `runtime.graph_lifecycle_full_chain` | ISSUE-0007 的**精确序列**：Create → AddEmptyNode×2 → AddDependencies → Instantiate → Launch → Sync → ExecDestroy → Destroy | 逐段全 0（与单测 `GraphLifecycle.FullChainMatchesOfficial` 一致） |
+| `runtime.graph_get_edges_readback` | 拓扑读回：GetEdges（数量 + 内容 + **边数据哨兵被覆写为 0**）→ GetRootNodes / GetDependencies / GetDependentNodes | num_edges=1、边数据全零、num_roots=1、num_deps=1、num_dependents=1、from/to 与构造句柄一致 |
+
+两条都**自清理**（§19.2：全链拆除前必须 Sync；图 / 执行图 / 流全部释放）。
+
