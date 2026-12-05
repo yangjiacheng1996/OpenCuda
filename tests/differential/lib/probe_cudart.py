@@ -2927,6 +2927,234 @@ def case_err_device_sync_after_invalid_device(api: Api) -> List[Tuple[str, str, 
     return [err("rc", rc), err("set_rc", rc_set)]
 
 
+# ── UVM / 批量内存操作（SA-0049 · E2c）───────────────────────────────────────
+#
+# ⚠️ 本机（WSL2 + RTX 4070 Laptop）**分配不了托管内存**（`cudaMallocManaged` → 1），
+#    所以这一族只能钉**返回码 / 出参 / 可跑通路径的数据**；
+#    「预取是否真发生」「建议是否真生效」由单元测试在**有 UVM 的机器**上自动生效。
+#
+# ⚠️ 期望值全部来自 **PM 自己的实测**（官方改名副本），其中两条推翻了 Agent 报告的含糊处：
+#    ① `cudaMemcpyBatchAsync` 的成功条件 = `attrs != NULL` **且** `attrsIdxs != NULL`
+#       **且** `numAttrs >= 1`（`attrs=NULL` / `numAttrs=0` → **1**）；
+#    ② **`stream = 0` 即使配合法 attrs 也返回 1**（基名与 `_ptsz` 都是）→ 成功路径必须用真流。
+
+
+class _UvmLoc(ctypes.Structure):
+    """`cudaMemLocation` = {type, id}（与驱动的 `CUmemLocation` 逐字段一致，sizeof=8）。"""
+    _fields_ = [("type", ctypes.c_int), ("id", ctypes.c_int)]
+
+
+_UVM_LOC_DEVICE = 1
+_UVM_LOC_HOST = 2
+_UVM_LOC_HOST_NUMA = 3
+_UVM_LOC_HOST_NUMA_CURRENT = 4
+
+
+class _UvmMemcpyAttrs(ctypes.Structure):
+    """`cudaMemcpyAttributes`（`driver_types.h:2345`）= 24 字节，与驱动
+    `CUmemcpyAttributes`（`cuda.h:4574`）逐字段一致：
+    `srcAccessOrder@0 / srcLocHint@4 / dstLocHint@12 / flags@20`。"""
+    _fields_ = [("srcAccessOrder", ctypes.c_int),
+                ("srcLocHint", _UvmLoc),
+                ("dstLocHint", _UvmLoc),
+                ("flags", ctypes.c_uint)]
+
+
+_UVM_BATCH_ARGTYPES = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                       ctypes.POINTER(ctypes.c_size_t), ctypes.c_size_t,
+                       ctypes.POINTER(_UvmMemcpyAttrs), ctypes.POINTER(ctypes.c_size_t),
+                       ctypes.c_size_t, ctypes.c_void_p]
+
+
+def _uvm_attrs(order=1, flags=0, src=(_UVM_LOC_DEVICE, 0), dst=(_UVM_LOC_DEVICE, 0)):
+    a = (_UvmMemcpyAttrs * 1)()
+    a[0].srcAccessOrder = order
+    a[0].srcLocHint = _UvmLoc(*src)
+    a[0].dstLocHint = _UvmLoc(*dst)
+    a[0].flags = flags
+    return a
+
+
+def _uvm_alloc(api: Api, host: bool, size: int, fill: int):
+    """分配并填充；返回 c_void_p（调用方负责释放）。"""
+    p = ctypes.c_void_p()
+    fn = api.fn("cudaMallocHost" if host else "cudaMalloc",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t])
+    if fn(ctypes.byref(p), ctypes.c_size_t(size)) != 0:
+        raise ProbeError("分配失败（host=%s size=%d）" % (host, size))
+    if host:
+        ctypes.memset(p, fill, size)
+    else:
+        api.cudaMemset()(p, fill, ctypes.c_size_t(size))
+    return p
+
+
+def _uvm_batch(api: Api, name: str, dsts, srcs, sizes, attrs, idxs, num_attrs, stream):
+    fn = api.fn(name, _UVM_BATCH_ARGTYPES)
+    d = (ctypes.c_void_p * len(dsts))(*dsts)
+    s = (ctypes.c_void_p * len(srcs))(*srcs)
+    z = (ctypes.c_size_t * len(sizes))(*sizes)
+    i = (ctypes.c_size_t * len(idxs))(*idxs) if idxs is not None else None
+    return fn(d, s, z, ctypes.c_size_t(len(sizes)), attrs, i,
+              ctypes.c_size_t(num_attrs), stream)
+
+
+def _uvm_batch_case(api: Api, name: str, order=1, flags=0, src=(_UVM_LOC_DEVICE, 0),
+                    host_src=False, host_dst=False, size=32, idxs=(0,), num_attrs=1,
+                    use_attrs=True, stream=None, check_bytes=True):
+    """跑一次批量拷贝；返回 checks（rc + 可选的目的区字节）。调用方负责释放。"""
+    api.clear_last_error()
+    srcp = _uvm_alloc(api, host_src, 64, 0x11 if not host_src else 0x77)
+    dstp = _uvm_alloc(api, host_dst, 64, 0)
+    st = stream
+    own_stream = st is None
+    if own_stream:
+        st = ctypes.c_void_p()
+        if api.cudaStreamCreate()(ctypes.byref(st)) != 0:
+            raise ProbeError("cudaStreamCreate 失败")
+    try:
+        attrs = _uvm_attrs(order=order, flags=flags, src=src) if use_attrs else None
+        rc = _uvm_batch(api, name, [dstp], [srcp], [size], attrs,
+                        list(idxs) if use_attrs else None, num_attrs if use_attrs else 0, st)
+        if st and st.value:          # stream=0 不去同步它（cudaStreamSynchronize(NULL) 无意义）
+            api.cudaStreamSynchronize()(st)
+        checks = [err("rc", rc)]
+        if check_bytes and rc == 0:
+            buf = (ctypes.c_char * 48)()
+            api.cudaMemcpy()(buf, dstp, ctypes.c_size_t(48), ctypes.c_int(2))  # DtoH
+            checks.append(byt("dst", buf.raw[:48]))
+        return checks
+    finally:
+        if own_stream:
+            api.cudaStreamDestroy()(st)
+        api.cudaFree()(srcp)
+        if host_dst:
+            api.fn("cudaFreeHost", [ctypes.c_void_p])(dstp)
+        else:
+            api.cudaFree()(dstp)
+
+
+def case_uvm_batch_device_ok(api: Api):
+    """`cudaMemcpyBatchAsync`：设备→设备 32B，**合法 attrs + 真流** → 0，数据真的搬了。
+
+    ⚠️ **成功条件**（PM 实测）：`attrs != NULL` 且 `attrsIdxs != NULL` 且 `numAttrs >= 1`。
+    目的区前 32 字节应为 0x11，后 16 字节保持 0。"""
+    return _uvm_batch_case(api, "cudaMemcpyBatchAsync")
+
+
+def case_uvm_batch_host_ok(api: Api):
+    """`cudaMemcpyBatchAsync`：**主机指针当源**（`cudaMallocHost`）→ 0，数据真的搬了。
+
+    目的区前 32 字节应为 0x77。"""
+    return _uvm_batch_case(api, "cudaMemcpyBatchAsync", host_src=True, host_dst=True)
+
+
+def case_uvm_batch_attrs_null(api: Api):
+    """`attrs = NULL` + `numAttrs = 0` → **1**（PM 实测：这是唯一的成功条件反例）。"""
+    return _uvm_batch_case(api, "cudaMemcpyBatchAsync", use_attrs=False, check_bytes=False)
+
+
+def case_uvm_batch_idx_oob(api: Api):
+    """`attrsIdxs = {1}` 而 `numAttrs = 1`（越界）→ **1**。"""
+    return _uvm_batch_case(api, "cudaMemcpyBatchAsync", idxs=(1,), check_bytes=False)
+
+
+def case_uvm_batch_bad_access_order(api: Api):
+    """`srcAccessOrder = 0`（非法，合法是 1/2/3）→ **1**。"""
+    return _uvm_batch_case(api, "cudaMemcpyBatchAsync", order=0, check_bytes=False)
+
+
+def case_uvm_batch_bad_flags(api: Api):
+    """`flags = 2`（非法，合法是 0/1）→ **1**。"""
+    return _uvm_batch_case(api, "cudaMemcpyBatchAsync", flags=2, check_bytes=False)
+
+
+def case_uvm_batch_stream0(api: Api):
+    """**配合法 attrs 但 `stream = 0`** → **1**（PM 实测：基名与 `_ptsz` 都是）。"""
+    return _uvm_batch_case(api, "cudaMemcpyBatchAsync", stream=ctypes.c_void_p(0),
+                           check_bytes=False)
+
+
+def case_uvm_batch_ptsz_stream0(api: Api):
+    """`cudaMemcpyBatchAsync_ptsz` 配 `stream = 0` → **1**（与基名同码）。"""
+    return _uvm_batch_case(api, "cudaMemcpyBatchAsync_ptsz", stream=ctypes.c_void_p(0),
+                           check_bytes=False)
+
+
+def _uvm_loc_case(api: Api, symbol: str, advice: int, ltype: int, lid: int):
+    api.clear_last_error()
+    p = _uvm_alloc(api, False, 4096, 0)
+    try:
+        fn = api.fn(symbol, [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, _UvmLoc])
+        rc = fn(p, ctypes.c_size_t(4096), advice, _UvmLoc(ltype, lid))
+        return [err("rc", rc)]
+    finally:
+        api.cudaFree()(p)
+
+
+def case_uvm_advise_device0(api: Api):
+    """`cudaMemAdvise(advice=3, {Device,0})` → **101**（invalid device ordinal）。
+
+    ⚠️ 与 `cudaMemPrefetchAsync` **方向相反**（见下条）—— PM 实测复现。"""
+    return _uvm_loc_case(api, "cudaMemAdvise", 3, _UVM_LOC_DEVICE, 0)
+
+
+def case_uvm_advise_device99(api: Api):
+    """`cudaMemAdvise(advice=3, {Device,99})` → **1**（与上一条**方向相反**）。"""
+    return _uvm_loc_case(api, "cudaMemAdvise", 3, _UVM_LOC_DEVICE, 99)
+
+
+def case_uvm_prefetch_device99(api: Api):
+    """`cudaMemPrefetchAsync({Device,99})` → **101**（与 `cudaMemAdvise` **方向相反**）。
+
+    ⚠️ 原型与 `cudaMemAdvise` **不同**：`(devPtr, count, location, flags, stream)`。"""
+    api.clear_last_error()
+    p = _uvm_alloc(api, False, 4096, 0)
+    try:
+        fn = api.fn("cudaMemPrefetchAsync",
+                    [ctypes.c_void_p, ctypes.c_size_t, _UvmLoc, ctypes.c_uint, ctypes.c_void_p])
+        rc = fn(p, ctypes.c_size_t(4096), _UvmLoc(_UVM_LOC_DEVICE, 99),
+                ctypes.c_uint(0), ctypes.c_void_p(0))
+        return [err("rc", rc)]
+    finally:
+        api.cudaFree()(p)
+
+
+def case_uvm_range_attr_outparam(api: Api):
+    """`cudaMemRangeGetAttribute(attr=99, ...)` → **1**，且**出参哨兵不被改写**。"""
+    api.clear_last_error()
+    p = _uvm_alloc(api, False, 4096, 0)
+    try:
+        buf = ctypes.create_string_buffer(b"\x5a\x5a\x5a\x5a")
+        fn = api.fn("cudaMemRangeGetAttribute",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p,
+                     ctypes.c_size_t])
+        rc = fn(buf, ctypes.c_size_t(4), ctypes.c_int(99), p, ctypes.c_size_t(4096))
+        return [err("rc", rc), byt("out", buf.raw[:4])]
+    finally:
+        api.cudaFree()(p)
+
+
+def case_uvm_discard_batch(api: Api):
+    """`cudaMemDiscardBatchAsync`（真指针 + 真流）→ **1**（本机无 UVM，恒 1）。"""
+    api.clear_last_error()
+    p = _uvm_alloc(api, False, 4096, 0)
+    st = ctypes.c_void_p()
+    if api.cudaStreamCreate()(ctypes.byref(st)) != 0:
+        raise ProbeError("cudaStreamCreate 失败")
+    try:
+        fn = api.fn("cudaMemDiscardBatchAsync",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                     ctypes.c_size_t, ctypes.c_ulonglong, ctypes.c_void_p])
+        d = (ctypes.c_void_p * 1)(p)
+        z = (ctypes.c_size_t * 1)(32)
+        rc = fn(d, z, ctypes.c_size_t(1), ctypes.c_ulonglong(0), st)
+        api.cudaStreamSynchronize()(st)
+        return [err("rc", rc)]
+    finally:
+        api.cudaStreamDestroy()(st)
+        api.cudaFree()(p)
+
 CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.version": case_runtime_version,
     "runtime.driver_version": case_runtime_driver_version,
@@ -3096,6 +3324,20 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.occupancy_available_dynamic_smem": case_occupancy_available_dynamic_smem,
     "runtime.occupancy_max_active_clusters": case_occupancy_max_active_clusters,
     "runtime.occupancy_max_potential_cluster_size": case_occupancy_max_potential_cluster_size,
+    # UVM / 批量内存操作（SA-0049 · E2c）：期望值全部来自 **PM 自己的实测**
+    "runtime.uvm_batch_device_ok": case_uvm_batch_device_ok,
+    "runtime.uvm_batch_host_ok": case_uvm_batch_host_ok,
+    "runtime.uvm_batch_attrs_null": case_uvm_batch_attrs_null,
+    "runtime.uvm_batch_idx_oob": case_uvm_batch_idx_oob,
+    "runtime.uvm_batch_bad_access_order": case_uvm_batch_bad_access_order,
+    "runtime.uvm_batch_bad_flags": case_uvm_batch_bad_flags,
+    "runtime.uvm_batch_stream0": case_uvm_batch_stream0,
+    "runtime.uvm_batch_ptsz_stream0": case_uvm_batch_ptsz_stream0,
+    "runtime.uvm_advise_device0": case_uvm_advise_device0,
+    "runtime.uvm_advise_device99": case_uvm_advise_device99,
+    "runtime.uvm_prefetch_device99": case_uvm_prefetch_device99,
+    "runtime.uvm_range_attr_outparam": case_uvm_range_attr_outparam,
+    "runtime.uvm_discard_batch": case_uvm_discard_batch,
 }
 
 

@@ -23,12 +23,20 @@
       "symbol": "cudaRuntimeGetVersion",
       "title": "CUDA Runtime 版本",
       "purpose": "确认被测库确实是 CUDA 13.0 运行时（版本号漂移 = 拿错库）",
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "runtime_version", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "runtime_version",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -36,12 +44,20 @@
       "symbol": "cudaDriverGetVersion",
       "title": "Driver API 版本",
       "purpose": "确认两侧连的是同一个宿主驱动（WSL 宿主注入的 617.14）",
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "driver_version", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "driver_version",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -49,12 +65,20 @@
       "symbol": "cudaGetDeviceCount",
       "title": "可见设备数",
       "purpose": "设备枚举行为一致",
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "count", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "count",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -65,16 +89,38 @@
         "ABI 敏感点：结构体布局一旦不一致，major/minor/name 会直接读错（AGENTS.md §11.3）。",
         "本用例用官方头文件实测出的字段偏移读取，不复制结构体定义。"
       ],
-      "tags": ["numeric", "string", "abi"],
+      "tags": [
+        "numeric",
+        "string",
+        "abi"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "name", "kind": "string" },
-        { "name": "major", "kind": "numeric" },
-        { "name": "minor", "kind": "numeric" },
-        { "name": "sm_count", "kind": "numeric" },
-        { "name": "total_global_mem", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "name",
+          "kind": "string"
+        },
+        {
+          "name": "major",
+          "kind": "numeric"
+        },
+        {
+          "name": "minor",
+          "kind": "numeric"
+        },
+        {
+          "name": "sm_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "total_global_mem",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -82,25 +128,72 @@
       "symbol": "cudaDeviceGetAttribute",
       "title": "设备属性（cudaDeviceGetAttribute 子集）",
       "purpose": "不依赖结构体布局的设备能力查询；数值逐项比对",
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "attr_ok_count", "kind": "numeric" },
-        { "name": "cc_major", "kind": "numeric" },
-        { "name": "cc_minor", "kind": "numeric" },
-        { "name": "sm_count", "kind": "numeric" },
-        { "name": "max_threads_per_block", "kind": "numeric" },
-        { "name": "warp_size", "kind": "numeric" },
-        { "name": "clock_rate_khz", "kind": "numeric" },
-        { "name": "memory_clock_khz", "kind": "numeric" },
-        { "name": "bus_width_bits", "kind": "numeric" },
-        { "name": "l2_cache_bytes", "kind": "numeric" },
-        { "name": "concurrent_kernels", "kind": "numeric" },
-        { "name": "async_engine_count", "kind": "numeric" },
-        { "name": "integrated", "kind": "numeric" },
-        { "name": "compute_mode", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "attr_ok_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "cc_major",
+          "kind": "numeric"
+        },
+        {
+          "name": "cc_minor",
+          "kind": "numeric"
+        },
+        {
+          "name": "sm_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "max_threads_per_block",
+          "kind": "numeric"
+        },
+        {
+          "name": "warp_size",
+          "kind": "numeric"
+        },
+        {
+          "name": "clock_rate_khz",
+          "kind": "numeric"
+        },
+        {
+          "name": "memory_clock_khz",
+          "kind": "numeric"
+        },
+        {
+          "name": "bus_width_bits",
+          "kind": "numeric"
+        },
+        {
+          "name": "l2_cache_bytes",
+          "kind": "numeric"
+        },
+        {
+          "name": "concurrent_kernels",
+          "kind": "numeric"
+        },
+        {
+          "name": "async_engine_count",
+          "kind": "numeric"
+        },
+        {
+          "name": "integrated",
+          "kind": "numeric"
+        },
+        {
+          "name": "compute_mode",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -108,16 +201,37 @@
       "symbol": "cudaMalloc",
       "title": "cudaMalloc → cudaMemset → cudaMemcpy 往返",
       "purpose": "最基础的内存路径；输出缓冲逐字节比对",
-      "tags": ["numeric", "bytes"],
+      "tags": [
+        "numeric",
+        "bytes"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "malloc_rc", "kind": "error_code" },
-        { "name": "memset_rc", "kind": "error_code" },
-        { "name": "memcpy_rc", "kind": "error_code" },
-        { "name": "ptr_nonnull", "kind": "numeric" },
-        { "name": "buffer", "kind": "bytes" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "malloc_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "memset_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "memcpy_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "ptr_nonnull",
+          "kind": "numeric"
+        },
+        {
+          "name": "buffer",
+          "kind": "bytes"
+        }
       ]
     },
     {
@@ -128,17 +242,41 @@
         "数值信号：同一缓冲的 sum/mean/max_abs 走容差判定（AGENTS.md §7.3 不追 bitwise）。",
         "字节信号：纯搬运，sha256 精确。"
       ],
-      "tags": ["numeric", "bytes"],
+      "tags": [
+        "numeric",
+        "bytes"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "h2d_rc", "kind": "error_code" },
-        { "name": "d2h_rc", "kind": "error_code" },
-        { "name": "buffer", "kind": "bytes" },
-        { "name": "sum", "kind": "numeric" },
-        { "name": "mean", "kind": "numeric" },
-        { "name": "max_abs", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "h2d_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "d2h_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "buffer",
+          "kind": "bytes"
+        },
+        {
+          "name": "sum",
+          "kind": "numeric"
+        },
+        {
+          "name": "mean",
+          "kind": "numeric"
+        },
+        {
+          "name": "max_abs",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -146,17 +284,42 @@
       "symbol": "cudaMemcpyAsync",
       "title": "非默认流上的异步拷贝",
       "purpose": "流语义 + 异步完成序；错误码链必须逐段一致",
-      "tags": ["numeric", "bytes", "async"],
+      "tags": [
+        "numeric",
+        "bytes",
+        "async"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "stream_create_rc", "kind": "error_code" },
-        { "name": "h2d_rc", "kind": "error_code" },
-        { "name": "d2h_rc", "kind": "error_code" },
-        { "name": "sync_rc", "kind": "error_code" },
-        { "name": "buffer", "kind": "bytes" },
-        { "name": "sum", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "stream_create_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "h2d_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "d2h_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "sync_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "buffer",
+          "kind": "bytes"
+        },
+        {
+          "name": "sum",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -164,15 +327,33 @@
       "symbol": "cudaEventElapsedTime",
       "title": "流 / 事件基本语义",
       "purpose": "事件记录与同步的错误码链；耗时只记录不判定",
-      "tags": ["error_code", "async"],
+      "tags": [
+        "error_code",
+        "async"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "event_create_rc", "kind": "error_code" },
-        { "name": "record_rc", "kind": "error_code" },
-        { "name": "sync_rc", "kind": "error_code" },
-        { "name": "elapsed_ms", "kind": "informational" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "event_create_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "record_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "sync_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "elapsed_ms",
+          "kind": "informational"
+        }
       ]
     },
     {
@@ -184,12 +365,21 @@
         "实现者很容易「按直觉」写成报错 —— 差分测试的价值就在这里：行为以官方实测为准，不以直觉为准。",
         "同时记录 ptr_nonnull（官方返回的指针是否为 NULL）。"
       ],
-      "tags": ["numeric", "edge_case"],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "ptr_nonnull", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "ptr_nonnull",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -197,11 +387,17 @@
       "symbol": "cudaMalloc",
       "title": "[失败用例] cudaMalloc(size=2^62)",
       "purpose": "超大分配必须报内存分配失败，而不是崩溃或伪造成功",
-      "tags": ["error_code", "failure"],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 2,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -209,11 +405,17 @@
       "symbol": "cudaSetDevice",
       "title": "[失败用例] cudaSetDevice(9999)",
       "purpose": "非法设备号必须报 cudaErrorInvalidDevice",
-      "tags": ["error_code", "failure"],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -221,11 +423,17 @@
       "symbol": "cudaMemcpy",
       "title": "[失败用例] cudaMemcpy(kind=99)",
       "purpose": "非法拷贝方向必须报 cudaErrorInvalidMemcpyDirection",
-      "tags": ["error_code", "failure"],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 21,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -233,11 +441,17 @@
       "symbol": "cudaMemcpy",
       "title": "[失败用例] cudaMemcpy(dst=NULL, src=NULL)",
       "purpose": "空指针拷贝必须报错，不得段错误",
-      "tags": ["error_code", "failure"],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -248,14 +462,29 @@
         "官方实现：peek 看到错误、get 看到并清零、再 get 看到 0。",
         "框架依赖精确的 cudaError_t 判定分支，错误码被吞掉会让错误在更远的地方爆炸（AGENTS.md §6.2）。"
       ],
-      "tags": ["error_code", "failure"],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "peek_rc", "kind": "error_code" },
-        { "name": "get_rc", "kind": "error_code" },
-        { "name": "get_again_rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "peek_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_again_rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -263,13 +492,25 @@
       "symbol": "cudaGetErrorName",
       "title": "错误名 / 错误描述文本",
       "purpose": "字符串逐字符比对；错误码的「人可读形态」也属于公开行为",
-      "tags": ["string", "error_code"],
+      "tags": [
+        "string",
+        "error_code"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "name", "kind": "string" },
-        { "name": "message", "kind": "string" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "name",
+          "kind": "string"
+        },
+        {
+          "name": "message",
+          "kind": "string"
+        }
       ]
     },
     {
@@ -281,12 +522,22 @@
         "随后的 cudaDeviceSynchronize() 仍然返回 cudaSuccess。",
         "若实现把运行时留在非法状态（同步也报错），本用例会立刻暴露 —— 所以这里同时比对 set_rc 与 rc。"
       ],
-      "tags": ["error_code", "failure", "edge_case"],
+      "tags": [
+        "error_code",
+        "failure",
+        "edge_case"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "set_rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "set_rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -298,15 +549,33 @@
         "（full_surface.csv 里 binding=missing）→ 动态链接器加载时就失败 → 程序起不来。",
         "本用例逐字段比对结构体内容：官方与本实现必须**逐位一致**。"
       ],
-      "tags": ["numeric", "edge_case"],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "x", "kind": "numeric" },
-        { "name": "y", "kind": "numeric" },
-        { "name": "z", "kind": "numeric" },
-        { "name": "w", "kind": "numeric" },
-        { "name": "f", "kind": "numeric" }
+        {
+          "name": "x",
+          "kind": "numeric"
+        },
+        {
+          "name": "y",
+          "kind": "numeric"
+        },
+        {
+          "name": "z",
+          "kind": "numeric"
+        },
+        {
+          "name": "w",
+          "kind": "numeric"
+        },
+        {
+          "name": "f",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -317,12 +586,21 @@
         "同上一条：**官方有、我们没有兜底**的符号。VDPAU 是已废弃的 Linux 显示 API，",
         "官方在无 libvdpau 环境下的行为必须**逐位一致**（错误码 exact）。"
       ],
-      "tags": ["error_code", "edge_case"],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "device", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "device",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -330,11 +608,17 @@
       "symbol": "cudaVDPAUSetVDPAUDevice",
       "title": "（官方实测 rc=708 cudaErrorSetOnActiveProcess）VDPAU：设置设备（无 libvdpau 环境）",
       "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
-      "tags": ["error_code", "edge_case"],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
       "expect": "error",
       "expect_error_code": 708,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -342,11 +626,17 @@
       "symbol": "cudaGraphicsVDPAURegisterOutputSurface",
       "title": "（官方实测 rc=201 cudaErrorDeviceUninitialized）VDPAU：登记输出 surface（无 libvdpau 环境）",
       "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
-      "tags": ["error_code", "edge_case"],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
       "expect": "error",
       "expect_error_code": 201,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -358,12 +648,21 @@
         "这一条是那条转发路径的**自动化守卫**：自递归 → 无限递归 → 栈溢出 → 崩；",
         "转发错符号 → 拷贝的字节不一致 → FAIL。"
       ],
-      "tags": ["numeric", "bytes"],
+      "tags": [
+        "numeric",
+        "bytes"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "dst", "kind": "bytes" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "dst",
+          "kind": "bytes"
+        }
       ]
     },
     {
@@ -371,11 +670,18 @@
       "symbol": "cudaMemset_ptds",
       "title": "默认流变体：`_ptds` ptr=NULL → 1",
       "purpose": "走**转发**路径 → 错误码必须与官方**逐位一致**（官方返回 1）。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -385,11 +691,16 @@
       "purpose": [
         "**实测**：官方返回 0；flags 值 runtime 与驱动**逐个相同**（0/1）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -399,11 +710,18 @@
       "purpose": [
         "**实测**：官方返回 **1**（cudaErrorInvalidValue）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -413,11 +731,16 @@
       "purpose": [
         "**实测**：官方把越界优先级**钳**到合法范围（least -5 / greatest 0），**返回码仍是 0**。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -428,11 +751,16 @@
         "**实测**：官方返回 0。",
         "⚠️ 官方只写 **28** 字节（5 个字段的内容），**不动**尾部 4 字节填充；驱动写满 32 字节 → 直接把调用方缓冲区交给驱动就**多写 4 字节**。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -442,11 +770,18 @@
       "purpose": [
         "**实测**：官方返回 **1**（cudaErrorInvalidValue）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -456,11 +791,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -470,11 +812,16 @@
       "purpose": [
         "**实测**：官方返回 0（`(a,a)` / `(a,NULL)` / `(NULL,b)` 也都是 0）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -484,12 +831,20 @@
       "purpose": [
         "**实测**：官方返回 0，device=**0**（本机单卡）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "device", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "device",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -500,11 +855,16 @@
         "**实测**：官方返回 0。",
         "⚠️ **id 的数值是实现定义的**（普通流 13 / legacy 7，官方与驱动一致但跨进程不保证相同）→ 这里**只断言 rc**，钉死数值会造成**假红**。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -514,12 +874,20 @@
       "purpose": [
         "**实测**：官方返回 0，priority=**0**（本机默认优先级）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "priority", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "priority",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -529,11 +897,16 @@
       "purpose": [
         "**实测**：官方返回 0。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -543,11 +916,18 @@
       "purpose": [
         "**实测**：官方返回 **401**（cudaErrorStreamCaptureInvalidation）—— 驱动同值。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 401,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -557,11 +937,18 @@
       "purpose": [
         "**实测**：官方返回 **400**（cudaErrorInvalidResourceHandle）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 400,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -572,11 +959,18 @@
         "**实测**：官方返回 **1**。",
         "⚠️ CUDA 13.0 **仍完整支持**这个（已废弃的）API：官方 rc=0 且**回调确实被调用**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -586,11 +980,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -603,11 +1004,16 @@
         "（挂的是 managed 内存的 residency，不是普通设备内存）→ 见下一条。",
         "⚠️ 官方**先判 devPtr == NULL**（返回 1，不崩）**再**崩在 flags 上 → 校验顺序要照抄。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -619,11 +1025,18 @@
         "→ **只有托管内存能被挂** → 这条把「内存种类决定结果」钉成差分事实。",
         "（差分的基线自检抓到过这个：探针用设备内存、期望值照抄「托管内存」的表 → 官方返 1 → FAIL。）"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -634,11 +1047,18 @@
         "**实测**：官方返回 **1**。",
         "⚠️ 官方**先判 devPtr == NULL**（返回 1，不崩）**再**崩在 flags 上 → 校验顺序要照抄。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -649,11 +1069,18 @@
         "**实测**：官方返回 **98**（cudaErrorInvalidDeviceFunction）。",
         "⚠️ 这个符号是**转发**的：runtime 的 func 是**宿主侧符号**，驱动的 cuLaunchCooperativeKernel 要 **CUfunction**，而 libcuda **没有**任何「宿主符号 → CUfunction」的转换 API → 自研不可能；转发 = 与官方**逐位一致**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 98,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -663,11 +1090,18 @@
       "purpose": [
         "**实测**：官方返回 **400**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 400,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -678,11 +1112,18 @@
         "**实测**：官方返回 **1**。",
         "⚠️ **官方先校验 attr**（不合法 → 1），驱动是**先碰 kernel**（NULL → 400）→ 官方与驱动的错误码**不同** → 必须**先校验 attr**才能与官方一致。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -693,11 +1134,16 @@
         "**实测**：官方返回 0（函数**被排进流**，不在本进程立刻跑）。",
         "⚠️ host 函数是**异步**的 → 这里只断言返回值；「回调确实被调用」由单元测试覆盖。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -708,13 +1154,24 @@
         "**实测**：官方返回 0、status=**0**、指针非空；**官方与驱动返回的是同一个指针地址**。",
         "⚠️ 驱动符号必须是 **cuGetProcAddress_v2**（基名是 v1 ABI）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "status", "kind": "numeric" },
-        { "name": "ptr_nonnull", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "status",
+          "kind": "numeric"
+        },
+        {
+          "name": "ptr_nonnull",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -724,13 +1181,24 @@
       "purpose": [
         "**实测**：官方**返回码是 0**（不是错误）——「符号没找到」是通过 `driverStatus` 表达的（cudaDriverEntryPointSymbolNotFound = 1）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "status", "kind": "numeric" },
-        { "name": "ptr_null", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "status",
+          "kind": "numeric"
+        },
+        {
+          "name": "ptr_null",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -741,11 +1209,18 @@
         "**实测**：官方返回 **1**（cudaErrorInvalidValue）——零 UUID 不是有效 UUID。",
         "⚠️ 这个符号是**转发**的：导出表的 UUID 与布局**都不是公开接口**（NVIDIA 官方论坛明确答复 cuGetExportTable is undocumented）→ 复刻 = 逆向。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -756,11 +1231,16 @@
         "**实测**：官方返回 0。",
         "⚠️ 驱动的 `cuEventCreate` **也带 flags**（值逐个相同）→ 本批走**驱动直通**，不是只转发。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -770,11 +1250,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -784,11 +1271,16 @@
       "purpose": [
         "**实测**：官方返回 0。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -798,11 +1290,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -812,11 +1311,18 @@
       "purpose": [
         "**实测**：官方返回 **400**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 400,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -827,11 +1333,18 @@
         "**实测**：官方返回 **801**（cudaErrorInvalidResourceHandle）。",
         "⚠️ 这个符号是**转发**的：**libcuda.so.1 根本不导出** cuEventCreateFromEGLSync → 驱动侧没有可调用的等价物 → 只能转发（与官方**逐位一致**）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 801,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -842,12 +1355,23 @@
         "**实测**：官方返回 **1**（cudaErrorInvalidValue），且句柄**保持调用方的原值**",
         "（预置 64 字节哨兵值 0xAB → 整块都没被改写）。"
       ],
-      "tags": ["error_code", "edge_case", "failure", "data"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure",
+        "data"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "handle_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "handle_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -857,11 +1381,18 @@
       "purpose": [
         "**实测**：官方返回 **1** —— 主机内存**不可导出**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -872,12 +1403,22 @@
         "**实测**：官方返回 **1**，且 `devPtr` **保持调用方的原值**。",
         "⚠️ 句柄内容含 UUID / 随机量 → 官方 vs 我们的句柄字节**必然不同** → **只比返回码**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "ptr_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "ptr_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -887,11 +1428,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -901,12 +1449,22 @@
       "purpose": [
         "**实测**：官方返回 **1**，且句柄**保持调用方的原值**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "handle_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "handle_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -916,11 +1474,18 @@
       "purpose": [
         "**实测**：官方返回 **400** —— 普通事件不能导出成 IPC 句柄。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 400,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -931,11 +1496,18 @@
         "⚠️ **校验顺序陷阱**：官方**先**校验事件（不是 IPC 事件 → 400），**再**碰出参",
         "（出参为 NULL 才崩）→ 这里返回 **400**，不是 1。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 400,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -945,12 +1517,22 @@
       "purpose": [
         "**实测**：官方返回 **205**（cudaErrorNotReady 一类），且 `event` **保持原值**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 205,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "event_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "event_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -960,12 +1542,20 @@
       "purpose": [
         "**实测**：官方返回 0，`canAccessPeer`=**0**（自己与自己不能 P2P）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "can_access", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "can_access",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -975,12 +1565,22 @@
       "purpose": [
         "**实测**：官方返回 **101**（cudaErrorInvalidDevice），且 `canAccessPeer` **保持原值**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "x_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "x_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -990,11 +1590,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1005,11 +1612,18 @@
         "⚠️ **校验顺序陷阱**：官方**先**校验设备（不存在 → 101），**再**碰出参",
         "→ 这里返回 **101**，不是 1（驱动返回的是 1 → 我们必须还原官方的顺序）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1019,11 +1633,18 @@
       "purpose": [
         "**实测**：官方返回 **217**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 217,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1033,11 +1654,18 @@
       "purpose": [
         "**实测**：官方返回 **101**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1047,11 +1675,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1061,11 +1696,18 @@
       "purpose": [
         "⚠️ **校验顺序陷阱**：**设备先于 flags** → 返回 101，不是 1。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1075,11 +1717,18 @@
       "purpose": [
         "**实测**：官方返回 **705**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 705,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1089,11 +1738,18 @@
       "purpose": [
         "**实测**：官方返回 **101**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1104,20 +1760,54 @@
         "**实测**：attr 1..5 **全部**返回 **101**（单卡：自己与自己不是 P2P 对），且 `value` **保持调用方的原值**。",
         "⚠️ 逐个 attr 都断言「rc=101」+「value 没被改写」。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc_attr1", "kind": "error_code" },
-        { "name": "untouched_attr1", "kind": "numeric" },
-        { "name": "rc_attr2", "kind": "error_code" },
-        { "name": "untouched_attr2", "kind": "numeric" },
-        { "name": "rc_attr3", "kind": "error_code" },
-        { "name": "untouched_attr3", "kind": "numeric" },
-        { "name": "rc_attr4", "kind": "error_code" },
-        { "name": "untouched_attr4", "kind": "numeric" },
-        { "name": "rc_attr5", "kind": "error_code" },
-        { "name": "untouched_attr5", "kind": "numeric" }
+        {
+          "name": "rc_attr1",
+          "kind": "error_code"
+        },
+        {
+          "name": "untouched_attr1",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_attr2",
+          "kind": "error_code"
+        },
+        {
+          "name": "untouched_attr2",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_attr3",
+          "kind": "error_code"
+        },
+        {
+          "name": "untouched_attr3",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_attr4",
+          "kind": "error_code"
+        },
+        {
+          "name": "untouched_attr4",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_attr5",
+          "kind": "error_code"
+        },
+        {
+          "name": "untouched_attr5",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1127,11 +1817,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1142,12 +1839,22 @@
         "**实测**：官方返回 **101**，且 `capabilities` **保持原值**。",
         "⚠️ `operations` 是**数组** → 传一个元素的数组。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "caps_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "caps_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1157,11 +1864,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1171,11 +1885,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1185,12 +1906,20 @@
       "purpose": [
         "**实测**：官方返回 0，且 `*devPtr` 被写成 **NULL**。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "ptr_is_null", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "ptr_is_null",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1200,12 +1929,20 @@
       "purpose": [
         "**实测**：官方返回 0，指针非空。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "ptr_nonnull", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "ptr_nonnull",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1215,11 +1952,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1230,11 +1974,16 @@
         "**实测**：官方返回 **0** —— 空指针是**合法的 no-op**，不是 1。",
         "⚠️ 直觉上会想返回 1 → 与官方不一致。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1244,11 +1993,16 @@
       "purpose": [
         "**实测**：官方返回 0。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1259,12 +2013,20 @@
         "**实测**：官方返回 0，池句柄非空。",
         "⚠️ 合法 props = Pinned(1) + handleTypes=0 + location{Device,0} + reserved 全 0。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "pool_nonnull", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "pool_nonnull",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1274,11 +2036,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1288,11 +2057,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1302,11 +2078,18 @@
       "purpose": [
         "**实测**：`allocType` **必填 = Pinned(1)**；Invalid(0)/3/99/-1/MAX → 1。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1316,11 +2099,18 @@
       "purpose": [
         "**实测**：官方返回 **801**（不是 1）—— Managed 池在本机不被支持。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 801,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1333,11 +2123,16 @@
         "→ **实现与官方一致**（500/500 检查项全过），只是那张描述有出入。",
         "→ 期望值以**官方实测**为准。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1347,11 +2142,18 @@
       "purpose": [
         "**实测**：合法 = Device(1)/Host(2)/HostNuma(3)；None/Invalid(0)/HostNumaCurrent(4)/99 → **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1361,11 +2163,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1375,12 +2184,20 @@
       "purpose": [
         "**实测**：官方返回 0，value=**1**。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "value", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "value",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1391,11 +2208,18 @@
         "**实测**：官方返回 **1**。",
         "⚠️ 合法 attr 是 **1..15**（头文件只枚举到 8）—— 9..15 官方返回 0 并写 4 字节。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1405,11 +2229,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1419,11 +2250,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1433,11 +2271,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1449,11 +2294,16 @@
         "→ 我们：`memPool != NULL && descList == NULL && count == 0` → **不调驱动**，返回 0。",
         "⚠️ 必须带 `memPool != NULL`：`cudaMemPoolSetAccess(NULL, NULL, 0)` 官方是 **1**（见下一条）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1463,11 +2313,18 @@
       "purpose": [
         "**实测**：官方返回 **1** —— 与上一条**同一函数、池为空**，结果不同。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1477,11 +2334,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1492,12 +2356,22 @@
         "**实测**：本机 `cudaDevAttrMemPoolSupportedHandleTypes == 0`（一个 handle type 都不支持）→ 官方对**任何** handleType 都返回 1 且**写 0 字节**。",
         "→ 用 64 字节哨兵缓冲 + 断言「整块都没被改写」来验证**不越界写**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "buf_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "buf_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1507,11 +2381,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1521,11 +2402,18 @@
       "purpose": [
         "**实测**：官方返回 **1** —— **location 先于 type**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1535,12 +2423,20 @@
       "purpose": [
         "**实测**：官方返回 0，池句柄非空。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "pool_nonnull", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "pool_nonnull",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1553,11 +2449,18 @@
         "⚠️ Agent 的交付说明写的是「官方返回 0（不校验出参）」→ **与 PM 实测不符**；",
         "我们透传给驱动后同样返回 **1** → **实现与官方一致**，只是那张描述有出入。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1567,12 +2470,20 @@
       "purpose": [
         "**实测**：官方返回 0。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "pool_nonnull", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "pool_nonnull",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1582,11 +2493,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1597,11 +2515,18 @@
         "⚠️ **校验顺序陷阱**：与上一条**同一类输入**，但这个符号是 **device 先于 memPool**",
         "→ 返回 **101**（不是 1）。两个符号的错误码不同。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 101,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1614,11 +2539,18 @@
         "→ **实现与官方一致**（500/500 检查项全过），只是那张描述有出入。",
         "→ 期望值以**官方实测**为准。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1629,12 +2561,22 @@
         "**实测**：官方返回 0；行内 256 字节被置成 0x5A，**pitch padding 保持哨兵 0xCD**。",
         "→ 差分**逐字节**比整块（pitch=96 × height=4）。"
       ],
-      "tags": ["numeric", "bytes", "data"],
+      "tags": [
+        "numeric",
+        "bytes",
+        "data"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "data", "kind": "bytes" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "data",
+          "kind": "bytes"
+        }
       ]
     },
     {
@@ -1646,12 +2588,22 @@
         "`0x1234` → **0x34**；`-1` → **0xFF**；`256` → **0x00**；`0x1FF` → **0xFF**。",
         "→ 差分逐字节比数据。"
       ],
-      "tags": ["numeric", "bytes", "data"],
+      "tags": [
+        "numeric",
+        "bytes",
+        "data"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "data", "kind": "bytes" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "data",
+          "kind": "bytes"
+        }
       ]
     },
     {
@@ -1661,11 +2613,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1675,11 +2634,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1689,11 +2655,16 @@
       "purpose": [
         "⚠️ **校验顺序**：`width == 0` **短路在 devPtr / pitch 之前** → 即使指针为空也返回 0。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1703,11 +2674,16 @@
       "purpose": [
         "**实测**：官方返回 **0**（同样短路）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1717,12 +2693,22 @@
       "purpose": [
         "**实测**：官方返回 0；同步流后数据与同步版一致。"
       ],
-      "tags": ["numeric", "bytes", "data"],
+      "tags": [
+        "numeric",
+        "bytes",
+        "data"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "data", "kind": "bytes" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "data",
+          "kind": "bytes"
+        }
       ]
     },
     {
@@ -1732,11 +2718,18 @@
       "purpose": [
         "**实测**：官方返回 **1**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1747,12 +2740,22 @@
         "**实测**：官方返回 0。",
         "⚠️ array **先清零**再拷（array 内存不保证是零且驱动会复用）→ 差分逐字节比整块 array。"
       ],
-      "tags": ["numeric", "bytes", "data"],
+      "tags": [
+        "numeric",
+        "bytes",
+        "data"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "array", "kind": "bytes" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "array",
+          "kind": "bytes"
+        }
       ]
     },
     {
@@ -1762,11 +2765,16 @@
       "purpose": [
         "**实测**：官方返回 **0**（什么都不拷）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1777,11 +2785,16 @@
         "⚠️ **最容易写错的一条**：未知 `kind` 在 **ToArray / FromArray** 上是 **0（no-op）**，",
         "在 **ArrayToArray** 上才是 **21**（与 SA-0032 记录的「kind 越界 → 21」**不一致**）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1791,11 +2804,18 @@
       "purpose": [
         "⚠️ **校验顺序**：`kind` 在 `dst` 之前（H2H 对 array 永远非法 → 21）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 21,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1805,11 +2825,18 @@
       "purpose": [
         "**实测**：官方返回 **400**（空 array 句柄）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 400,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1820,11 +2847,16 @@
         "⚠️ **`wOffset == rowBytes` 允许**，而 `wOffset > rowBytes` → **1**；",
         "**`hOffset == height` 不允许** → 两侧上界**不对称**（`>` vs `>=`）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1834,12 +2866,22 @@
       "purpose": [
         "**实测**：官方返回 0，读回的数据与写入的一致。"
       ],
-      "tags": ["numeric", "bytes", "data"],
+      "tags": [
+        "numeric",
+        "bytes",
+        "data"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "dst", "kind": "bytes" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "dst",
+          "kind": "bytes"
+        }
       ]
     },
     {
@@ -1849,11 +2891,18 @@
       "purpose": [
         "⚠️ 与 ToArray / FromArray **不同**：未知 kind 在这里是 **21**（不是 0）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 21,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1864,11 +2913,18 @@
         "**实测**：legacy 默认流（stream=0）不可被捕获 → **900**（cudaErrorStreamCaptureUnsupported）。",
         "⚠️ 官方头文件写明「Capture may not be initiated if the stream is cudaStreamLegacy」。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 900,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1876,11 +2932,18 @@
       "symbol": "cudaStreamBeginCapture",
       "title": "Graph 捕获链：mode 越界（99）→ 1",
       "purpose": "**实测**：官方返回 **1**（cudaErrorInvalidValue）—— mode 由驱动自己校验。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1891,12 +2954,23 @@
         "**实测**：官方返回 **401**（cudaErrorStreamCaptureInvalidation）",
         "且 `pGraph` **保持调用方的原值**（官方不写它）→ 预置哨兵值来验证。"
       ],
-      "tags": ["error_code", "edge_case", "failure", "data"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure",
+        "data"
+      ],
       "expect": "error",
       "expect_error_code": 401,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "graph_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "graph_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1904,12 +2978,20 @@
       "symbol": "cudaStreamGetCaptureInfo",
       "title": "Graph 捕获链：查捕获状态（非捕获流，只给 status）→ 0 / status=0",
       "purpose": "**实测**：rc=0，status=**0**（cudaStreamCaptureStatusNone）。",
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "status", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "status",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1922,17 +3004,41 @@
         "⚠️ 这是本族**最关键**的一条：若我们用「局部变量中转再拷回」，",
         "会把官方不写的出参也覆盖成 0 → **这里会 FAIL**。"
       ],
-      "tags": ["numeric", "data"],
+      "tags": [
+        "numeric",
+        "data"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "status", "kind": "numeric" },
-        { "name": "id_untouched", "kind": "numeric" },
-        { "name": "graph_untouched", "kind": "numeric" },
-        { "name": "deps_untouched", "kind": "numeric" },
-        { "name": "edges_untouched", "kind": "numeric" },
-        { "name": "ndeps_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "status",
+          "kind": "numeric"
+        },
+        {
+          "name": "id_untouched",
+          "kind": "numeric"
+        },
+        {
+          "name": "graph_untouched",
+          "kind": "numeric"
+        },
+        {
+          "name": "deps_untouched",
+          "kind": "numeric"
+        },
+        {
+          "name": "edges_untouched",
+          "kind": "numeric"
+        },
+        {
+          "name": "ndeps_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1940,11 +3046,18 @@
       "symbol": "cudaStreamGetCaptureInfo",
       "title": "Graph 捕获链：出参全 NULL → 1",
       "purpose": "**实测**：官方返回 **1**（cudaErrorInvalidValue）—— status 不能为 NULL。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1957,14 +3070,28 @@
         "也把线程状态**还原**（不污染后面的用例）。",
         "⚠️ 官方在 `mode == NULL` 上**段错误** → 刻意**不写进差分**（整个探针进程会崩）。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "mode_read_back", "kind": "numeric" },
-        { "name": "rc_restore", "kind": "error_code" },
-        { "name": "mode_after_restore", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "mode_read_back",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_restore",
+          "kind": "error_code"
+        },
+        {
+          "name": "mode_after_restore",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1972,12 +3099,23 @@
       "symbol": "cudaGraphGetNodes",
       "title": "Graph 捕获链：取节点（NULL 图）→ 1，且不写 numNodes",
       "purpose": "**实测**：官方返回 **1**，且 `numNodes` **保持调用方的原值**。",
-      "tags": ["error_code", "edge_case", "failure", "data"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure",
+        "data"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "num_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "num_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -1985,11 +3123,18 @@
       "symbol": "cudaGraphLaunch",
       "title": "Graph 捕获链：启动（NULL 执行图）→ 1",
       "purpose": "**实测**：官方返回 **1**（cudaErrorInvalidValue）。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -1997,11 +3142,18 @@
       "symbol": "cudaGraphDestroy",
       "title": "Graph 捕获链：销毁（NULL 图）→ 1（不崩）",
       "purpose": "**实测**：官方返回 **1**，**不崩**。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2009,12 +3161,23 @@
       "symbol": "cudaGraphInstantiateWithFlags",
       "title": "Graph 捕获链：实例化（NULL 图）→ 1，且不写 pGraphExec",
       "purpose": "**实测**：官方返回 **1**，且 `pGraphExec` **保持调用方的原值**。",
-      "tags": ["error_code", "edge_case", "failure", "data"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure",
+        "data"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "exec_untouched", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "exec_untouched",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -2028,20 +3191,53 @@
         "⚠️ 用**异步**拷贝：捕获期间的**同步**拷贝会被官方拒绝（906 → 图作废）。",
         "⚠️ **自清理**：图 / 执行图 / 流 / 设备内存全部释放 → 不污染后面的用例。"
       ],
-      "tags": ["numeric", "data"],
+      "tags": [
+        "numeric",
+        "data"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc_begin", "kind": "error_code" },
-        { "name": "rc_memcpy", "kind": "error_code" },
-        { "name": "rc_end", "kind": "error_code" },
-        { "name": "rc_get_nodes_count", "kind": "error_code" },
-        { "name": "num_nodes", "kind": "numeric" },
-        { "name": "rc_get_nodes", "kind": "error_code" },
-        { "name": "rc_node_type", "kind": "error_code" },
-        { "name": "node_type", "kind": "numeric" },
-        { "name": "rc_instantiate", "kind": "error_code" },
-        { "name": "rc_launch", "kind": "error_code" }
+        {
+          "name": "rc_begin",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_memcpy",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_end",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_get_nodes_count",
+          "kind": "error_code"
+        },
+        {
+          "name": "num_nodes",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_get_nodes",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_node_type",
+          "kind": "error_code"
+        },
+        {
+          "name": "node_type",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_instantiate",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_launch",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2053,11 +3249,16 @@
         "⚠️ 这里只测**返回值**；**流语义**（与哪个默认流排序）需要「自旋内核标尺」，",
         "由单元测试（与官方改名副本同进程并排、64 项测量）覆盖。"
       ],
-      "tags": ["numeric"],
+      "tags": [
+        "numeric"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2069,12 +3270,22 @@
         "⚠️ 与 SA-0034 单测的差别：那里查的是**新建的流**（flags=0），这里传的是**默认流** → 官方返回值不同。",
         "→ 期望值必须以「**官方在同样输入下**的返回值」为准（差分的基线自检就是这么判的）。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "flags", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "flags",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -2085,12 +3296,22 @@
         "**实测**：官方对**默认流（legacy）**返回 **1**（cudaErrorInvalidValue）。",
         "⚠️ 与 SA-0034 单测的差别：那里查的是**新建的流**（status=0），这里传的是**默认流**。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "status", "kind": "numeric" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "status",
+          "kind": "numeric"
+        }
       ]
     },
     {
@@ -2101,11 +3322,18 @@
         "**实测**：官方返回 **400**（cudaErrorInvalidResourceHandle）—— 事件句柄为空。",
         "⚠️ 与 SA-0034 单测的差别：那里测的是**别的事件**路径 → 这里事件与流都是空。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 400,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2113,11 +3341,18 @@
       "symbol": "cudaMemcpyAsync_ptsz",
       "title": "默认流变体：kind 越界（99）→ 21",
       "purpose": "**实测**：官方返回 21（cudaErrorInvalidValue）。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 21,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2125,11 +3360,18 @@
       "symbol": "cudaMemcpyAsync_ptsz",
       "title": "默认流变体：dst=NULL → 1",
       "purpose": "**实测**：官方返回 1（cudaErrorInvalidValue）。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2137,11 +3379,18 @@
       "symbol": "cudaMemsetAsync_ptsz",
       "title": "默认流变体：ptr=NULL → 1",
       "purpose": "**实测**：官方返回 1（cudaErrorInvalidValue）。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2152,11 +3401,18 @@
         "**实测**：官方在 pitch 非法时返回 **12**（cudaErrorInvalidPitchValue）。",
         "⚠️ runtime **自己先查 pitch**（不靠驱动报错）→ 与驱动的 1 不同 → 必须逐位对齐。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 12,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2164,11 +3420,18 @@
       "symbol": "cudaMemcpy3DAsync_ptsz",
       "title": "默认流变体：parms=NULL → 1",
       "purpose": "**实测**：官方返回 1（cudaErrorInvalidValue）。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2179,11 +3442,18 @@
         "**实测**：官方返回 98（cudaErrorInvalidDeviceFunction）。",
         "⚠️ 官方对**野指针** func 直接段错误 → 只能探 nullptr。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 98,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2196,12 +3466,21 @@
         "拷错一个字节就 FAIL（数据级检查，不是只看 rc）。",
         "⚠️ kind 的真实取值（PM 编译验证）：**H2H=0, H2D=1, D2H=2, D2D=3, Default=4**。"
       ],
-      "tags": ["numeric", "bytes"],
+      "tags": [
+        "numeric",
+        "bytes"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" },
-        { "name": "dst", "kind": "bytes" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "dst",
+          "kind": "bytes"
+        }
       ]
     },
     {
@@ -2209,11 +3488,17 @@
       "symbol": "cudaMemcpy2D",
       "title": "2D 拷贝：kind=Default(=4)，方向由指针推断",
       "purpose": "Default 只在支持统一虚拟寻址的系统上允许（本机支持）→ 期望 rc=0。",
-      "tags": ["numeric", "edge_case"],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2224,11 +3509,18 @@
         "**实测**：官方在 pitch < width 时返回 **12**（cudaErrorInvalidPitchValue）。",
         "⚠️ runtime **自己先查 pitch**（不靠驱动报错）→ 与驱动的 1 不同 → 必须逐位对齐。"
       ],
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 12,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2236,11 +3528,18 @@
       "symbol": "cudaMemcpy2D",
       "title": "2D 拷贝：dst = NULL → 1",
       "purpose": "**实测**：官方返回 **1**（cudaErrorInvalidValue）。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 1,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2248,11 +3547,18 @@
       "symbol": "cudaMemcpy2D",
       "title": "2D 拷贝：kind 越界（99）→ 21",
       "purpose": "**实测**：官方对越界的 kind 返回 **21**（cudaErrorInvalidValue）。",
-      "tags": ["error_code", "edge_case", "failure"],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
       "expect": "error",
       "expect_error_code": 21,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2264,11 +3570,17 @@
         "⚠️ 本用例只测返回值（测不出排队顺序）；流语义由单元测试",
         "`DefaultStreamIsLegacyNotPerThread`（自旋内核标尺）覆盖。"
       ],
-      "tags": ["numeric", "async"],
+      "tags": [
+        "numeric",
+        "async"
+      ],
       "expect": "success",
       "expect_error_code": 0,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2281,11 +3593,17 @@
         "**func=NULL** → 官方与本实现都返回 **98 = cudaErrorInvalidDeviceFunction**（实测）。",
         "正常路径的数值一致性由单元测试覆盖（与官方改名副本同进程、同一 CUfunction、逐位比对）。"
       ],
-      "tags": ["error_code", "edge_case"],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
       "expect": "error",
       "expect_error_code": 98,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2293,11 +3611,17 @@
       "symbol": "cudaOccupancyAvailableDynamicSMemPerBlock",
       "title": "占用率：可用的动态共享内存（func=NULL 的错误路径）",
       "purpose": "同上一条：官方与本实现都返回 98（cudaErrorInvalidDeviceFunction）。",
-      "tags": ["error_code", "edge_case"],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
       "expect": "error",
       "expect_error_code": 98,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2309,11 +3633,17 @@
         "func=NULL + **合法的** launchConfig：官方**先查 func** → 返回 98，不崩。",
         "本实现**不复制崩溃行为**：config=NULL 时返回驱动的一致错误码（已在文档中如实记录）。"
       ],
-      "tags": ["error_code", "edge_case"],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
       "expect": "error",
       "expect_error_code": 98,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2321,11 +3651,17 @@
       "symbol": "cudaOccupancyMaxPotentialClusterSize",
       "title": "占用率：最大潜在 cluster 大小（func=NULL 的错误路径）",
       "purpose": "同上一条：官方与本实现都返回 98（cudaErrorInvalidDeviceFunction）。",
-      "tags": ["error_code", "edge_case"],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
       "expect": "error",
       "expect_error_code": 98,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     },
     {
@@ -2333,11 +3669,298 @@
       "symbol": "cudaGraphicsVDPAURegisterVideoSurface",
       "title": "（官方实测 rc=201 cudaErrorDeviceUninitialized）VDPAU：登记视频 surface（无 libvdpau 环境）",
       "purpose": "同 runtime.vdpau_get_device：错误码必须与官方完全一致。",
-      "tags": ["error_code", "edge_case"],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
       "expect": "error",
       "expect_error_code": 201,
       "checks": [
-        { "name": "rc", "kind": "error_code" }
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_batch_device_ok",
+      "symbol": "cudaMemcpyBatchAsync",
+      "title": "批量拷贝：设备→设备 32B（合法 attrs + 真流）→ 0，数据真的搬了",
+      "purpose": [
+        "**PM 实测**：成功条件 = `attrs != NULL` 且 `attrsIdxs != NULL` 且 `numAttrs >= 1`；目的区前 32 字节 = 0x11，后 16 字节保持 0。"
+      ],
+      "tags": [
+        "numeric",
+        "bytes",
+        "data"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "dst",
+          "kind": "bytes"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_batch_host_ok",
+      "symbol": "cudaMemcpyBatchAsync",
+      "title": "批量拷贝：**主机指针当源**（cudaMallocHost）→ 0，数据真的搬了",
+      "purpose": [
+        "**PM 实测**：主机源 + 主机目的都合法，目的区前 32 字节 = 0x77。"
+      ],
+      "tags": [
+        "numeric",
+        "bytes",
+        "data"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "dst",
+          "kind": "bytes"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_batch_attrs_null",
+      "symbol": "cudaMemcpyBatchAsync",
+      "title": "批量拷贝：`attrs = NULL` + `numAttrs = 0` → 1",
+      "purpose": [
+        "**PM 实测**：这是成功条件的反例（Agent 报告只说「attrs/attrsIdxs 各种非法 → 1」，没点明这条）。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_batch_idx_oob",
+      "symbol": "cudaMemcpyBatchAsync",
+      "title": "批量拷贝：`attrsIdxs = {1}` 而 `numAttrs = 1`（越界）→ 1",
+      "purpose": [
+        "**PM 实测**：越界索引被拒。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_batch_bad_access_order",
+      "symbol": "cudaMemcpyBatchAsync",
+      "title": "批量拷贝：`srcAccessOrder = 0`（非法；合法是 1/2/3）→ 1",
+      "purpose": [
+        "**PM 实测**：0/4/99/-1 → 1；1/2/3 → 0。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_batch_bad_flags",
+      "symbol": "cudaMemcpyBatchAsync",
+      "title": "批量拷贝：`flags = 2`（非法；合法是 0/1）→ 1",
+      "purpose": [
+        "**PM 实测**：2/99 → 1；0/1 → 0。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_batch_stream0",
+      "symbol": "cudaMemcpyBatchAsync",
+      "title": "批量拷贝：**配合法 attrs 但 stream = 0** → 1",
+      "purpose": [
+        "**PM 实测**：成功路径**必须用真流**；stream=0/legacy 一律 1（基名与 `_ptsz` 都是）。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_batch_ptsz_stream0",
+      "symbol": "cudaMemcpyBatchAsync_ptsz",
+      "title": "批量拷贝 `_ptsz`：stream = 0 → 1（与基名同码）",
+      "purpose": [
+        "**PM 实测**：`_ptsz` 与基名在 stream=0 上同码 → 「翻译 0」不与官方分道扬镳。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_advise_device0",
+      "symbol": "cudaMemAdvise",
+      "title": "建议：`advice=3` + `{Device,0}` → 101（invalid device ordinal）",
+      "purpose": [
+        "**PM 实测**：device 0 存在 → 走进更深的校验 → 101；而 `{Device,99}` → 1（更早的校验）。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_advise_device99",
+      "symbol": "cudaMemAdvise",
+      "title": "建议：`advice=3` + `{Device,99}` → 1（与上一条**方向相反**）",
+      "purpose": [
+        "**PM 实测**：与 `cudaMemPrefetchAsync` 的方向**相反**（见 prefetch 那条）—— 如实记录，不解释。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_prefetch_device99",
+      "symbol": "cudaMemPrefetchAsync",
+      "title": "预取：`{Device,99}` → 101（与 `cudaMemAdvise` **方向相反**）",
+      "purpose": [
+        "**PM 实测**：prefetch 的 `{Device,0}` → **1** 而 `{Device,99}` → **101**（advise 恰好反过来）→ 两个符号的校验顺序**不同**，不能互相套用。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case"
+      ],
+      "expect": "error",
+      "expect_error_code": 101,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_range_attr_outparam",
+      "symbol": "cudaMemRangeGetAttribute",
+      "title": "范围查询：`attr=99` → 1，且**出参哨兵不被改写**",
+      "purpose": [
+        "**PM 实测**：错误路径**不写出参**（哨兵 5a5a5a5a 保留）→ 符合 AGENTS.md §9.2.1 第 5 条。"
+      ],
+      "tags": [
+        "error_code",
+        "edge_case",
+        "bytes"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "out",
+          "kind": "bytes"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_discard_batch",
+      "symbol": "cudaMemDiscardBatchAsync",
+      "title": "丢弃：真指针 + 真流 → 1（本机无 UVM，恒 1）",
+      "purpose": [
+        "**PM 实测**：本机 `cudaMallocManaged` → 1（无 UVM）→ 丢弃族恒 1；**不做读回断言**（官方文档：读已丢弃的范围是 UB）。"
+      ],
+      "tags": [
+        "error_code",
+        "failure"
+      ],
+      "expect": "error",
+      "expect_error_code": 1,
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        }
       ]
     }
   ]
