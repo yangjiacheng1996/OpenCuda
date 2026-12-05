@@ -86,24 +86,6 @@ err()  { printf '%s[FAIL]%s %s\n' "$C_ERR"  "$C_OFF" "$*" >&2; }
 step() { printf '\n%s==> %s%s\n' "$C_INFO" "$C_OFF" "$*"; }
 dim()  { printf '%s      %s%s\n' "$C_DIM" "$*" "$C_OFF"; }
 
-# ── 改名副本区（转发层要按【绝对路径】dlopen 它）────────────────────────────
-# 本实现的产物是**转发桩**：未实现的符号转发给官方库的【改名副本】
-# （AGENTS.md §5.3「改名而非覆盖」）。副本由 scripts/build.sh 放在
-# **产物目录的同级** cuda-real/ 里：
-#     $BUILD_DIR/cuda-real/     ← 改名副本（DT_SONAME 已改）
-#     $BUILD_DIR/lib/           ← 差分框架的产物目录（OPENCUDA_IMPL_LIB_DIR）
-# → 改名副本区 = $IMPL_LIB_DIR/../cuda-real
-#
-# ⚠️ 不设这个变量 → 转发层找不到副本 → **每个转发调用返回 500** →
-#    差分 0/42 FAIL，**而且看不出是配置问题**（PM 踩过一次）。
-#    所以这里自动推导；OPENCUDA_REAL_LIB_DIR 仍然可以覆盖。
-if [ -z "${OPENCUDA_REAL_LIB_DIR:-}" ]; then
-    _impl_parent="$(cd "$IMPL_LIB_DIR/.." 2>/dev/null && pwd || echo "")"
-    if [ -n "$_impl_parent" ] && [ -d "$_impl_parent/cuda-real" ]; then
-        export OPENCUDA_REAL_LIB_DIR="$_impl_parent/cuda-real"
-    fi
-fi
-
 usage() {
     cat <<EOF
 OpenCuda 差分测试（CUDA 13.0 · 分支 13_0 · E4）
@@ -146,6 +128,30 @@ while [ $# -gt 0 ]; do
         *) echo "未知参数: $1" >&2; usage >&2; exit $EXIT_USAGE ;;
     esac
 done
+
+# ── 改名副本区（转发层要按【绝对路径】dlopen 它）────────────────────────────
+# ⚠️ **本块必须在参数解析之后**（SA-0075 / SA-0072 抓到的 bug）：
+#    推导块原来在参数解析之前 → `--impl-lib-dir` 对推导无效
+#    （推导仍用默认 $HOME/opencuda-build/lib 的上级）→ 首跑 0/47 全红。
+#    现在：显式环境变量 OPENCUDA_REAL_LIB_DIR > 推导值；
+#    推导的基准是**解析后**的 IMPL_LIB_DIR（--impl-lib-dir 生效）。
+#
+# 本实现的产物是**转发桩**：未实现的符号转发给官方库的【改名副本】
+# （AGENTS.md §5.3「改名而非覆盖」）。副本由 scripts/build.sh 放在
+# **产物目录的同级** cuda-real/ 里：
+#     $BUILD_DIR/cuda-real/     ← 改名副本（DT_SONAME 已改）
+#     $BUILD_DIR/lib/           ← 差分框架的产物目录（OPENCUDA_IMPL_LIB_DIR）
+# → 改名副本区 = $IMPL_LIB_DIR/../cuda-real
+#
+# ⚠️ 不设这个变量 → 转发层找不到副本 → **每个转发调用返回 500** →
+#    差分全红，**而且看不出是配置问题**（PM 踩过一次）。
+#    所以这里自动推导；OPENCUDA_REAL_LIB_DIR 仍然可以覆盖。
+if [ -z "${OPENCUDA_REAL_LIB_DIR:-}" ]; then
+    _impl_parent="$(cd "$IMPL_LIB_DIR/.." 2>/dev/null && pwd || echo "")"
+    if [ -n "$_impl_parent" ] && [ -d "$_impl_parent/cuda-real" ]; then
+        export OPENCUDA_REAL_LIB_DIR="$_impl_parent/cuda-real"
+    fi
+fi
 
 # ── JSON 小工具（jq 未安装，用 python 代替）──────────────────────────────
 PY=""
@@ -414,13 +420,29 @@ preflight() {
     fi
 
     # 改名副本区（转发层按绝对路径 dlopen 它）。没有它 → 转发调用全返回 500
-    # → 差分 0/42 且看不出是配置问题（PM 踩过）。已在脚本头部自动推导。
+    # → 差分全红且看不出是配置问题（PM 踩过）。已在参数解析后自动推导（SA-0075）。
     if [ -n "${OPENCUDA_REAL_LIB_DIR:-}" ]; then
         if [ -d "$OPENCUDA_REAL_LIB_DIR" ]; then
             ok "改名副本区：$OPENCUDA_REAL_LIB_DIR"
+            # manifest 陈旧护栏（SA-0075 · 已踩 6 次）：manifest 钉的是**绝对路径**，
+            # 构建目录换代后（cp -r 旧 cuda-real）条目仍指向旧副本 → 基线侧静默
+            # 加载旧目录。这里**只检测不修改**（消费点的行为修法待 PM 决策）。
+            _real_dir="${OPENCUDA_REAL_LIB_DIR%/}"
+            _m="$_real_dir/real_libs.manifest"
+            if [ -f "$_m" ]; then
+                _stale="$(grep -v '^#' "$_m" | grep -v '^[[:space:]]*$' |
+                          awk -v d="$_real_dir/" '{ if (index($2, d) != 1) print }')"
+                if [ -n "$_stale" ]; then
+                    warn "real_libs.manifest 可能陈旧：有条目的副本路径不在 $_real_dir/ 内"
+                    printf '%s\n' "$_stale" | while IFS= read -r _l; do dim "  $_l"; done
+                    dim "  → 转发层会按 manifest 的绝对路径加载（可能是**旧构建目录**的副本）"
+                    dim "  → 实际来源以日志「已加载官方库改名副本: <soname> -> <路径>」为准"
+                    dim "  → 修复：python3 tools/forward/prepare_real_libs.py --out-dir $_real_dir"
+                fi
+            fi
         else
             warn "OPENCUDA_REAL_LIB_DIR 指向的目录不存在：$OPENCUDA_REAL_LIB_DIR"
-            dim "  → 转发层会找不到官方库的改名副本 → 转发调用全部返回 500 → 差分会 0/42"
+            dim "  → 转发层会找不到官方库的改名副本 → 转发调用全部返回 500 → 差分会全红"
         fi
     else
         dim "改名副本区：未设置（转发层会用编译期默认值；若转发调用大量返回 500，先查这里）"

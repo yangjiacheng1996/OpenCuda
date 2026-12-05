@@ -1405,6 +1405,22 @@ def case_kernel_set_attribute_for_device_bad_attr(api: Api) -> List[Tuple[str, s
     return [err("rc", rc)]
 
 
+# cudaLaunchHostFunc 的回调是 cudaHostFn_t = void(*)(void* userData)（**1 参**，
+# driver_types.h:1397）—— **不是**上面 _HOST_FN 的 3 参 stream callback 签名
+# （那是 cudaStreamAddCallback 族的）。SA-0036 原来在这里传了 3 参回调：
+# no-op thunk 忽略实参 → 实测无害（一直绿），但属 UB 区签名错配 → SA-0075 修正。
+# 引用必须保留（模块级列表），否则被 GC → 驱动回调时崩（同 _host_node_fn 的纪律）。
+_LAUNCH_HOST_FN = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+_LAUNCH_HOST_FN_KEEP: List[Any] = []
+
+
+def _launch_host_fn():
+    """返回一个合规的 cudaHostFn_t 回调（no-op，**1 参**）。"""
+    cb = _LAUNCH_HOST_FN(lambda _ud: None)
+    _LAUNCH_HOST_FN_KEEP.append(cb)
+    return ctypes.cast(cb, ctypes.c_void_p)
+
+
 def case_launch_host_func_ok(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaLaunchHostFunc(s, fn, ud) → **0**（函数**被排进流**，不在本进程立刻跑）。
 
@@ -1415,7 +1431,7 @@ def case_launch_host_func_ok(api: Api) -> List[Tuple[str, str, Any]]:
     try:
         fn = api.fn("cudaLaunchHostFunc",
                     [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
-        rc = fn(stream, _host_fn(), None)
+        rc = fn(stream, _launch_host_fn(), None)
         return [err("rc", rc)]
     finally:
         api.fn("cudaStreamSynchronize", [ctypes.c_void_p], ctypes.c_int)(stream)
