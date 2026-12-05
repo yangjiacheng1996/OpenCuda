@@ -278,6 +278,47 @@ size_t ArrayElementSize(cudaArray_t array) {
   return static_cast<size_t>(bits / 8);
 }
 
+// ── array 的清零与读回（ISSUE-0006 / SA-0057）───────────────────────────────
+//
+// ⚠️ **不能用 cudaMemset 给 array 清零**：array 句柄不是线性设备指针，官方
+//   cudaMemset 对它返回 1（cudaErrorInvalidValue；SA-0051 探针 Z.debug.memsetarray
+//   实测：官方=1 我们=1）→ 忽略返回值时「清零」**静默失效**，后续断言在
+//   未初始化的 array 内存上跑（ISSUE-0006 的原始缺陷）。
+// → array 的清零/填充一律用**官方 cudaMemcpy2DToArray 全幅写 0**（拷贝 API），
+//   与本文件 ZeroDimension 用例的 FillArray、Memcpy3D float 用例的填 0、
+//   SA-0040 的 1D 填 0 同一手法；返回值**必须检查**（原缺陷正是「调了不查」）。
+bool ClearArray(cudaArray_t array, size_t row_bytes, size_t rows) {
+  Memcpy2DToArrayFn to_array = OfficialSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
+  if (to_array == nullptr) {
+    return false;
+  }
+  std::vector<unsigned char> zeros(row_bytes * rows, 0);
+  return to_array(array, 0, 0, zeros.data(), row_bytes, row_bytes, rows,
+                  cudaMemcpyHostToDevice) == cudaSuccess;
+}
+
+// 把整个 array 读回并数非零字节（**读回证明**清零真的生效）。
+// 读回用官方 cudaMemcpy2DFromArray —— 验的是「array 的内容本身」，
+// 不是我们自己的读回路径。返回 = 非零字节数；-1 = 读回失败。
+long CountNonZeroBytes(cudaArray_t array, size_t row_bytes, size_t rows) {
+  Memcpy2DFromArrayFn from_array = OfficialSymbol<Memcpy2DFromArrayFn>("cudaMemcpy2DFromArray");
+  if (from_array == nullptr) {
+    return -1;
+  }
+  std::vector<unsigned char> back(row_bytes * rows, 0xFF);
+  if (from_array(back.data(), row_bytes, array, 0, 0, row_bytes, rows,
+                  cudaMemcpyDeviceToHost) != cudaSuccess) {
+    return -1;
+  }
+  long nonzero = 0;
+  for (unsigned char byte : back) {
+    if (byte != 0) {
+      ++nonzero;
+    }
+  }
+  return nonzero;
+}
+
 }  // namespace
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -620,9 +661,13 @@ TEST(RuntimeMemcpy2D3D, Memcpy2DArrayVariantsMatchOfficialExactly) {
   //    我们与官方拿到的是**两份内容不同**的旧数据 → 比对整个 array 时失败（实测差 669 字节）。
   // → 分配后**立刻清零**（让「没被拷贝覆盖」的区域两边都是 0），
   //   释放前**再清零**（不给后来者留脏数据）。
-  const size_t array_bytes = row_bytes * rows;
+  // ⚠️ ISSUE-0006（SA-0057）：清零必须用**官方 ToArray 全幅写 0**（ClearArray）——
+  //   原来这里用 `cudaMemset(array, 0, n)`，它对 array 句柄返回 1（不是线性设备
+  //   指针）且返回值被忽略 → 清零从未生效，本用例的断言一直在脏数据上跑。
+  //   现在清零后**逐个读回验证全 0**（CountNonZeroBytes == 0）：手段再失效用例会直接红。
   for (cudaArray_t a : {our_array, official_array, our_array2, official_array2}) {
-    helpers.memset_fn(a, 0, array_bytes);
+    ASSERT_TRUE(ClearArray(a, row_bytes, rows));
+    EXPECT_EQ(CountNonZeroBytes(a, row_bytes, rows), 0L);
   }
 
   // ① ToArray：宿主 → array
@@ -678,6 +723,10 @@ TEST(RuntimeMemcpy2D3D, Memcpy2DArrayVariantsMatchOfficialExactly) {
               static_cast<size_t>(0));
   }
 
+  // 释放前清零（不给后来者留脏数据；上面注释承诺了这一步，原代码缺失，SA-0057 补上）。
+  for (cudaArray_t a : {our_array, official_array, our_array2, official_array2}) {
+    ASSERT_TRUE(ClearArray(a, row_bytes, rows));
+  }
   helpers.free_array_fn(our_array);
   helpers.free_array_fn(official_array);
   helpers.free_array_fn(our_array2);
@@ -1876,6 +1925,15 @@ TEST(RuntimeMemcpy2D3D, Memcpy3DWithArrayOperandMatchesOfficial) {
       helpers.malloc_array_fn(&official_array, &desc, 64, 16, 0) != cudaSuccess) {
     SKIP_TEST("cudaMallocArray 失败");
   }
+  // ⚠️ 比对前先清零（ISSUE-0006 / SA-0057；与下面 float 用例同理由）：
+  //   cudaMallocArray 不清零、驱动又复用已释放内存 → 「3D 拷贝没写到的区域」
+  //   是两边各自的脏数据 → 下面整幅 64×16 的逐字节比对不成立（只有 16×4 被写）。
+  //   清零用官方 ToArray（cudaMemset 对 array 句柄返回 1，见 ClearArray）；
+  //   清零后**读回验证全 0**。
+  ASSERT_TRUE(ClearArray(our_array, 64, 16));
+  ASSERT_TRUE(ClearArray(official_array, 64, 16));
+  EXPECT_EQ(CountNonZeroBytes(our_array, 64, 16), 0L);
+  EXPECT_EQ(CountNonZeroBytes(official_array, 64, 16), 0L);
 
   const size_t width = 16;   // array 元素（1 字节）
   const size_t height = 4;
@@ -1916,11 +1974,10 @@ TEST(RuntimeMemcpy2D3D, Memcpy3DWithArrayOperandMatchesOfficial) {
 
     // ⚠ cudaMallocArray **不清零** → 先把两个 array 都填成 0，
     //    否则「没写到的部分」是随机值 → 数不清写了多少个元素。
-    std::vector<float> zeros(64 * 16, 0.0f);
-    Memcpy2DToArrayFn to_array = OfficialSymbol<Memcpy2DToArrayFn>("cudaMemcpy2DToArray");
-    ASSERT_TRUE(to_array != nullptr);
-    to_array(our_f, 0, 0, zeros.data(), 64 * 4, 64 * 4, 16, cudaMemcpyHostToDevice);
-    to_array(official_f, 0, 0, zeros.data(), 64 * 4, 64 * 4, 16, cudaMemcpyHostToDevice);
+    //    （SA-0057：改走 ClearArray —— 同为官方 ToArray 全幅写 0，但**检查返回值**；
+    //     原来的内联调用忽略返回值，属 ISSUE-0006 同类隐患。）
+    ASSERT_TRUE(ClearArray(our_f, 64 * 4, 16));
+    ASSERT_TRUE(ClearArray(official_f, 64 * 4, 16));
 
     // 源：非零的 float（i+1）→ 写进去的元素一眼能认出来
     std::vector<float> source(64 * 16, 0.0f);
@@ -1955,10 +2012,16 @@ TEST(RuntimeMemcpy2D3D, Memcpy3DWithArrayOperandMatchesOfficial) {
     EXPECT_EQ(written, 16);
     // 第 16 个元素必须还是 0（证明只写了 16 个元素，没有多写）
     EXPECT_EQ(back[16] == 0.0f, true);
+    // 释放前清零（不给后来者留脏数据；与本文件 ZeroDimension 用例同一规矩，SA-0057 补上）。
+    ASSERT_TRUE(ClearArray(our_f, 64 * 4, 16));
+    ASSERT_TRUE(ClearArray(official_f, 64 * 4, 16));
     helpers.free_array_fn(our_f);
     helpers.free_array_fn(official_f);
   }
 
+  // 释放前清零（不给后来者留脏数据；同上）。
+  ASSERT_TRUE(ClearArray(our_array, 64, 16));
+  ASSERT_TRUE(ClearArray(official_array, 64, 16));
   helpers.free_array_fn(our_array);
   helpers.free_array_fn(official_array);
 }
