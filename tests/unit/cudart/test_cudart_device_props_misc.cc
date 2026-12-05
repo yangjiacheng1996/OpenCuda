@@ -246,6 +246,100 @@ TEST(DevicePropsMisc, Texture1DLinearMaxWidth_ErrorPathsMatchOfficial) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
+// 2b. kind ≥ 4 的「规范化 / 块压缩」映射表 —— **PM 决策 (b)：按实测复制**
+//
+// 完整扫描（kind 0..40 × bits 0..64 × 16 种通道掩码）实测：kind 4..30 的每个
+// kind **恰好只接受一格**，且与 kind 名字对得上；kind=3 与 kind≥31 一格都不接受。
+// 这里逐格断言：
+//   * 表里那一格 → 我们回 0，且**宽度与官方相同**；
+//   * 同 kind 的**其它**格 → 我们回 20，且与官方相同。
+// ⚠ kind=4 是 NV12（3 通道，YUV 平面）、kind 17..30 是块压缩（BC1..BC7SRGB）
+//   —— 通道数由格式决定，不是「一律 1/2/4」。
+// ════════════════════════════════════════════════════════════════════════════
+TEST(DevicePropsMisc, NormalizedAndBlockCompressedKinds_MatchOfficial) {
+  if (!Ready()) SKIP_TEST("改名副本或产物缺失");
+  GetTexFn ours = ProductSymbol<GetTexFn>("cudaDeviceGetTexture1DLinearMaxWidth");
+  GetTexFn off = OfficialSymbol<GetTexFn>("cudaDeviceGetTexture1DLinearMaxWidth");
+  ASSERT_TRUE(ours != nullptr);
+  ASSERT_TRUE(off != nullptr);
+
+  // {kind, bits, 非零通道掩码(bit0=x..bit3=w)} —— 抄自 kNormalizedKindCells。
+  const struct {
+    int kind;
+    int bits;
+    unsigned mask;
+  } kCells[] = {
+      {4, 8, 0x07},   // NV12                      → 3 通道
+      {5, 8, 0x01},   {6, 8, 0x03},  {7, 8, 0x0f},
+      {8, 16, 0x01},  {9, 16, 0x03}, {10, 16, 0x0f},
+      {11, 8, 0x01},  {12, 8, 0x03}, {13, 8, 0x0f},
+      {14, 16, 0x01}, {15, 16, 0x03}, {16, 16, 0x0f},
+      {17, 8, 0x0f},  {18, 8, 0x0f},  {19, 8, 0x0f},  {20, 8, 0x0f},
+      {21, 8, 0x0f},  {22, 8, 0x0f},                // BC1..BC3SRGB → 4 通道
+      {23, 8, 0x01},  {24, 8, 0x01},                // BC4/BC4SNORM  → 1 通道
+      {25, 8, 0x03},  {26, 8, 0x03},                // BC5/BC5SNORM  → 2 通道
+      {27, 16, 0x07}, {28, 16, 0x07},               // BC6H          → 3 通道
+      {29, 8, 0x0f},  {30, 8, 0x0f},                // BC7/BC7SRGB   → 4 通道
+  };
+  const int kNumCells = static_cast<int>(sizeof(kCells) / sizeof(kCells[0]));
+  EXPECT_EQ(kNumCells, 27);
+
+  for (int i = 0; i < kNumCells; ++i) {
+    const int bits = kCells[i].bits;
+    const struct cudaChannelFormatDesc d = {
+        (kCells[i].mask & 1u) ? bits : 0, (kCells[i].mask & 2u) ? bits : 0,
+        (kCells[i].mask & 4u) ? bits : 0, (kCells[i].mask & 8u) ? bits : 0,
+        (enum cudaChannelFormatKind)kCells[i].kind};
+    size_t w_ours = 0xAAAA, w_off = 0xAAAA;
+    const int r_ours = (int)ours(&w_ours, &d, 0);
+    const int r_off = (int)off(&w_off, &d, 0);
+    // ① 返回码一致，且**必须是成功**（这一格官方接受）。
+    EXPECT_EQ(r_ours, r_off);
+    EXPECT_EQ(r_ours, kSuccess);
+    // ② 宽度也要一致（不只是「接受/拒绝」，宽度也得对）。
+    EXPECT_EQ(w_ours, w_off);
+  }
+
+  // ③ 同一 kind 的**邻近**格必须被拒（20），且与官方一致 ——
+  //    证明我们照抄的是「唯一一格」而不是「一类」。
+  const struct {
+    int kind;
+    int bits;
+    unsigned mask;
+  } kNearMiss[] = {
+      {4, 8, 0x01}, {4, 8, 0x03},  {4, 8, 0x0f},   // NV12 只接受 0x07
+      {4, 16, 0x07}, {4, 32, 0x07},                // NV12 只接受 8 位
+      {5, 8, 0x03}, {5, 8, 0x0f},                  // UNorm8X1 只接受 0x01
+      {7, 8, 0x01}, {7, 8, 0x03},                  // UNorm8X4 只接受 0x0f
+      {8, 8, 0x01}, {8, 32, 0x01},                 // UNorm16X1 只接受 16 位 0x01
+      {17, 16, 0x0f}, {17, 8, 0x07},               // BC1 只接受 8 位 0x0f
+      {23, 8, 0x0f}, {23, 16, 0x01},               // BC4 只接受 8 位 0x01
+      {27, 8, 0x07}, {27, 16, 0x0f},               // BC6H 只接受 16 位 0x07
+      {3, 8, 0x0f}, {3, 16, 0x01},                 // kind3（None）一格都不接受
+      {31, 8, 0x0f}, {31, 16, 0x0f}, {31, 32, 0x0f},  // kind31 一格都不接受
+      {32, 8, 0x0f}, {40, 8, 0x0f}, {99, 8, 0x0f},    // 越界 kind
+  };
+  for (const auto& c : kNearMiss) {
+    const struct cudaChannelFormatDesc d = {
+        (c.mask & 1u) ? c.bits : 0, (c.mask & 2u) ? c.bits : 0,
+        (c.mask & 4u) ? c.bits : 0, (c.mask & 8u) ? c.bits : 0,
+        (enum cudaChannelFormatKind)c.kind};
+    size_t scratch_ours = 0xAAAA, scratch_off = 0xAAAA;
+    const int r_ours = (int)ours(&scratch_ours, &d, 0);
+    const int r_off = (int)off(&scratch_off, &d, 0);
+    EXPECT_EQ(r_ours, r_off);
+    EXPECT_EQ(r_ours, kInvalidChannelDescriptor);
+  }
+
+  // ④ 非均匀位数（各通道位数不等）对 kind ≥ 4 也必须是 20。
+  const struct cudaChannelFormatDesc kMixed = {8, 16, 0, 0,
+                                               (enum cudaChannelFormatKind)4};
+  size_t m_ours = 0xAAAA, m_off = 0xAAAA;
+  EXPECT_EQ((int)ours(&m_ours, &kMixed, 0), (int)off(&m_off, &kMixed, 0));
+  EXPECT_EQ((int)ours(&m_ours, &kMixed, 0), kInvalidChannelDescriptor);
+}
+
+// ════════════════════════════════════════════════════════════════════════════
 // 3. cudaDeviceGet / SetGraphMemAttribute + cudaDeviceGraphMemTrim
 // ════════════════════════════════════════════════════════════════════════════
 TEST(DevicePropsMisc, GraphMemAttribute_GetMatchesOfficial) {

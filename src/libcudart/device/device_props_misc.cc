@@ -53,10 +53,32 @@
 //   读回：4 个 attr 在本机全为 0（没有 graph 用过显存）；Get 与驱动逐个相等。
 //
 // ── 1.3 A 组数值一致（任务书 §七.3）──────────────────────────────────────────
-//   纹理宽度：14 组 (kind,bits,通道) 组合，runtime 与驱动**逐个相等**（12 组
-//            成功且都是 1073741824 / 536870912 / 268435456，2 组 3 通道都失败）。
+//   纹理宽度：见 §一.4 与下面的「normalized kind 错位表」。
 //   图显存属性：attr 0..3 读回值 runtime == 驱动（都是 0）。
 //   原子能力位图：13 个 op 逐个查，**bitmap diffs = 0 / 13**（本机全 0）。
+//
+// ── 1.4 ⚠️ kind ≥ 4 的「规范化 / 块压缩」格式表 —— **PM 决策 (b)：按实测复制** ──
+//   完整扫描（kind **0..40**（枚举真实上界 31，多扫 9 个确认边界）× bits
+//   **0..64 逐个整数**（不采样）× **全部 16 种**通道掩码）实测：
+//   kind 4..30 的**每个** kind 恰好只接受**一格**，且**与 kind 名字完全对得上**
+//   （X1→1 通道、X2→2、X4→4、BC4→1、BC5→2、BC6H→3、BC7→4、NV12→3）。
+//   kind=3（None）与 kind≥31（含 UnsignedNormalized1010102）**一格都不接受**。
+//
+//   ⚠️ **更正**：我早先的报告把这张表说成「与公开文档矛盾 / 官方内部表下标错位」
+//   —— **那是错的**，错因是**我把 `cudaChannelFormatKind` 的枚举名记错了**。
+//   照 driver_types.h:1129-1163 原文重排后没有错位。详见报告 §八。
+//
+//   **为什么仍然照抄这张表**（PM 决策 (b)，2026-12-05）：
+//     ① 本项目的契约是**行为兼容**（AGENTS.md §9.2「错误码要求完全一致」、
+//        §5.4「差分测试逼近官方行为」）；
+//     ② **净室（§7.2）禁的是复制实现，不是复制可观测行为**；
+//     ③ 项目是**版本锁定**的（CUDA 13.0）；
+//     ④ 不照抄会在差分里留不一致。
+//   ⚠️ 更正后**理由①里的「疑似官方 bug」不成立** —— 这张表就是官方文档描述的
+//      行为本身，我们照抄的是**正确行为**。PM 的决策 (b) 因此**更加成立**。
+//
+//   表 = `kNormalizedKindCells`（.cc 里，27 行）。每行的 `fmt`/`nch` 都**逐格
+//   实测**过：喂给驱动后返回的宽度与官方**27/27 相同**。
 //
 // ════════════════════════════════════════════════════════════════════════════
 // 二、⚠️ 任务书 §二.2 的 B 组前提**实测不成立**（本 Agent 独立复核的结论）
@@ -237,16 +259,97 @@ static_assert(offsetof(cudaChannelFormatDesc, z) == 8, "z 必须在偏移 8");
 static_assert(offsetof(cudaChannelFormatDesc, w) == 12, "w 必须在偏移 12");
 static_assert(offsetof(cudaChannelFormatDesc, f) == 16, "f 必须在偏移 16");
 
+// ── kind ≥ 4 的「规范化 / 块压缩」格式表 —— **PM 决策 (b)：按实测复制** ──────
+//
+// ⚠️⚠️ **重要更正（2026-12-05，本 Agent 复核）**：我早先的报告说这张表
+// 「与公开文档矛盾 / 是官方内部表的下标错位」—— **那是错的**，错因是
+// **我把 `cudaChannelFormatKind` 的枚举名记错了**（凭印象排的名）。
+// 照 driver_types.h:1129-1163 的**原文**重排后：
+//
+//     4  NV12                       5  UnsignedNormalized8X1    6  UnsignedNormalized8X2
+//     7  UnsignedNormalized8X4      8  UnsignedNormalized16X1   9  UnsignedNormalized16X2
+//     10 UnsignedNormalized16X4     11 SignedNormalized8X1      12 SignedNormalized8X2
+//     13 SignedNormalized8X4        14 SignedNormalized16X1     15 SignedNormalized16X2
+//     16 SignedNormalized16X4       17 UnsignedBlockCompressed1（BC1）  …  30 BC7SRGB
+//     31 UnsignedNormalized1010102
+//
+// → **kind 4..30 与名字完全对得上，没有错位**：X1→1 通道、X2→2 通道、X4→4 通道、
+//   BC4→1 通道、BC5→2 通道、BC6H→3 通道、BC7→4 通道、NV12→3 通道（YUV 平面）。
+//   **唯一的真异常是 kind=31**（名字说 4 通道，官方却**一格都不接受**；
+//   驱动侧 `U1010102 + nch=4` 是有的 → 官方这张表大概停在 30，差一项）。
+//
+// **为什么仍然照抄这张表**（PM 决策 (b) 的理由，更正后**依然成立且更强**）：
+//   ① 本项目的契约是**行为兼容**（AGENTS.md §9.2「错误码要求完全一致」、
+//      §5.4「差分测试逼近官方行为」）；
+//   ② **净室（§7.2）禁的是复制实现，不是复制可观测行为**；
+//   ③ 项目是**版本锁定**的（CUDA 13.0）；
+//   ④ 不照抄会在差分里留不一致。
+//   ⚠️ 但**理由①里的「疑似官方 bug」这一条已经不成立** —— 这张表就是官方文档
+//      描述的行为本身。我们照抄的是**正确行为**，不是 bug。
+//
+// **表的来源**：完整扫描（kind **0..40**（枚举真实上界是 31，多扫 9 个确认边界）
+// × bits **0..64 逐个整数**（不采样）× **全部 16 种**通道掩码）→ 官方回 0 的格
+// **全部**列出。见 docs/reports/surface/SA-0047.md §八。
+// kind=3（None）与 kind≥31 **一格都不接受**。
+//
+// **`fmt` / `nch` 两列不是猜的，是「该 kind 对应的 CU_AD_FORMAT 及其天然通道数」**，
+// 且**逐格实测**过：把 (fmt, nch) 喂给驱动 `cuDeviceGetTexture1DLinearMaxWidth`，
+// 返回的宽度与官方**逐格相同**（27/27）。所以这不再是「标定」，而是
+// 「官方 runtime 就是这么做映射的」这一事实的直接复刻。
+struct NormalizedKindCell {
+  int kind;               // cudaChannelFormatKind 的数值（4..30）
+  int bits;               // 每个非零通道的位数（= 该格式的位宽）
+  unsigned mask;          // 哪些通道非零：bit0=x bit1=y bit2=z bit3=w
+  CUarray_format fmt;     // 该 kind 对应的 CU_AD_FORMAT
+  unsigned num_channels;  // 该格式的天然通道数
+};
+
+// 顺序按 kind 升序；**每行就是官方接受的唯一一格**（扫描结果，非推导）。
+const NormalizedKindCell kNormalizedKindCells[] = {
+    {4, 8, 0x07, CU_AD_FORMAT_NV12, 3},                 // NV12（YUV 平面 → 3 通道）
+    {5, 8, 0x01, CU_AD_FORMAT_UNORM_INT8X1, 1},         // UnsignedNormalized8X1
+    {6, 8, 0x03, CU_AD_FORMAT_UNORM_INT8X2, 2},         // UnsignedNormalized8X2
+    {7, 8, 0x0f, CU_AD_FORMAT_UNORM_INT8X4, 4},         // UnsignedNormalized8X4
+    {8, 16, 0x01, CU_AD_FORMAT_UNORM_INT16X1, 1},       // UnsignedNormalized16X1
+    {9, 16, 0x03, CU_AD_FORMAT_UNORM_INT16X2, 2},       // UnsignedNormalized16X2
+    {10, 16, 0x0f, CU_AD_FORMAT_UNORM_INT16X4, 4},      // UnsignedNormalized16X4
+    {11, 8, 0x01, CU_AD_FORMAT_SNORM_INT8X1, 1},        // SignedNormalized8X1
+    {12, 8, 0x03, CU_AD_FORMAT_SNORM_INT8X2, 2},        // SignedNormalized8X2
+    {13, 8, 0x0f, CU_AD_FORMAT_SNORM_INT8X4, 4},        // SignedNormalized8X4
+    {14, 16, 0x01, CU_AD_FORMAT_SNORM_INT16X1, 1},      // SignedNormalized16X1
+    {15, 16, 0x03, CU_AD_FORMAT_SNORM_INT16X2, 2},      // SignedNormalized16X2
+    {16, 16, 0x0f, CU_AD_FORMAT_SNORM_INT16X4, 4},      // SignedNormalized16X4
+    {17, 8, 0x0f, CU_AD_FORMAT_BC1_UNORM, 4},           // UnsignedBlockCompressed1
+    {18, 8, 0x0f, CU_AD_FORMAT_BC1_UNORM_SRGB, 4},      // UnsignedBlockCompressed1SRGB
+    {19, 8, 0x0f, CU_AD_FORMAT_BC2_UNORM, 4},           // UnsignedBlockCompressed2
+    {20, 8, 0x0f, CU_AD_FORMAT_BC2_UNORM_SRGB, 4},      // UnsignedBlockCompressed2SRGB
+    {21, 8, 0x0f, CU_AD_FORMAT_BC3_UNORM, 4},           // UnsignedBlockCompressed3
+    {22, 8, 0x0f, CU_AD_FORMAT_BC3_UNORM_SRGB, 4},      // UnsignedBlockCompressed3SRGB
+    {23, 8, 0x01, CU_AD_FORMAT_BC4_UNORM, 1},           // UnsignedBlockCompressed4
+    {24, 8, 0x01, CU_AD_FORMAT_BC4_SNORM, 1},           // SignedBlockCompressed4
+    {25, 8, 0x03, CU_AD_FORMAT_BC5_UNORM, 2},           // UnsignedBlockCompressed5
+    {26, 8, 0x03, CU_AD_FORMAT_BC5_SNORM, 2},           // SignedBlockCompressed5
+    {27, 16, 0x07, CU_AD_FORMAT_BC6H_UF16, 3},          // UnsignedBlockCompressed6H
+    {28, 16, 0x07, CU_AD_FORMAT_BC6H_SF16, 3},          // SignedBlockCompressed6H
+    {29, 8, 0x0f, CU_AD_FORMAT_BC7_UNORM, 4},           // UnsignedBlockCompressed7
+    {30, 8, 0x0f, CU_AD_FORMAT_BC7_UNORM_SRGB, 4},      // UnsignedBlockCompressed7SRGB
+    // ⚠️ **没有 31**：kind=31（UnsignedNormalized1010102）官方**一格都不接受**
+    //    （实测；驱动侧 U1010102+nch=4 是有的）→ 落到下面的 return false。
+};
+
 // ── cudaDeviceGetTexture1DLinearMaxWidth 的 desc → (format, numChannels) ────
 //
-// 实测规则（报告 §五）：kind ∈ {Signed, Unsigned, Float}；非零通道构成
-// (x,y,z,w) 的前缀且长度 ∈ {1,2,4}；存在通道位数全相等；位数 ∈ {8,16,32}，
-// Float 只允许 {16,32}。不满足 → 调用方回 cudaErrorInvalidChannelDescriptor。
+// 返回 false = desc 非法（官方回 20 = cudaErrorInvalidChannelDescriptor）。
+// **不**在这里回错误码 —— 让调用方决定。
 //
-// 返回 false = desc 非法（官方回 20）。**不**在这里回错误码 —— 让调用方决定。
+// 分三支：
+//   * kind ∈ {0,1,2}（Signed / Unsigned / Float）—— 按公开文档映射；
+//   * kind ∈ {4..30}（NV12 / Normalized / 块压缩）—— 查上面那张表；
+//   * kind == 3（None）与 kind ≥ 31 —— 一律 false（官方实测一格都不接受）。
 bool MapChannelDescToDriver(const cudaChannelFormatDesc& desc, CUarray_format* format,
                             unsigned* num_channels) {
   // ① 数非零通道；非零通道必须构成前缀（x 起、连续）。
+  //    实测：{8,0,0,8} → 20、{0,8,0,0} → 20（对**所有** kind 都成立）。
   const int bits[4] = {desc.x, desc.y, desc.z, desc.w};
   int count = 0;
   bool seen_zero = false;
@@ -254,18 +357,15 @@ bool MapChannelDescToDriver(const cudaChannelFormatDesc& desc, CUarray_format* f
     if (bits[i] == 0) {
       seen_zero = true;
     } else if (seen_zero) {
-      // 前面已经出现过 0，后面又出现非零 → 不是前缀（实测 {8,0,0,8} → 20）。
       return false;
     } else {
       ++count;
     }
   }
-  // ② 通道数只能 1 / 2 / 4（**3 不行** —— 驱动的 CU_AD_FORMAT_*X1/X2/X4
-  //    没有 X3；实测 3 通道官方回 20 而驱动回 1，所以必须我们自己挡）。
-  if (count != 1 && count != 2 && count != 4) {
+  if (count < 1 || count > 4) {
     return false;
   }
-  // ③ 存在的通道位数必须全相等，且必须为正。
+  // ② 存在的通道位数必须全相等，且必须为正。
   const int first = bits[0];
   if (first <= 0) {
     return false;
@@ -275,34 +375,59 @@ bool MapChannelDescToDriver(const cudaChannelFormatDesc& desc, CUarray_format* f
       return false;
     }
   }
-  // ④ kind + 位数 → CUarray_format。
-  //    ⚠ kind 只认 {Signed(0), Unsigned(1), Float(2)}；None(3) 与各种
-  //      Normalized / NV12（4..17）**一律判非法** —— 官方对它们的实测行为
-  //      与 kind 名字错位（报告 §五「已知限制」），本实现不照抄那个错位表。
-  switch (static_cast<int>(desc.f)) {
-    case 0:  // cudaChannelFormatKindSigned
-      if (first == 8) *format = CU_AD_FORMAT_SIGNED_INT8;
-      else if (first == 16) *format = CU_AD_FORMAT_SIGNED_INT16;
-      else if (first == 32) *format = CU_AD_FORMAT_SIGNED_INT32;
-      else return false;
-      break;
-    case 1:  // cudaChannelFormatKindUnsigned
-      if (first == 8) *format = CU_AD_FORMAT_UNSIGNED_INT8;
-      else if (first == 16) *format = CU_AD_FORMAT_UNSIGNED_INT16;
-      else if (first == 32) *format = CU_AD_FORMAT_UNSIGNED_INT32;
-      else return false;
-      break;
-    case 2:  // cudaChannelFormatKindFloat
-      // 8 位浮点无意义 → 官方回 20（实测 kind=2/bits=8 全组合都是 20）。
-      if (first == 16) *format = CU_AD_FORMAT_HALF;
-      else if (first == 32) *format = CU_AD_FORMAT_FLOAT;
-      else return false;
-      break;
-    default:
+
+  const int kind = static_cast<int>(desc.f);
+
+  // ③ kind ∈ {0,1,2}：按公开文档映射。
+  if (kind == 0 || kind == 1 || kind == 2) {
+    // 通道数只能 1 / 2 / 4（**3 不行** —— 驱动的 CU_AD_FORMAT_*X1/X2/X4 没有
+    // X3；实测 3 通道官方回 20 而驱动回 1，所以必须我们自己挡）。
+    if (count != 1 && count != 2 && count != 4) {
       return false;
+    }
+    switch (kind) {
+      case 0:  // cudaChannelFormatKindSigned
+        if (first == 8) *format = CU_AD_FORMAT_SIGNED_INT8;
+        else if (first == 16) *format = CU_AD_FORMAT_SIGNED_INT16;
+        else if (first == 32) *format = CU_AD_FORMAT_SIGNED_INT32;
+        else return false;
+        break;
+      case 1:  // cudaChannelFormatKindUnsigned
+        if (first == 8) *format = CU_AD_FORMAT_UNSIGNED_INT8;
+        else if (first == 16) *format = CU_AD_FORMAT_UNSIGNED_INT16;
+        else if (first == 32) *format = CU_AD_FORMAT_UNSIGNED_INT32;
+        else return false;
+        break;
+      default:  // kind == 2：cudaChannelFormatKindFloat
+        // 8 位浮点无意义 → 官方回 20（实测 kind=2/bits=8 全组合都是 20）。
+        if (first == 16) *format = CU_AD_FORMAT_HALF;
+        else if (first == 32) *format = CU_AD_FORMAT_FLOAT;
+        else return false;
+        break;
+    }
+    *num_channels = static_cast<unsigned>(count);
+    return true;
   }
-  *num_channels = static_cast<unsigned>(count);
-  return true;
+
+  // ④ kind ∈ {4..30}：查表 —— desc 必须**逐字**等于表里那一格。
+  for (const NormalizedKindCell& cell : kNormalizedKindCells) {
+    if (cell.kind != kind) {
+      continue;
+    }
+    if (first != cell.bits) {
+      return false;  // 位数不对 → 官方也不接受（实测每个 kind 只有一格）
+    }
+    // 前缀已保证「非零通道就是最前面 count 个」→ 掩码 = 低 count 位全 1。
+    const unsigned mask = (1u << static_cast<unsigned>(count)) - 1u;
+    if (mask != cell.mask) {
+      return false;
+    }
+    *format = cell.fmt;
+    *num_channels = cell.num_channels;
+    return true;
+  }
+  // kind == 3（None）、kind == 31、以及 > 31 的未知值 → 官方实测一格都不接受。
+  return false;
 }
 
 // ── 观测钩子的计数 ──────────────────────────────────────────────────────────

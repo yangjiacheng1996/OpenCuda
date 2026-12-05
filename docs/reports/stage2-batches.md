@@ -83,6 +83,7 @@ runtime 的 device 级语义 ↔ 驱动的 context 级语义**不对等** |
 | 23 | **PM 写的驱动导出表也会错**（第 6 次「记录不可全信」） | `cuDeviceFlushGPUDirectRDMAWrites` **不存在**，但 **`cuFlushGPUDirectRDMAWrites` 存在**（少一个 `Device`）；`cuDeviceRegister/UnregisterAsyncNotification` **存在**。→ **dlsym 前逐字核导出表**；实现里**每个驱动入口单独判空**（猜名字会静默拿到 `nullptr`） |
 | 24 | **「驱动比 runtime 宽」的地方，透传会露馅** | `count > 13`：官方 **1** / 驱动 **0**；texture 的 desc 校验：驱动没有 desc 概念（3 通道 → 驱动 1 / 官方 20；全 0 desc → 驱动 **0** / 官方 20）→ **必须自挡**。且**校验顺序在不同符号上相反**（graph mem 是 device 先判；texture/atomic/NvSci/async 是指针·desc·callback 先判）→ **不能套同一模板** |
 | 25 | **`EXPECT_EQ(f(), g())` 里不要放有副作用的调用** | 「对同一句柄注销第二次」官方与驱动**都段错误**；SA-0047 在两个 `EXPECT_EQ` 里各调了一次注销 → 第二次崩。→ **先存变量再比较** |
+| 26 | **枚举名字必须从头文件原文抄；扫描类探针必须先确认枚举的完整值域**（2026-12-05，SA-0047 自查） | v1 把 `cudaChannelFormatKind` 的上界记成 **17**（实际 **31**，`driver_types.h:1129-1163`）→ 扫描只扫到 17 → 漏了 18..31 整族块压缩 → 得出「官方表与文档矛盾」的**错误结论**。→ **发现反常时先怀疑自己的前提**；这与第 23 条（PM 写的事实也要复核）**互为镜像** —— Agent 写的结论同样要复核 |
 
 ## 4. 剩余的 `W` 按族分布（批次 E/F 排期用）
 
