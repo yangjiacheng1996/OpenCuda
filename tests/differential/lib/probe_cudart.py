@@ -4469,6 +4469,969 @@ def case_graph_a3d_user_object_roundtrip(api: Api):
         _destroy_graph(api, graph)
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# SA-0073 · 差分欠账的尾巴：图 A3b（kernel 节点）+ A3c（exec update / mem 节点）
+# ══════════════════════════════════════════════════════════════════════════
+# 来源（docs/reports/surface/ 的「建议」节）：
+#   · SA-0064（A3b kernel 节点）       §四/§五/§六 → 错误路径 + attribute 三件套
+#   · SA-0065（A3c exec update/mem）   §四/§五/§七/§八 → round-trip + ExecUpdate 语义
+#                                      + 分派 + 24 条错误矩阵
+#
+# 铁律（AGENTS.md §9.2.1 / README §19）同 SA-0071 批；另加本批专属的三条：
+#   1. **A3b 成功路径经官方不可达**（SA-0064 §六.1：官方对裸 CUfunction 回 400；
+#      伪造指针段错误 §五.1）→ kernel 节点的 Add→Set→Get round-trip 差分做不了，
+#      由单测的转换钩子 round-trip 覆盖（opencuda_cudart_graph_a3b_params_to/from_driver）；
+#      本批只补错误路径 / 透传语义 / attribute 三件套。
+#   2. **段错误路径严禁进**（SA-0064 §五.1 / SA-0065 §九）：
+#      AddKernelNode/SetParams func=伪造指针、ExecKernelNodeSetParams params=NULL、
+#      KernelNodeSetAttribute value=NULL（含双 NULL）—— 全部只由单测覆盖。
+#   3. **图分配严禁 launch 前 cudaFree**（SA-0065 §四.1：返回 1）；清理一律
+#      「未 free 直接 graph_destroy」（V4 实测 0，有界泄漏到隔离子进程退出）。
+
+# ── 结构体布局（gcc + offsetof 对官方头实测，2026-12-06，见交付说明）──────────
+# ⚠ C 模式下这些类型只有 struct tag（无裸 typedef）→ 实测程序里一律带 struct。
+
+
+class _Dim3U32(ctypes.Structure):
+    """dim3（vector_types.h）：3 个 unsigned int，sizeof=12（x@0 y@4 z@8，实测）。"""
+    _fields_ = [("x", ctypes.c_uint), ("y", ctypes.c_uint), ("z", ctypes.c_uint)]
+
+
+class _KernelNodeParams(ctypes.Structure):
+    """cudaKernelNodeParams（runtime 形态，56B；实测）：
+    func@0 gridDim@8 blockDim@20 sharedMemBytes@32 kernelParams@40 extra@48。
+    ⚠ 驱动侧 CUDA_KERNEL_NODE_PARAMS_v2 是 72B（尾部多 kern@56 / ctx@64，SA-0064 §三.2）
+      → 转换层在 src/（56↔72 逐字段），差分只接触 runtime 的 56B 形态。"""
+    _fields_ = [("func", ctypes.c_void_p),
+                ("gridDim", _Dim3U32),
+                ("blockDim", _Dim3U32),
+                ("sharedMemBytes", ctypes.c_uint),
+                ("kernelParams", ctypes.c_void_p),
+                ("extra", ctypes.c_void_p)]
+
+
+class _MemAllocNodeParams(ctypes.Structure):
+    """cudaMemAllocNodeParams（120B；实测）：
+    poolProps@0（cudaMemPoolProps 88B，复用 SA-0038 的 _MemPoolProps）
+    accessDescs@88 accessDescCount@96 bytesize@104 dptr@112。
+    ⚠ dptr 是 **out**：AddMemAllocNode 在 **Add 时**就写它（SA-0065 §四.1）。"""
+    _fields_ = [("poolProps", _MemPoolProps),
+                ("accessDescs", ctypes.c_void_p),
+                ("accessDescCount", ctypes.c_size_t),
+                ("bytesize", ctypes.c_size_t),
+                ("dptr", ctypes.c_void_p)]
+
+
+class _ExecUpdateResultInfo(ctypes.Structure):
+    """cudaGraphExecUpdateResultInfo（24B；实测）：result@0 errorNode@8 errorFromNode@16。"""
+    _fields_ = [("result", ctypes.c_int),
+                ("errorNode", ctypes.c_void_p),
+                ("errorFromNode", ctypes.c_void_p)]
+
+
+class _HostNodeParams(ctypes.Structure):
+    """cudaHostNodeParams（16B；实测）：fn@0 userData@8。
+    ⚠ fn 的类型是 cudaHostFn_t = void(*)(void* userData)（**1 参**，driver_types.h:1397）。"""
+    _fields_ = [("fn", ctypes.c_void_p), ("userData", ctypes.c_void_p)]
+
+
+class _GnpMemset(ctypes.Structure):
+    """cudaGraphNodeParams::memset 成员（cudaMemsetParamsV2，40B，与 cudaMemsetParams
+    逐字段同布局；实测）。"""
+    _fields_ = [("dst", ctypes.c_void_p),
+                ("pitch", ctypes.c_size_t),
+                ("value", ctypes.c_uint),
+                ("elementSize", ctypes.c_uint),
+                ("width", ctypes.c_size_t),
+                ("height", ctypes.c_size_t)]
+
+
+class _GnpHost(ctypes.Structure):
+    """cudaGraphNodeParams::host 成员（cudaHostNodeParamsV2，16B；实测）：fn@0 userData@8。"""
+    _fields_ = [("fn", ctypes.c_void_p), ("userData", ctypes.c_void_p)]
+
+
+class _GraphNodeParamsU(ctypes.Union):
+    """cudaGraphNodeParams 的 union（232B，由 reserved1[29] 撑大）。
+    ⚠ 必须含 reserved1 —— 否则 union 缩到 40B、reserved2 漂到 @56（sizeof=64 ≠ 256）。"""
+    _fields_ = [("reserved1", ctypes.c_longlong * 29),
+                ("memset", _GnpMemset),
+                ("host", _GnpHost)]
+
+
+class _GraphNodeParams(ctypes.Structure):
+    """cudaGraphNodeParams tagged-union（256B；实测）：
+    type@0 reserved0@4[3] union@16（232B）reserved2@248。
+    union 内：memset.dst@16 pitch@24 value@32 elementSize@36 width@40 height@48
+              host.fn@16 host.userData@24。"""
+    _fields_ = [("type", ctypes.c_int),
+                ("reserved0", ctypes.c_int * 3),
+                ("u", _GraphNodeParamsU),
+                ("reserved2", ctypes.c_longlong)]
+
+
+# 布局自检（等价 static_assert：漂移 = 导入即错，而不是静默读错字段）。
+# ⚠ 标量字段不能 addressof → 用「写哨兵字节 + 扫描原始内存」实测偏移
+#   （哨兵取清一色字节，天然与大小端无关；各字段哨兵互不冲突）。
+assert ctypes.sizeof(_KernelNodeParams) == 56, "cudaKernelNodeParams 布局漂移"
+assert ctypes.sizeof(_MemAllocNodeParams) == 120, "cudaMemAllocNodeParams 布局漂移"
+assert ctypes.sizeof(_ExecUpdateResultInfo) == 24, "cudaGraphExecUpdateResultInfo 布局漂移"
+assert ctypes.sizeof(_HostNodeParams) == 16, "cudaHostNodeParams 布局漂移"
+assert ctypes.sizeof(_GraphNodeParams) == 256, "cudaGraphNodeParams 布局漂移"
+
+_knp = _KernelNodeParams()
+_knp.func = 0x0101010101010101
+_knp.gridDim = _Dim3U32(0x02020202, 0x03030303, 0x04040404)
+_knp.blockDim = _Dim3U32(0x05050505, 0x06060606, 0x07070707)
+_knp.sharedMemBytes = 0x08080808
+_knp.kernelParams = 0x0909090909090909
+_knp.extra = 0x0A0A0A0A0A0A0A0A
+_raw = ctypes.string_at(ctypes.addressof(_knp), ctypes.sizeof(_knp))
+assert (_raw.find(b"\x01" * 8), _raw.find(b"\x02" * 4), _raw.find(b"\x03" * 4),
+        _raw.find(b"\x04" * 4), _raw.find(b"\x05" * 4), _raw.find(b"\x06" * 4),
+        _raw.find(b"\x07" * 4), _raw.find(b"\x08" * 4), _raw.find(b"\x09" * 8),
+        _raw.find(b"\x0a" * 8)) == (0, 8, 12, 16, 20, 24, 28, 32, 40, 48), \
+    "cudaKernelNodeParams 字段偏移漂移"
+
+_manp = _MemAllocNodeParams()
+_manp.accessDescs = 0x0B0B0B0B0B0B0B0B
+_manp.accessDescCount = 0x0C0C0C0C0C0C0C0C
+_manp.bytesize = 0x0D0D0D0D0D0D0D0D
+_manp.dptr = 0x0E0E0E0E0E0E0E0E
+_raw = ctypes.string_at(ctypes.addressof(_manp), ctypes.sizeof(_manp))
+assert (ctypes.addressof(_manp.poolProps) - ctypes.addressof(_manp),
+        _raw.find(b"\x0b" * 8), _raw.find(b"\x0c" * 8),
+        _raw.find(b"\x0d" * 8), _raw.find(b"\x0e" * 8)) == (0, 88, 96, 104, 112), \
+    "cudaMemAllocNodeParams 字段偏移漂移"
+
+_gnp = _GraphNodeParams()
+_gnp.type = 0x0F0F0F0F
+_raw = ctypes.string_at(ctypes.addressof(_gnp), ctypes.sizeof(_gnp))
+assert _raw.find(b"\x0f" * 4) == 0, "cudaGraphNodeParams.type 偏移漂移"
+_gnp.u.memset.dst = 0x1111111111111111
+_raw = ctypes.string_at(ctypes.addressof(_gnp), ctypes.sizeof(_gnp))
+assert _raw.find(b"\x11" * 8) == 16, "cudaGraphNodeParams.memset 偏移漂移"
+_gnp.u.memset.value = 0x10101010
+_raw = ctypes.string_at(ctypes.addressof(_gnp), ctypes.sizeof(_gnp))
+assert _raw.find(b"\x10" * 4) == 32, "cudaGraphNodeParams.memset.value 偏移漂移"
+_gnp.u.host.fn = 0x1212121212121212          # union：与 memset.dst 同址（覆盖，无妨）
+_raw = ctypes.string_at(ctypes.addressof(_gnp), ctypes.sizeof(_gnp))
+assert _raw.find(b"\x12" * 8) == 16, "cudaGraphNodeParams.host 偏移漂移"
+_gnp.u.host.userData = 0x1313131313131313
+_gnp.reserved2 = 0x1414141414141414
+_raw = ctypes.string_at(ctypes.addressof(_gnp), ctypes.sizeof(_gnp))
+assert (_raw.find(b"\x13" * 8), _raw.find(b"\x14" * 8)) == (24, 248), \
+    "cudaGraphNodeParams.host.userData / reserved2 偏移漂移"
+
+# ── 枚举常量（driver_types.h；gcc 实测 2026-12-06，与 SA-0064/SA-0065 报告零漂移）──
+_GRAPH_NODE_TYPE_KERNEL = 0
+_GRAPH_NODE_TYPE_MEMSET = 2
+_GRAPH_NODE_TYPE_HOST = 3
+_GRAPH_NODE_TYPE_EMPTY = 5
+# cudaGraphExecUpdateResult（注意：不是 906！失败码是 910 —— SA-0065 §五.2）
+_UPDATE_RESULT_SUCCESS = 0
+_UPDATE_RESULT_TOPOLOGY_CHANGED = 2
+_UPDATE_RESULT_NODE_TYPE_CHANGED = 3
+_ERR_GRAPH_EXEC_UPDATE_FAILURE = 910
+# cudaKernelNodeAttrID（= cudaLaunchAttributeID 宏改名）：Ignore=0；99 = 非法
+_KERNEL_NODE_ATTR_IGNORE = 0
+_KERNEL_NODE_ATTR_BAD = 99
+# cudaMemAllocationType / cudaMemLocationType
+_MEM_ALLOC_TYPE_PINNED = 1
+_MEM_LOC_TYPE_DEVICE = 1
+
+
+# host 节点回调：cudaHostFn_t = void(*)(void* userData)（**1 参**）。
+# ⚠ 与 SA-0036 的 _HOST_FN（3 参，stream callback 族）**不是同一类型** ——
+#   这里按 driver_types.h:1397 的真实原型声明。引用必须保留（模块级列表），
+#   否则被 GC → 驱动回调时崩。
+_HostNodeFnT = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+_HOST_NODE_FN_KEEP: List[Any] = []
+
+
+def _host_node_fn():
+    """返回一个合规的 host 节点回调（no-op）。引用挂在模块级列表上。"""
+    cb = _HostNodeFnT(lambda _ud: None)
+    _HOST_NODE_FN_KEEP.append(cb)
+    return ctypes.cast(cb, ctypes.c_void_p)
+
+
+def _alloc_params(bytesize: int) -> _MemAllocNodeParams:
+    """一份**合法**的 cudaMemAllocNodeParams（Pinned / handleTypes=None / {Device,0} /
+    reserved 全 0）。⚠ SA-0065 §四.1：mempool 夹具**不必需**（poolProps 是属性不是池句柄）。"""
+    p = _MemAllocNodeParams()
+    p.poolProps.allocType = _MEM_ALLOC_TYPE_PINNED
+    p.poolProps.handleTypes = 0
+    p.poolProps.location.type = _MEM_LOC_TYPE_DEVICE
+    p.poolProps.location.id = 0
+    p.poolProps.win32SecurityAttributes = None
+    p.poolProps.maxSize = 0
+    p.poolProps.usage = 0
+    p.accessDescs = None
+    p.accessDescCount = 0
+    p.bytesize = bytesize
+    p.dptr = None            # out：Add 时由实现写入
+    return p
+
+
+def _kernel_node_params(func=None, grid=(1, 1, 1), block=(1, 1, 1)) -> _KernelNodeParams:
+    """一份 cudaKernelNodeParams（func=None → NULL；⚠ 不用伪造指针 —— 官方段错误）。"""
+    p = _KernelNodeParams()
+    p.func = func
+    p.gridDim = _Dim3U32(*grid)
+    p.blockDim = _Dim3U32(*block)
+    p.sharedMemBytes = 0
+    p.kernelParams = None
+    p.extra = None
+    return p
+
+
+def _memset_params(dst, value: int, width: int, es: int, height: int = 1,
+                   pitch: int = 0) -> _MemsetParams:
+    """一份 cudaMemsetParams（dst 必须是真实设备内存；Add 不 launch 也要求 dst 合法）。"""
+    p = _MemsetParams()
+    p.dst = dst
+    p.pitch = pitch
+    p.value = value
+    p.elementSize = es
+    p.width = width
+    p.height = height
+    return p
+
+
+def _add_empty(api: Api, graph):
+    """往图里加一个空节点（返回 (node, rc)）。"""
+    fn = api.fn("cudaGraphAddEmptyNode",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                 ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t], ctypes.c_int)
+    node = ctypes.c_void_p()
+    return node, fn(ctypes.byref(node), graph, None, ctypes.c_size_t(0))
+
+
+def _instantiate(api: Api, graph):
+    """实例化（不 launch；返回 (exec, rc)）。"""
+    fn = api.fn("cudaGraphInstantiateWithFlags",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint64],
+                ctypes.c_int)
+    exe = ctypes.c_void_p()
+    return exe, fn(ctypes.byref(exe), graph, 0)
+
+
+def _exec_destroy(api: Api, exe) -> None:
+    if exe is not None and exe.value:
+        api.fn("cudaGraphExecDestroy", [ctypes.c_void_p], ctypes.c_int)(exe)
+
+
+# ── 图 A3b：kernel 节点（SA-0064 §四/§五）—— 错误路径 + 透传语义 ──────────────
+#
+# ⚠ 成功路径经官方不可达（§六.1）→ 本批不做 Add→Set→Get round-trip（裁剪理由见交付说明）。
+# ⚠ 校验顺序（§四.5）：params 指针（→1）**最先**，然后 func（→98，runtime 专属码，
+#   驱动没有 98），再图/出参/节点句柄/节点类型。失败时**不写出参**（哨兵保持）。
+
+
+def case_graph_a3b_add_kernel_node_errors(api: Api):
+    """AddKernelNode 错误路径矩阵（SA-0064 §四.1，剔除 func=伪造指针的段错误行）。
+
+    期望（官方实测，每行独立验证过）：
+      带节点图 + func=NULL → 98（pGraphNode 不写）；带节点图/新图 + params=NULL → 1；
+      params=NULL + 图 NULL（双非法）→ 1（params 先于 func）；
+      图 NULL + params(func=NULL) → 98（pGraphNode 不写）；
+      出参 NULL + 图 NULL/新图 + params(func=NULL) → 98；
+      func=NULL + gridDim=0 → 98（func 先于 grid 校验）。
+    ⚠ func 只用 NULL（合法非法输入）；伪造指针（0x1234）官方段错误 → 严禁进。
+    ⚠ 图族 → runtime.graph_ 前缀 → 逐用例子进程隔离。⚠ 自清理：两张图。
+    """
+    api.clear_last_error()
+    graph_node, rc_g1 = _mk_graph(api)
+    new_graph, rc_g2 = _mk_graph(api)
+    if rc_g1 != 0 or rc_g2 != 0 or not graph_node.value or not new_graph.value:
+        _destroy_graph(api, graph_node)
+        _destroy_graph(api, new_graph)
+        return [err("rc", rc_g1 or rc_g2)]
+    add_empty = api.fn("cudaGraphAddEmptyNode",
+                       [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                        ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t], ctypes.c_int)
+    dummy = ctypes.c_void_p()
+    rc_dummy = add_empty(ctypes.byref(dummy), graph_node, None, ctypes.c_size_t(0))
+    if rc_dummy != 0:
+        _destroy_graph(api, graph_node)
+        _destroy_graph(api, new_graph)
+        return [err("rc", rc_dummy)]
+    add_kn = api.fn("cudaGraphAddKernelNode",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                     ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                     ctypes.POINTER(_KernelNodeParams)], ctypes.c_int)
+    p_func_null = _kernel_node_params(func=None)
+    p_func_null_grid0 = _kernel_node_params(func=None, grid=(0, 0, 0))
+    try:
+        out: Dict[str, Any] = {}
+        # ① 带节点图 + func=NULL → 98，pGraphNode 不写
+        n = ctypes.c_void_p(0xDEADBEEF)
+        out["rc"] = add_kn(ctypes.byref(n), graph_node, None, ctypes.c_size_t(0),
+                           ctypes.byref(p_func_null))
+        out["node_untouched"] = 1 if n.value == 0xDEADBEEF else 0
+        # ② 带节点图 + params=NULL → 1，pGraphNode 不写
+        n = ctypes.c_void_p(0xDEADBEEF)
+        out["rc_params_null_with_nodes"] = add_kn(ctypes.byref(n), graph_node, None,
+                                                  ctypes.c_size_t(0), None)
+        out["node_untouched_params_null"] = 1 if n.value == 0xDEADBEEF else 0
+        # ③ params=NULL + 图 NULL（双非法）→ 1（params 指针先于 func 校验）
+        out["rc_params_null_graph_null"] = add_kn(None, None, None, ctypes.c_size_t(0), None)
+        # ④ params=NULL + 新图 → 1
+        out["rc_params_null_new_graph"] = add_kn(None, new_graph, None, ctypes.c_size_t(0), None)
+        # ⑤ 图 NULL + params(func=NULL) → 98，pGraphNode 不写
+        n = ctypes.c_void_p(0xDEADBEEF)
+        out["rc_graph_null_func_null"] = add_kn(ctypes.byref(n), None, None,
+                                                ctypes.c_size_t(0), ctypes.byref(p_func_null))
+        out["node_untouched_graph_null"] = 1 if n.value == 0xDEADBEEF else 0
+        # ⑥ 出参 NULL + 图 NULL + params(func=NULL) → 98
+        out["rc_out_null_graph_null_func_null"] = add_kn(None, None, None,
+                                                         ctypes.c_size_t(0),
+                                                         ctypes.byref(p_func_null))
+        # ⑦ 出参 NULL + 新图 + params(func=NULL) → 98
+        out["rc_out_null_new_graph_func_null"] = add_kn(None, new_graph, None,
+                                                        ctypes.c_size_t(0),
+                                                        ctypes.byref(p_func_null))
+        # ⑧ func=NULL + gridDim=0 → 98（func 先于 grid 校验）
+        out["rc_func_null_grid0"] = add_kn(None, graph_node, None, ctypes.c_size_t(0),
+                                           ctypes.byref(p_func_null_grid0))
+        return [
+            err("rc", out["rc"]),
+            num("node_untouched", out["node_untouched"]),
+            err("rc_params_null_with_nodes", out["rc_params_null_with_nodes"]),
+            num("node_untouched_params_null", out["node_untouched_params_null"]),
+            err("rc_params_null_graph_null", out["rc_params_null_graph_null"]),
+            err("rc_params_null_new_graph", out["rc_params_null_new_graph"]),
+            err("rc_graph_null_func_null", out["rc_graph_null_func_null"]),
+            num("node_untouched_graph_null", out["node_untouched_graph_null"]),
+            err("rc_out_null_graph_null_func_null", out["rc_out_null_graph_null_func_null"]),
+            err("rc_out_null_new_graph_func_null", out["rc_out_null_new_graph_func_null"]),
+            err("rc_func_null_grid0", out["rc_func_null_grid0"]),
+        ]
+    finally:
+        _destroy_graph(api, graph_node)
+        _destroy_graph(api, new_graph)
+
+
+def case_graph_a3b_get_set_params_errors(api: Api):
+    """GetParams / SetParams / ExecKernelNodeSetParams 错误路径（SA-0064 §四.2/§四.3）。
+
+    GetParams 纯直通（全部回 1）：node=NULL → 1；出参=NULL（真空节点）→ 1；
+    双 NULL → 1；空节点 + 哨兵出参 → 1 **且不写出参**（哨兵保持）。
+    SetParams（func 守卫先于节点校验）：node=NULL + params(func=NULL) → 98；
+    params=NULL（真空节点）→ 1；双 NULL → 1；空节点 + params(func=NULL) → 98。
+    ExecKernelNodeSetParams（同一 func 守卫；params 一律**非 NULL 且 func=NULL**）：
+    exec=NULL + 真节点 → 98；真 exec + node=NULL → 98；双 NULL → 98；
+    真 exec + 真空节点 → 98。
+    ⚠ 剔除：ExecSetParams(真 exec, 真节点, params=NULL) → **官方段错误**（§五.1）→ 单测覆盖。
+    ⚠ 图族 → 隔离。⚠ 自清理：图 + exec。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    if rc_graph != 0 or not graph.value:
+        _destroy_graph(api, graph)
+        return [err("rc", rc_graph)]
+    empty, rc_empty = _add_empty(api, graph)
+    exe, rc_inst = _instantiate(api, graph)
+    if rc_empty != 0 or rc_inst != 0 or not empty.value:
+        _exec_destroy(api, exe)
+        _destroy_graph(api, graph)
+        return [err("rc", rc_empty or rc_inst)]
+    get_p = api.fn("cudaGraphKernelNodeGetParams",
+                   [ctypes.c_void_p, ctypes.POINTER(_KernelNodeParams)], ctypes.c_int)
+    set_p = api.fn("cudaGraphKernelNodeSetParams",
+                   [ctypes.c_void_p, ctypes.POINTER(_KernelNodeParams)], ctypes.c_int)
+    esp = api.fn("cudaGraphExecKernelNodeSetParams",
+                 [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_KernelNodeParams)],
+                 ctypes.c_int)
+    p_func_null = _kernel_node_params(func=None)
+    try:
+        out: Dict[str, Any] = {}
+        # GetParams（§四.2）
+        gp_out = _KernelNodeParams()
+        out["rc"] = get_p(None, ctypes.byref(gp_out))                       # node=NULL → 1
+        out["rc_gp_out_null"] = get_p(empty, None)                          # 出参 NULL → 1
+        out["rc_gp_both_null"] = get_p(None, None)                          # 双 NULL → 1
+        sent = _KernelNodeParams()
+        sent.func = 0xDEADBEEF
+        sent.gridDim = _Dim3U32(0x11, 0x22, 0x33)
+        sent.blockDim = _Dim3U32(0x44, 0x55, 0x66)
+        sent.sharedMemBytes = 0x77
+        sent.kernelParams = 0xDEAD
+        sent.extra = 0xDEAD
+        out["rc_gp_empty_sentinel"] = get_p(empty, ctypes.byref(sent))      # 空节点 → 1
+        out["gp_out_untouched"] = 1 if (
+            sent.func == 0xDEADBEEF and sent.gridDim.x == 0x11
+            and sent.blockDim.z == 0x66 and sent.sharedMemBytes == 0x77
+            and sent.kernelParams == 0xDEAD and sent.extra == 0xDEAD) else 0
+        # SetParams（§四.3）
+        out["rc_sp_node_null"] = set_p(None, ctypes.byref(p_func_null))     # → 98
+        out["rc_sp_params_null"] = set_p(empty, None)                       # → 1
+        out["rc_sp_both_null"] = set_p(None, None)                          # → 1
+        out["rc_sp_empty_func_null"] = set_p(empty, ctypes.byref(p_func_null))  # → 98
+        # ExecKernelNodeSetParams（§四.3；params 非 NULL + func=NULL）
+        out["rc_esp_exec_null"] = esp(None, empty, ctypes.byref(p_func_null))       # → 98
+        out["rc_esp_node_null"] = esp(exe, None, ctypes.byref(p_func_null))         # → 98
+        out["rc_esp_both_null"] = esp(None, None, ctypes.byref(p_func_null))        # → 98
+        out["rc_esp_empty_func_null"] = esp(exe, empty, ctypes.byref(p_func_null))  # → 98
+        return [
+            err("rc", out["rc"]),
+            err("rc_gp_out_null", out["rc_gp_out_null"]),
+            err("rc_gp_both_null", out["rc_gp_both_null"]),
+            err("rc_gp_empty_sentinel", out["rc_gp_empty_sentinel"]),
+            num("gp_out_untouched", out["gp_out_untouched"]),
+            err("rc_sp_node_null", out["rc_sp_node_null"]),
+            err("rc_sp_params_null", out["rc_sp_params_null"]),
+            err("rc_sp_both_null", out["rc_sp_both_null"]),
+            err("rc_sp_empty_func_null", out["rc_sp_empty_func_null"]),
+            err("rc_esp_exec_null", out["rc_esp_exec_null"]),
+            err("rc_esp_node_null", out["rc_esp_node_null"]),
+            err("rc_esp_both_null", out["rc_esp_both_null"]),
+            err("rc_esp_empty_func_null", out["rc_esp_empty_func_null"]),
+        ]
+    finally:
+        _exec_destroy(api, exe)
+        _destroy_graph(api, graph)
+
+
+def case_graph_a3b_attr_triad_errors(api: Api):
+    """attribute 三件套（Get/Set/CopyAttributes）错误路径（SA-0064 §四.4）。
+
+    三件套**纯直通**（与驱动逐项一致 → 全部回 1）：
+      GetAttribute：node=NULL / 出参=NULL / 双 NULL / 坏 attr(99) / 空节点 → 全 1，
+        且空节点路径**不写出参**（哨兵 0xCD 逐字节保持）；
+      SetAttribute：node=NULL / 空节点 / 坏 attr → 全 1（value 一律非 NULL）；
+      CopyAttributes：四种组合（双 NULL / dst NULL / src NULL / 两真空节点）→ 全 1。
+    ⚠ 剔除：SetAttribute value=NULL（含双 NULL）→ **官方段错误**（§五.1）→ 单测覆盖。
+    ⚠ 图族 → 隔离。⚠ 自清理：图。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    if rc_graph != 0 or not graph.value:
+        _destroy_graph(api, graph)
+        return [err("rc", rc_graph)]
+    e1, rc_e1 = _add_empty(api, graph)
+    e2, rc_e2 = _add_empty(api, graph)
+    if rc_e1 != 0 or rc_e2 != 0 or not e1.value or not e2.value:
+        _destroy_graph(api, graph)
+        return [err("rc", rc_e1 or rc_e2)]
+    get_attr = api.fn("cudaGraphKernelNodeGetAttribute",
+                      [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+    set_attr = api.fn("cudaGraphKernelNodeSetAttribute",
+                      [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+    copy_attr = api.fn("cudaGraphKernelNodeCopyAttributes",
+                       [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+    val = (ctypes.c_byte * 64)()          # cudaKernelNodeAttrValue = 64B 联合体（全 0）
+    sent = (ctypes.c_byte * 64)(*([0xCD] * 64))   # 哨兵：逐字节 0xCD（同 SA-0064 单测）
+    try:
+        out: Dict[str, Any] = {}
+        out["rc"] = get_attr(None, _KERNEL_NODE_ATTR_IGNORE, ctypes.byref(val))   # → 1
+        out["rc_ga_out_null"] = get_attr(e1, _KERNEL_NODE_ATTR_IGNORE, None)      # → 1
+        out["rc_ga_both_null"] = get_attr(None, _KERNEL_NODE_ATTR_IGNORE, None)   # → 1
+        out["rc_ga_empty_sentinel"] = get_attr(e1, _KERNEL_NODE_ATTR_IGNORE,
+                                               ctypes.byref(sent))                # → 1
+        out["ga_val_untouched"] = 1 if all(b == 0xCD for b in bytes(sent)) else 0
+        out["rc_ga_bad_attr"] = get_attr(e1, _KERNEL_NODE_ATTR_BAD, ctypes.byref(val))  # → 1
+        out["rc_sa_node_null"] = set_attr(None, _KERNEL_NODE_ATTR_IGNORE,
+                                          ctypes.byref(val))                     # → 1
+        out["rc_sa_empty"] = set_attr(e1, _KERNEL_NODE_ATTR_IGNORE,
+                                      ctypes.byref(val))                         # → 1
+        out["rc_sa_bad_attr"] = set_attr(e1, _KERNEL_NODE_ATTR_BAD,
+                                         ctypes.byref(val))                      # → 1
+        out["rc_ca_both_null"] = copy_attr(None, None)                           # → 1
+        out["rc_ca_dst_null"] = copy_attr(None, e2)                              # → 1
+        out["rc_ca_src_null"] = copy_attr(e1, None)                              # → 1
+        out["rc_ca_empty_empty"] = copy_attr(e1, e2)                             # → 1
+        return [
+            err("rc", out["rc"]),
+            err("rc_ga_out_null", out["rc_ga_out_null"]),
+            err("rc_ga_both_null", out["rc_ga_both_null"]),
+            err("rc_ga_empty_sentinel", out["rc_ga_empty_sentinel"]),
+            num("ga_val_untouched", out["ga_val_untouched"]),
+            err("rc_ga_bad_attr", out["rc_ga_bad_attr"]),
+            err("rc_sa_node_null", out["rc_sa_node_null"]),
+            err("rc_sa_empty", out["rc_sa_empty"]),
+            err("rc_sa_bad_attr", out["rc_sa_bad_attr"]),
+            err("rc_ca_both_null", out["rc_ca_both_null"]),
+            err("rc_ca_dst_null", out["rc_ca_dst_null"]),
+            err("rc_ca_src_null", out["rc_ca_src_null"]),
+            err("rc_ca_empty_empty", out["rc_ca_empty_empty"]),
+        ]
+    finally:
+        _destroy_graph(api, graph)
+
+
+# ── 图 A3c：mem 节点 round-trip + 错误矩阵 + ExecUpdate 语义 + 分派 ─────────────
+#
+# ⚠ 全部**不 launch**（全链受 ISSUE-0007 / SA-0065 §八 限制不进差分；launch 类
+#   语义由单测两侧并排覆盖）。
+# ⚠ MemFreeNodeGetParams 的出参是「8 字节输出槽的地址」（官方声明 void*，不是
+#   void**）→ 必须传 &slot（SA-0065 §五.3：传哨兵本身会写飞 → 段错误）。
+
+
+def case_graph_a3c_mem_node_roundtrip(api: Api):
+    """mem 节点 round-trip：AddMemAllocNode → GetParams 逐字段 == 构造（SA-0065 §四.1/§八.2）。
+
+    期望：Add(bytesize=256, Pinned/{Device,0}) → 0，**dptr 在 Add 时就被填**；
+    GetParams（哨兵预置 bytesize=0xDEAD / allocType=0x7F / loc.id=-123 验证驱动真的写了）
+    → bytesize=256 / dptr==Add 时的值 / allocType=1 / handleTypes=0 / loc.type=1 /
+    loc.id=0 / accessDescCount=0；AddMemFreeNode(deps=[alloc]) → 0；
+    MemFreeNodeGetParams → dptr == 传入值。
+    ⚠ accessDescs **不钉**（即使 count=0 也是驱动内部非空指针，SA-0065 §四.1）。
+    ⚠ 清理只 graph_destroy（launch 前 cudaFree → 1；未 free 直接销毁 → 0 安全，V4）。
+    ⚠ 图族 → 隔离。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    if rc_graph != 0 or not graph.value:
+        _destroy_graph(api, graph)
+        return [err("rc", rc_graph)]
+    add_alloc = api.fn("cudaGraphAddMemAllocNode",
+                       [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                        ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                        ctypes.POINTER(_MemAllocNodeParams)], ctypes.c_int)
+    get_alloc = api.fn("cudaGraphMemAllocNodeGetParams",
+                       [ctypes.c_void_p, ctypes.POINTER(_MemAllocNodeParams)], ctypes.c_int)
+    add_free = api.fn("cudaGraphAddMemFreeNode",
+                      [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                       ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                       ctypes.c_void_p], ctypes.c_int)
+    get_free = api.fn("cudaGraphMemFreeNodeGetParams",
+                      [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+    params = _alloc_params(256)
+    anode = ctypes.c_void_p()
+    fnode = ctypes.c_void_p()
+    try:
+        out: Dict[str, Any] = {}
+        out["rc"] = add_alloc(ctypes.byref(anode), graph, None, ctypes.c_size_t(0),
+                              ctypes.byref(params))
+        out["dptr_nonnull"] = 1 if params.dptr else 0          # Add 时就填（独立变量，防求值顺序）
+        dptr_at_add = params.dptr
+        got = _MemAllocNodeParams()
+        got.bytesize = 0xDEAD                                   # 哨兵：验证驱动真的写了
+        got.poolProps.allocType = 0x7F
+        got.poolProps.location.type = 0x7F
+        got.poolProps.location.id = -123
+        got.dptr = 0xDEAD
+        out["rc_get1"] = get_alloc(anode, ctypes.byref(got)) if out["rc"] == 0 else -1
+        ok1 = out["rc_get1"] == 0
+        out["bytesize1"] = got.bytesize if ok1 else -1
+        out["dptr1_matches"] = 1 if (ok1 and got.dptr == dptr_at_add and dptr_at_add) else 0
+        out["alloc_type1"] = got.poolProps.allocType if ok1 else -1
+        out["handle_types1"] = got.poolProps.handleTypes if ok1 else -1
+        out["loc_type1"] = got.poolProps.location.type if ok1 else -1
+        out["loc_id1"] = got.poolProps.location.id if ok1 else -1
+        out["desc_count1"] = got.accessDescCount if ok1 else -1
+        # free 节点（依赖 alloc 节点；dptr 用 Add 填的值）
+        deps = (ctypes.c_void_p * 1)(anode)
+        out["rc_free_add"] = add_free(ctypes.byref(fnode), graph, deps, ctypes.c_size_t(1),
+                                      dptr_at_add) if ok1 else -1
+        slot = ctypes.c_void_p(0xDEAD)                          # 哨兵：验证驱动真的写了
+        out["rc_free_get"] = get_free(fnode, ctypes.byref(slot)) if out["rc_free_add"] == 0 else -1
+        out["free_dptr_matches"] = 1 if (out["rc_free_get"] == 0 and slot.value == dptr_at_add) else 0
+        return [
+            err("rc", out["rc"]),
+            num("dptr_nonnull", out["dptr_nonnull"]),
+            err("rc_get1", out["rc_get1"]),
+            num("bytesize1", out["bytesize1"]),
+            num("dptr1_matches", out["dptr1_matches"]),
+            num("alloc_type1", out["alloc_type1"]),
+            num("handle_types1", out["handle_types1"]),
+            num("loc_type1", out["loc_type1"]),
+            num("loc_id1", out["loc_id1"]),
+            num("desc_count1", out["desc_count1"]),
+            err("rc_free_add", out["rc_free_add"]),
+            err("rc_free_get", out["rc_free_get"]),
+            num("free_dptr_matches", out["free_dptr_matches"]),
+        ]
+    finally:
+        # ⚠ 不 cudaFree（launch 前 free → 1）；未 free 直接销毁 → 0（V4，有界泄漏到子进程退出）
+        _destroy_graph(api, graph)
+
+
+def case_graph_a3c_mem_node_errors(api: Api):
+    """mem 节点错误矩阵（SA-0065 §七 的 14 条 + §四.1/§四.2 的 3 条行为）。
+
+    AddMemAllocNode：出参/graph/params NULL 与全 NULL → 全 1；bytesize=0 → 1。
+    MemAllocNodeGetParams：node/out/双 NULL → 全 1。
+    AddMemFreeNode：出参/graph/dptr NULL 与全 NULL → 全 1；
+    释放普通 cudaMalloc 指针 → 1；同一 dptr free 两次 → 第一次 0、第二次 1。
+    MemFreeNodeGetParams：node/out/双 NULL → 全 1（出参 NULL 官方**不写不崩**）。
+    ⚠ 超释放/销毁后操作严禁进。⚠ 图族 → 隔离。⚠ 自清理：图 + 普通内存。
+    """
+    api.clear_last_error()
+    graph, rc_graph = _mk_graph(api)
+    plain, rc_plain = _mk_device_buf(api, 64)
+    if rc_graph != 0 or rc_plain != 0 or not graph.value or not plain.value:
+        _destroy_graph(api, graph)
+        if rc_plain == 0 and plain.value:
+            api.cudaFree()(plain)
+        return [err("rc", rc_graph or rc_plain)]
+    add_alloc = api.fn("cudaGraphAddMemAllocNode",
+                       [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                        ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                        ctypes.POINTER(_MemAllocNodeParams)], ctypes.c_int)
+    get_alloc = api.fn("cudaGraphMemAllocNodeGetParams",
+                       [ctypes.c_void_p, ctypes.POINTER(_MemAllocNodeParams)], ctypes.c_int)
+    add_free = api.fn("cudaGraphAddMemFreeNode",
+                      [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                       ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                       ctypes.c_void_p], ctypes.c_int)
+    get_free = api.fn("cudaGraphMemFreeNodeGetParams",
+                      [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+    try:
+        out: Dict[str, Any] = {}
+        p64 = _alloc_params(64)
+        n = ctypes.c_void_p()
+        # AddMemAllocNode（§七）
+        out["rc"] = add_alloc(None, graph, None, ctypes.c_size_t(0), ctypes.byref(p64))
+        out["rc_addalloc_graph_null"] = add_alloc(ctypes.byref(n), None, None,
+                                                  ctypes.c_size_t(0), ctypes.byref(p64))
+        out["rc_addalloc_params_null"] = add_alloc(ctypes.byref(n), graph, None,
+                                                   ctypes.c_size_t(0), None)
+        out["rc_addalloc_both_illegal"] = add_alloc(None, None, None, ctypes.c_size_t(0), None)
+        p_zero = _alloc_params(0)
+        out["rc_bytesize0"] = add_alloc(ctypes.byref(n), graph, None, ctypes.c_size_t(0),
+                                        ctypes.byref(p_zero))
+        # MemAllocNodeGetParams（§七；用上面失败的图再建一个合法 alloc 节点）
+        anode = ctypes.c_void_p()
+        rc_an = add_alloc(ctypes.byref(anode), graph, None, ctypes.c_size_t(0),
+                          ctypes.byref(p64))
+        got = _MemAllocNodeParams()
+        out["rc_getalloc_node_null"] = get_alloc(None, ctypes.byref(got))
+        out["rc_getalloc_out_null"] = get_alloc(anode if rc_an == 0 else None, None)
+        out["rc_getalloc_both"] = get_alloc(None, None)
+        # AddMemFreeNode（§七 + §四.2）
+        dptr = p64.dptr if rc_an == 0 else None
+        out["rc_addfree_out_null"] = add_free(None, graph, None, ctypes.c_size_t(0), dptr)
+        out["rc_addfree_graph_null"] = add_free(ctypes.byref(n), None, None,
+                                                ctypes.c_size_t(0), dptr)
+        out["rc_addfree_dptr_null"] = add_free(ctypes.byref(n), graph, None,
+                                               ctypes.c_size_t(0), None)
+        out["rc_addfree_both_illegal"] = add_free(None, None, None, ctypes.c_size_t(0), None)
+        # 双重 free：第一次 0、第二次 1（§四.2；第二次的 deps=NULL，同单测 f3b）
+        if dptr:
+            f1 = ctypes.c_void_p()
+            out["rc_free_first"] = add_free(ctypes.byref(f1), graph,
+                                            (ctypes.c_void_p * 1)(anode),
+                                            ctypes.c_size_t(1), dptr)
+            out["rc_double_free"] = add_free(ctypes.byref(n), graph, None,
+                                             ctypes.c_size_t(0), dptr)
+        else:
+            out["rc_free_first"] = -1
+            out["rc_double_free"] = -1
+        # 释放普通 cudaMalloc 指针 → 1（§四.2）
+        out["rc_free_plain_ptr"] = add_free(ctypes.byref(n), graph, None,
+                                            ctypes.c_size_t(0), plain)
+        # MemFreeNodeGetParams（§七；⚠ 出参传「输出槽地址」，node NULL 时也不能传哨兵本身）
+        slot = ctypes.c_void_p()
+        out["rc_getfree_node_null"] = get_free(None, ctypes.byref(slot))
+        out["rc_getfree_out_null"] = get_free(None, None)
+        out["rc_getfree_both"] = get_free(None, None)
+        return [
+            err("rc", out["rc"]),
+            err("rc_addalloc_graph_null", out["rc_addalloc_graph_null"]),
+            err("rc_addalloc_params_null", out["rc_addalloc_params_null"]),
+            err("rc_addalloc_both_illegal", out["rc_addalloc_both_illegal"]),
+            err("rc_bytesize0", out["rc_bytesize0"]),
+            err("rc_getalloc_node_null", out["rc_getalloc_node_null"]),
+            err("rc_getalloc_out_null", out["rc_getalloc_out_null"]),
+            err("rc_getalloc_both", out["rc_getalloc_both"]),
+            err("rc_addfree_out_null", out["rc_addfree_out_null"]),
+            err("rc_addfree_graph_null", out["rc_addfree_graph_null"]),
+            err("rc_addfree_dptr_null", out["rc_addfree_dptr_null"]),
+            err("rc_addfree_both_illegal", out["rc_addfree_both_illegal"]),
+            err("rc_free_first", out["rc_free_first"]),
+            err("rc_double_free", out["rc_double_free"]),
+            err("rc_free_plain_ptr", out["rc_free_plain_ptr"]),
+            err("rc_getfree_node_null", out["rc_getfree_node_null"]),
+            err("rc_getfree_out_null", out["rc_getfree_out_null"]),
+            err("rc_getfree_both", out["rc_getfree_both"]),
+        ]
+    finally:
+        _destroy_graph(api, graph)
+        api.cudaFree()(plain)
+
+
+def case_graph_a3c_exec_update(api: Api):
+    """ExecUpdate 语义：同图 / 参数变化 / 拓扑变化 / 类型变化 / info=NULL / NULL 系。
+
+    期望（SA-0065 §四.3，单测两侧并排验证过的同一序列）：
+      g1=[memset(v=1)]→[empty]，instantiate 得 exec；
+      ① 同一张图更新自己 → 0 / result=0(Success) / errorNode、errorFromNode 均 NULL；
+      ② 结构相同、参数不同（value 1→2）→ 0 / result=0（**参数变化允许更新**）；
+      ③ 拓扑变化（2 节点 → 1 节点）→ **910** / result=2(TopologyChanged) / 两节点字段 NULL；
+      ④ 节点类型变化（memset→host）→ **910** / result=3(NodeTypeChanged) /
+         errorNode = **新图里类型不匹配的节点**（逐指针相等）/ errorFromNode NULL；
+      ⑤ resultInfo=NULL → **0**（合法）；
+      ⑥ exec=NULL / graph=NULL / 双 NULL（info 合法）→ 全 1。
+    ⚠ 失败码是 **910**（cudaErrorGraphExecUpdateFailure），不是 906（SA-0065 §五.2）。
+    ⚠ 只需 instantiate，**不需要 launch**。⚠ 图族 → 隔离。⚠ 自清理：exec + 4 图 + 内存。
+    """
+    api.clear_last_error()
+    dst, rc_dst = _mk_device_buf(api, 64)
+    if rc_dst != 0 or not dst.value:
+        return [err("rc", rc_dst)]
+    g1, rc1 = _mk_graph(api)
+    g2, rc2 = _mk_graph(api)
+    g3, rc3 = _mk_graph(api)
+    g4, rc4 = _mk_graph(api)
+    exe = ctypes.c_void_p()
+    rc_inst = -1
+    ud = ctypes.create_string_buffer(8)     # host 节点 userData（模块内持有引用）
+    try:
+        if rc1 or rc2 or rc3 or rc4 or not (g1.value and g2.value and g3.value and g4.value):
+            return [err("rc", rc1 or rc2 or rc3 or rc4)]
+        add_memset = api.fn("cudaGraphAddMemsetNode",
+                            [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                             ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                             ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+        add_host = api.fn("cudaGraphAddHostNode",
+                          [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                           ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                           ctypes.POINTER(_HostNodeParams)], ctypes.c_int)
+        add_empty = api.fn("cudaGraphAddEmptyNode",
+                           [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                            ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t], ctypes.c_int)
+        exec_update = api.fn("cudaGraphExecUpdate",
+                             [ctypes.c_void_p, ctypes.c_void_p,
+                              ctypes.POINTER(_ExecUpdateResultInfo)], ctypes.c_int)
+        # g1 = [memset(value=1, w=4, es=1, h=1)] → [empty]
+        mn1 = ctypes.c_void_p()
+        rc_m1 = add_memset(ctypes.byref(mn1), g1, None, ctypes.c_size_t(0),
+                           ctypes.byref(_memset_params(dst, 1, 4, 1)))
+        en1 = ctypes.c_void_p()
+        rc_e1 = add_empty(ctypes.byref(en1), g1, (ctypes.c_void_p * 1)(mn1),
+                          ctypes.c_size_t(1))
+        # g2 = 同构但 value=2
+        mn2 = ctypes.c_void_p()
+        rc_m2 = add_memset(ctypes.byref(mn2), g2, None, ctypes.c_size_t(0),
+                           ctypes.byref(_memset_params(dst, 2, 4, 1)))
+        en2 = ctypes.c_void_p()
+        rc_e2 = add_empty(ctypes.byref(en2), g2, (ctypes.c_void_p * 1)(mn2),
+                          ctypes.c_size_t(1))
+        # g3 = 单节点（拓扑不同）
+        only = ctypes.c_void_p()
+        rc_o3 = add_empty(ctypes.byref(only), g3, None, ctypes.c_size_t(0))
+        # g4 = [host(fn)] → [empty]（类型不同）
+        hn4 = ctypes.c_void_p()
+        hp = _HostNodeParams()
+        hp.fn = _host_node_fn()
+        hp.userData = ctypes.cast(ud, ctypes.c_void_p)
+        rc_h4 = add_host(ctypes.byref(hn4), g4, None, ctypes.c_size_t(0), ctypes.byref(hp))
+        en4 = ctypes.c_void_p()
+        rc_e4 = add_empty(ctypes.byref(en4), g4, (ctypes.c_void_p * 1)(hn4),
+                          ctypes.c_size_t(1))
+        fixture_rc = rc_m1 or rc_e1 or rc_m2 or rc_e2 or rc_o3 or rc_h4 or rc_e4
+        if fixture_rc:
+            return [err("rc", fixture_rc)]
+        rc_inst = api.fn("cudaGraphInstantiateWithFlags",
+                         [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint64],
+                         ctypes.c_int)(ctypes.byref(exe), g1, 0)
+        if rc_inst != 0 or not exe.value:
+            return [err("rc", rc_inst)]
+        out: Dict[str, Any] = {}
+        info = _ExecUpdateResultInfo()
+        # ① 同一张图更新自己（result 预置哨兵 1，验证驱动真的写了）
+        info.result = _UPDATE_RESULT_TOPOLOGY_CHANGED   # 哨兵（非 0）
+        info.errorNode = None
+        info.errorFromNode = None
+        out["rc"] = exec_update(exe, g1, ctypes.byref(info))
+        out["result1"] = info.result
+        out["err_node1_null"] = 1 if not info.errorNode else 0
+        out["err_from1_null"] = 1 if not info.errorFromNode else 0
+        # ② 参数变化（value 1→2）→ 0 / Success
+        info.result = 0
+        out["rc2"] = exec_update(exe, g2, ctypes.byref(info))
+        out["result2"] = info.result
+        # ③ 拓扑变化 → 910 / TopologyChanged / 两节点字段 NULL
+        info.result = 0
+        out["rc3"] = exec_update(exe, g3, ctypes.byref(info))
+        out["result3"] = info.result
+        out["err_node3_null"] = 1 if not info.errorNode else 0
+        out["err_from3_null"] = 1 if not info.errorFromNode else 0
+        # ④ 类型变化 → 910 / NodeTypeChanged / errorNode == g4 的 host 节点
+        info.result = 0
+        out["rc4"] = exec_update(exe, g4, ctypes.byref(info))
+        out["result4"] = info.result
+        out["err_node4_is_host"] = 1 if info.errorNode == hn4.value else 0
+        out["err_from4_null"] = 1 if not info.errorFromNode else 0
+        # ⑤ resultInfo=NULL → 0（合法）
+        out["rc5"] = exec_update(exe, g1, None)
+        # ⑥ NULL 系（info 合法，同 SA-0065 §七 矩阵）→ 全 1
+        out["rc_exec_null"] = exec_update(None, g1, ctypes.byref(info))
+        out["rc_graph_null"] = exec_update(exe, None, ctypes.byref(info))
+        out["rc_both_null"] = exec_update(None, None, ctypes.byref(info))
+        return [
+            err("rc", out["rc"]),
+            num("result1", out["result1"]),
+            num("err_node1_null", out["err_node1_null"]),
+            num("err_from1_null", out["err_from1_null"]),
+            err("rc2", out["rc2"]),
+            num("result2", out["result2"]),
+            err("rc3", out["rc3"]),
+            num("result3", out["result3"]),
+            num("err_node3_null", out["err_node3_null"]),
+            num("err_from3_null", out["err_from3_null"]),
+            err("rc4", out["rc4"]),
+            num("result4", out["result4"]),
+            num("err_node4_is_host", out["err_node4_is_host"]),
+            num("err_from4_null", out["err_from4_null"]),
+            err("rc5", out["rc5"]),
+            err("rc_exec_null", out["rc_exec_null"]),
+            err("rc_graph_null", out["rc_graph_null"]),
+            err("rc_both_null", out["rc_both_null"]),
+        ]
+    finally:
+        _exec_destroy(api, exe)
+        _destroy_graph(api, g1)
+        _destroy_graph(api, g2)
+        _destroy_graph(api, g3)
+        _destroy_graph(api, g4)
+        api.cudaFree()(dst)
+
+
+def case_graph_a3c_node_set_params_dispatch(api: Api):
+    """GraphNodeSetParams 按 type 分派（memset / host 各测）+ 通用 setter NULL 矩阵。
+
+    期望（SA-0065 §四.4，单测两侧并排验证过的同一序列）：
+      ① memset 节点：Set(type=Memset, value=0x22, w=16, es=1) → 0；
+         MemsetNodeGetParams 读回 value=0x22 / w=16 / es=1 / dst 一致（分派正确）；
+      ② host 节点：Set(type=Host, fn=B, userData=&tag2) → 0；HostNodeGetParams 读回
+         fn/userData 一致；
+      ③ host 节点 Set 时 fn=NULL → **1**（Add 时 fn=NULL 合法，Set 校验 fn 非空）；
+      ④ 类型不匹配（memset 节点塞 host 类型）→ 1；
+      ⑤ type=Empty + 全零 union → **0**（no-op，不校验归属）；
+      ⑥ GraphNodeSetParams NULL 系（node/params/双）→ 全 1；
+      ⑦ ExecNodeSetParams NULL 系（exec/node/params/双）→ 全 1。
+    ⚠ ExecNodeSetParams 的**生效性**（launch 前后）需要 launch → 不进差分（单测覆盖）。
+    ⚠ 图族 → 隔离。⚠ 自清理：exec + 图 + 内存。
+    """
+    api.clear_last_error()
+    dst, rc_dst = _mk_device_buf(api, 64)
+    if rc_dst != 0 or not dst.value:
+        return [err("rc", rc_dst)]
+    graph, rc_graph = _mk_graph(api)
+    exe = ctypes.c_void_p()
+    rc_inst = -1
+    ud_a = ctypes.create_string_buffer(8)
+    ud_b = ctypes.create_string_buffer(8)
+    try:
+        if rc_graph != 0 or not graph.value:
+            return [err("rc", rc_graph)]
+        add_memset = api.fn("cudaGraphAddMemsetNode",
+                            [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                             ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                             ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+        add_host = api.fn("cudaGraphAddHostNode",
+                          [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                           ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t,
+                           ctypes.POINTER(_HostNodeParams)], ctypes.c_int)
+        get_memset = api.fn("cudaGraphMemsetNodeGetParams",
+                            [ctypes.c_void_p, ctypes.POINTER(_MemsetParams)], ctypes.c_int)
+        get_host = api.fn("cudaGraphHostNodeGetParams",
+                          [ctypes.c_void_p, ctypes.POINTER(_HostNodeParams)], ctypes.c_int)
+        set_generic = api.fn("cudaGraphNodeSetParams",
+                             [ctypes.c_void_p, ctypes.POINTER(_GraphNodeParams)], ctypes.c_int)
+        set_exec = api.fn("cudaGraphExecNodeSetParams",
+                          [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_GraphNodeParams)],
+                          ctypes.c_int)
+        mn = ctypes.c_void_p()
+        rc_m = add_memset(ctypes.byref(mn), graph, None, ctypes.c_size_t(0),
+                          ctypes.byref(_memset_params(dst, 0x11, 16, 1)))
+        hn = ctypes.c_void_p()
+        hp = _HostNodeParams()
+        hp.fn = _host_node_fn()
+        hp.userData = ctypes.cast(ud_a, ctypes.c_void_p)
+        rc_h = add_host(ctypes.byref(hn), graph, None, ctypes.c_size_t(0), ctypes.byref(hp))
+        en, rc_e = _add_empty(api, graph)
+        if rc_m or rc_h or rc_e or not (mn.value and hn.value and en.value):
+            return [err("rc", rc_m or rc_h or rc_e)]
+        rc_inst = api.fn("cudaGraphInstantiateWithFlags",
+                         [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint64],
+                         ctypes.c_int)(ctypes.byref(exe), graph, 0)
+        if rc_inst != 0 or not exe.value:
+            return [err("rc", rc_inst)]
+        fn_b = _host_node_fn()
+        fn_b2 = _host_node_fn()
+        out: Dict[str, Any] = {}
+        # ① memset 分派
+        np = _GraphNodeParams()
+        np.type = _GRAPH_NODE_TYPE_MEMSET
+        np.u.memset.dst = dst
+        np.u.memset.pitch = 0
+        np.u.memset.value = 0x22
+        np.u.memset.elementSize = 1
+        np.u.memset.width = 16
+        np.u.memset.height = 1
+        out["rc"] = set_generic(mn, ctypes.byref(np))
+        back = _MemsetParams()
+        out["rc_get1"] = get_memset(mn, ctypes.byref(back)) if out["rc"] == 0 else -1
+        ok1 = out["rc_get1"] == 0
+        out["value1"] = back.value if ok1 else -1
+        out["w1"] = back.width if ok1 else -1
+        out["es1"] = back.elementSize if ok1 else -1
+        out["dst1_matches"] = 1 if (ok1 and back.dst == dst.value) else 0
+        # ② host 分派（fn=B，userData=&tag2 —— 与 Add 时的 A/tag_a 都不同）
+        np2 = _GraphNodeParams()
+        np2.type = _GRAPH_NODE_TYPE_HOST
+        np2.u.host.fn = fn_b
+        np2.u.host.userData = ctypes.cast(ud_b, ctypes.c_void_p)
+        out["rc_set_host"] = set_generic(hn, ctypes.byref(np2))
+        hback = _HostNodeParams()
+        out["rc_get_host"] = get_host(hn, ctypes.byref(hback)) if out["rc_set_host"] == 0 else -1
+        ok2 = out["rc_get_host"] == 0
+        out["host_fn_matches"] = 1 if (ok2 and hback.fn == fn_b.value) else 0
+        out["host_ud_matches"] = 1 if (ok2 and hback.userData == ctypes.addressof(ud_b)) else 0
+        # ③ host 节点 Set 时 fn=NULL → 1
+        np3 = _GraphNodeParams()
+        np3.type = _GRAPH_NODE_TYPE_HOST
+        out["rc_host_fn_null"] = set_generic(hn, ctypes.byref(np3))
+        # ④ 类型不匹配（memset 节点塞 host 类型；union 全零，同单测）→ 1
+        np4 = _GraphNodeParams()
+        np4.type = _GRAPH_NODE_TYPE_HOST
+        out["rc_type_mismatch"] = set_generic(mn, ctypes.byref(np4))
+        # ⑤ Empty + 全零 union → 0（no-op）
+        np5 = _GraphNodeParams()
+        np5.type = _GRAPH_NODE_TYPE_EMPTY
+        out["rc_empty_noop"] = set_generic(en, ctypes.byref(np5))
+        # ⑥ GraphNodeSetParams NULL 系 → 全 1
+        out["rc_nsp_node_null"] = set_generic(None, ctypes.byref(np5))
+        out["rc_nsp_params_null"] = set_generic(en, None)
+        out["rc_nsp_both_null"] = set_generic(None, None)
+        # ⑦ ExecNodeSetParams NULL 系 → 全 1
+        out["rc_ensp_exec_null"] = set_exec(None, en, ctypes.byref(np5))
+        out["rc_ensp_node_null"] = set_exec(exe, None, ctypes.byref(np5))
+        out["rc_ensp_params_null"] = set_exec(exe, en, None)
+        out["rc_ensp_both_null"] = set_exec(None, None, ctypes.byref(np5))
+        return [
+            err("rc", out["rc"]),
+            err("rc_get1", out["rc_get1"]),
+            num("value1", out["value1"]),
+            num("w1", out["w1"]),
+            num("es1", out["es1"]),
+            num("dst1_matches", out["dst1_matches"]),
+            err("rc_set_host", out["rc_set_host"]),
+            err("rc_get_host", out["rc_get_host"]),
+            num("host_fn_matches", out["host_fn_matches"]),
+            num("host_ud_matches", out["host_ud_matches"]),
+            err("rc_host_fn_null", out["rc_host_fn_null"]),
+            err("rc_type_mismatch", out["rc_type_mismatch"]),
+            err("rc_empty_noop", out["rc_empty_noop"]),
+            err("rc_nsp_node_null", out["rc_nsp_node_null"]),
+            err("rc_nsp_params_null", out["rc_nsp_params_null"]),
+            err("rc_nsp_both_null", out["rc_nsp_both_null"]),
+            err("rc_ensp_exec_null", out["rc_ensp_exec_null"]),
+            err("rc_ensp_node_null", out["rc_ensp_node_null"]),
+            err("rc_ensp_params_null", out["rc_ensp_params_null"]),
+            err("rc_ensp_both_null", out["rc_ensp_both_null"]),
+        ]
+    finally:
+        _exec_destroy(api, exe)
+        _destroy_graph(api, graph)
+        api.cudaFree()(dst)
+
+
 CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.version": case_runtime_version,
     "runtime.driver_version": case_runtime_driver_version,
@@ -4698,6 +5661,17 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     # SA-0071 · 图 A3d（SA-0066）：退化节点 + user object round-trip（图族 → 隔离）
     "runtime.graph_a3d_degenerate_node_roundtrip": case_graph_a3d_degenerate_node_roundtrip,
     "runtime.graph_a3d_user_object_roundtrip": case_graph_a3d_user_object_roundtrip,
+    # SA-0073 · 图 A3b（SA-0064）：kernel 节点错误路径 + 透传语义 + attribute 三件套
+    #（⚠ 成功路径经官方不可达 → round-trip 裁剪，理由见交付说明；图族 → 隔离）
+    "runtime.graph_a3b_add_kernel_node_errors": case_graph_a3b_add_kernel_node_errors,
+    "runtime.graph_a3b_get_set_params_errors": case_graph_a3b_get_set_params_errors,
+    "runtime.graph_a3b_attr_triad_errors": case_graph_a3b_attr_triad_errors,
+    # SA-0073 · 图 A3c（SA-0065）：mem 节点 round-trip + 错误矩阵 + ExecUpdate + 分派
+    #（⚠ 全部不 launch；清理只 graph_destroy；图族 → 隔离）
+    "runtime.graph_a3c_mem_node_roundtrip": case_graph_a3c_mem_node_roundtrip,
+    "runtime.graph_a3c_mem_node_errors": case_graph_a3c_mem_node_errors,
+    "runtime.graph_a3c_exec_update": case_graph_a3c_exec_update,
+    "runtime.graph_a3c_node_set_params_dispatch": case_graph_a3c_node_set_params_dispatch,
 }
 
 
