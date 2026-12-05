@@ -364,7 +364,7 @@ libcudart,libcudart.so.13,cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags
 libcudart,libcudart.so.13,cudaOccupancyMaxActiveClusters,T,1,0,0,SA-0031,
 libcudart,libcudart.so.13,cudaOccupancyMaxPotentialClusterSize,T,1,0,0,SA-0031,
 libcudart,libcudart.so.13,cudaPeekAtLastError,T,1,1,0,SA-0008,
-libcudart,libcudart.so.13,cudaPointerGetAttributes,W,2,0,0,,
+libcudart,libcudart.so.13,cudaPointerGetAttributes,W,2,0,0,,**T 但实现体 = 内部转发官方**（SA-0045 / 批次 E3a，PM 决策）—— 驱动侧 `cuPointerGetAttributes` 在本机是**桩**（21 种属性 × 多类指针全 rc=1），官方靠 **runtime 内部登记表**；本项目的分配族全部内部转发官方 → 登记表在官方改名副本里 → 转发即**逐字段一致**。⚠️ `reserved[8]` 是**栈垃圾**（官方自己两次调用都差 2 字节）→ **不可**逐字节比对，差分只比 type/device/devicePointer/hostPointer + rc。
 libcudart,libcudart.so.13,cudaProfilerStart,W,2,0,0,,
 libcudart,libcudart.so.13,cudaProfilerStop,W,2,0,0,,
 libcudart,libcudart.so.13,cudaRuntimeGetVersion,T,1,1,0,SA-0008,

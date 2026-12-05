@@ -3198,6 +3198,94 @@ def case_memcpy2d_to_array_zero_height(api: Api):
     api.clear_last_error()
     return [err("rc", _zero_dim_to_array(api, 64, 0, 1))]
 
+# ── UVM 行为（E2c · SA-0049 的验收补强）─────────────────────────────────────
+#
+# ⚠️ `cudaMallocManaged` 是 **3 参**（devPtr, size, flags），`cudaMemAttachGlobal = 0x01`；
+#    少传一个参数 = 垃圾 flags = rc=1 假象（stage2-batches §3 第 22 条）。
+# ⚠️ 本机（WSL2）的**行为效果**不可观测（prefetch 官方也 101、READ_MOSTLY 官方也 0）
+#    → 这些用例验的是「**我们 == 官方**」，不是「效果真的发生」。
+
+
+_UVM_ATTACH_GLOBAL = 0x01
+
+
+def _uvm_managed(api: Api):
+    p = ctypes.c_void_p()
+    fn = api.fn("cudaMallocManaged",
+                [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint])
+    rc = fn(ctypes.byref(p), ctypes.c_size_t(4096), ctypes.c_uint(_UVM_ATTACH_GLOBAL))
+    return rc, p
+
+
+def case_uvm_managed_alloc_flags(api: Api):
+    """`cudaMallocManaged`：flags=0x01 → 0；flags=0 → 与官方同码（实测 1）。"""
+    api.clear_last_error()
+    out = []
+    for flags in (_UVM_ATTACH_GLOBAL, 0):
+        p = ctypes.c_void_p()
+        fn = api.fn("cudaMallocManaged",
+                    [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint])
+        rc = fn(ctypes.byref(p), ctypes.c_size_t(4096), ctypes.c_uint(flags))
+        out.append(err("rc_flags_%02x" % flags, rc))
+        if rc == 0 and p.value:
+            api.cudaFree()(p)
+    return out
+
+
+def case_uvm_prefetch_matches_official(api: Api):
+    """托管内存 + `cudaMemPrefetchAsync({Device,0})` + 读回 `LAST_PREFETCH_LOCATION`。
+
+    验「我们 == 官方」（本机效果不可观测，官方自己也回 101 / -2）。"""
+    api.clear_last_error()
+    rc, p = _uvm_managed(api)
+    if rc != 0:
+        return [err("rc_alloc", rc)]
+    try:
+        api.cudaMemset()(p, 0x11, ctypes.c_size_t(4096))
+        api.cudaDeviceSynchronize()()
+        pf = api.fn("cudaMemPrefetchAsync",
+                    [ctypes.c_void_p, ctypes.c_size_t, _UvmLoc, ctypes.c_uint,
+                     ctypes.c_void_p])
+        rc_pf = pf(p, ctypes.c_size_t(4096), _UvmLoc(1, 0), ctypes.c_uint(0), None)
+        api.cudaDeviceSynchronize()()
+        v = ctypes.c_int(0)
+        rg = api.fn("cudaMemRangeGetAttribute",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p,
+                     ctypes.c_size_t])
+        rc_q = rg(ctypes.byref(v), ctypes.c_size_t(4), ctypes.c_int(4), p,
+                  ctypes.c_size_t(4096))
+        return [err("rc_pf", rc_pf), err("rc_query", rc_q), num("last_prefetch", v.value)]
+    finally:
+        if p.value:
+            api.cudaFree()(p)
+
+
+def case_uvm_advise_readmostly_matches_official(api: Api):
+    """`cudaMemAdvise(SET_READ_MOSTLY)` → 读回 `READ_MOSTLY`；`UNSET` 后再读回。
+
+    验「我们 == 官方」（本机官方也读不回 1）。"""
+    api.clear_last_error()
+    rc, p = _uvm_managed(api)
+    if rc != 0:
+        return [err("rc_alloc", rc)]
+    try:
+        ad = api.fn("cudaMemAdvise", [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, _UvmLoc])
+        rg = api.fn("cudaMemRangeGetAttribute",
+                    [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p,
+                     ctypes.c_size_t])
+        out = [err("rc_set", ad(p, ctypes.c_size_t(4096), ctypes.c_int(1), _UvmLoc(2, 0)))]
+        v = ctypes.c_int(9)
+        rg(ctypes.byref(v), ctypes.c_size_t(4), ctypes.c_int(1), p, ctypes.c_size_t(4096))
+        out.append(num("read_mostly_set", v.value))
+        out.append(err("rc_unset", ad(p, ctypes.c_size_t(4096), ctypes.c_int(2), _UvmLoc(2, 0))))
+        v2 = ctypes.c_int(9)
+        rg(ctypes.byref(v2), ctypes.c_size_t(4), ctypes.c_int(1), p, ctypes.c_size_t(4096))
+        out.append(num("read_mostly_unset", v2.value))
+        return out
+    finally:
+        if p.value:
+            api.cudaFree()(p)
+
 CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.version": case_runtime_version,
     "runtime.driver_version": case_runtime_driver_version,
@@ -3385,6 +3473,10 @@ CASE_IMPLS: Dict[str, CaseImpl] = {
     "runtime.memcpy2d_to_array_zero_width": case_memcpy2d_to_array_zero_width,
     "runtime.memcpy2d_to_array_zero_width_kind99": case_memcpy2d_to_array_zero_width_kind99,
     "runtime.memcpy2d_to_array_zero_height": case_memcpy2d_to_array_zero_height,
+    # UVM 行为（E2c 验收补强）：验「我们 == 官方」，期望值由官方基线自检校验
+    "runtime.uvm_managed_alloc_flags": case_uvm_managed_alloc_flags,
+    "runtime.uvm_prefetch_matches_official": case_uvm_prefetch_matches_official,
+    "runtime.uvm_advise_readmostly_matches_official": case_uvm_advise_readmostly_matches_official,
 }
 
 

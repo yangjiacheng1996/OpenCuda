@@ -4022,6 +4022,90 @@
           "kind": "error_code"
         }
       ]
+    },
+    {
+      "id": "runtime.uvm_managed_alloc_flags",
+      "symbol": "cudaMallocManaged",
+      "title": "托管内存分配：flags=0x01 → 0；flags=0 → 与官方同码",
+      "purpose": [
+        "**3 参**签名（devPtr,size,flags）；少传一个参数 = 垃圾 flags = rc=1 假象（§3 第 22 条）。"
+      ],
+      "tags": [
+        "numeric",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc_flags_01",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_flags_00",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_prefetch_matches_official",
+      "symbol": "cudaMemPrefetchAsync",
+      "title": "托管内存预取 + 读回 LAST_PREFETCH_LOCATION：我们 == 官方",
+      "purpose": [
+        "本机（WSL2）效果不可观测（官方自己也回 101 / -2）→ 验的是一致性，不是效果。"
+      ],
+      "tags": [
+        "numeric",
+        "data"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc_pf",
+          "kind": "error_code"
+        },
+        {
+          "name": "rc_query",
+          "kind": "error_code"
+        },
+        {
+          "name": "last_prefetch",
+          "kind": "numeric"
+        }
+      ]
+    },
+    {
+      "id": "runtime.uvm_advise_readmostly_matches_official",
+      "symbol": "cudaMemAdvise",
+      "title": "SET/UNSET_READ_MOSTLY + 读回：我们 == 官方",
+      "purpose": [
+        "本机官方也读不回 1 → 验一致性。"
+      ],
+      "tags": [
+        "numeric",
+        "data"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "checks": [
+        {
+          "name": "rc_set",
+          "kind": "error_code"
+        },
+        {
+          "name": "read_mostly_set",
+          "kind": "numeric"
+        },
+        {
+          "name": "rc_unset",
+          "kind": "error_code"
+        },
+        {
+          "name": "read_mostly_unset",
+          "kind": "numeric"
+        }
+      ]
     }
   ]
 }
