@@ -223,6 +223,9 @@ void DevRead(void* host, const void* device, size_t count) {
 }
 
 // 逐字节比对两块设备缓冲区。返回不同的字节数（0 = 完全一致）。
+//
+// ⚠ 只应比较【确定被写过】的字节。对「带 padding 的 pitched 缓冲 + 只写部分行」
+// 的场景，用下面的 CompareDeviceBuffersWrittenRows（SA-0084）。
 size_t CompareDeviceBuffers(const void* first, const void* second, size_t count) {
   std::vector<unsigned char> a(count, 0);
   std::vector<unsigned char> b(count, 0);
@@ -232,6 +235,33 @@ size_t CompareDeviceBuffers(const void* first, const void* second, size_t count)
   for (size_t i = 0; i < count; ++i) {
     if (a[i] != b[i]) {
       ++differences;
+    }
+  }
+  return differences;
+}
+
+// 只比较每行【写入区】（行首 width 字节）、掩掉 pitch padding 的逐字节比对。
+// 返回不同的字节数（0 = 完全一致）。
+//
+// 为什么必须掩 padding（SA-0084 · SA-0082 报告 §5 的既有潜伏缺陷）：
+//   cudaMemset2D 每行只写 width 字节，行尾 (pitch - width) 字节**任何 API 都不写**。
+//   裸 cudaMalloc 不保证清零 → padding 的残留垃圾依赖全进程分配历史。旧版用
+//   CompareDeviceBuffers 全量比较 pitch×height（含 padding）→ 断言结果依赖无关
+//   测试批：实测在「cublas 历史 + 同尺寸污染释放」的分配历史下，64 字节
+//   （= 4 行 × 16 字节 padding）**全部**失配，而写入区三方逐字节一致。
+//   掩掉 padding → 比较判据只覆盖 API 真正写入的字节 → 确定性。
+size_t CompareDeviceBuffersWrittenRows(const void* first, const void* second, size_t width,
+                                       size_t pitch, size_t height) {
+  std::vector<unsigned char> a(width, 0);
+  std::vector<unsigned char> b(width, 0);
+  size_t differences = 0;
+  for (size_t row = 0; row < height; ++row) {
+    DevRead(a.data(), static_cast<const unsigned char*>(first) + row * pitch, width);
+    DevRead(b.data(), static_cast<const unsigned char*>(second) + row * pitch, width);
+    for (size_t i = 0; i < width; ++i) {
+      if (a[i] != b[i]) {
+        ++differences;
+      }
     }
   }
   return differences;
@@ -565,8 +595,13 @@ TEST(AsyncPtszPeer, Memset2DAsyncPtszDataMatchesBaseName) {
   SyncStream(cudaStreamLegacy);
   SyncStream(cudaStreamPerThread);
   // 落盘数据逐字节一致（§九.1 的「数据一致」判据）。
-  EXPECT_EQ(CompareDeviceBuffers(base_buf, ptsz_buf, total), static_cast<size_t>(0));
-  EXPECT_EQ(CompareDeviceBuffers(base_buf, official_buf, total), static_cast<size_t>(0));
+  // ⚠ 只比写入区（每行 width 字节）、掩掉 pitch padding —— padding 从不被
+  //   memset2D 写入，比较它 = 比较未初始化内存 → 结果依赖全进程分配历史
+  //   （SA-0084 修复，详见 CompareDeviceBuffersWrittenRows 注释）。
+  EXPECT_EQ(CompareDeviceBuffersWrittenRows(base_buf, ptsz_buf, width, pitch, height),
+            static_cast<size_t>(0));
+  EXPECT_EQ(CompareDeviceBuffersWrittenRows(base_buf, official_buf, width, pitch, height),
+            static_cast<size_t>(0));
   const OfficialHelpers& helpers = Official();
   helpers.free_fn(base_buf);
   helpers.free_fn(ptsz_buf);
