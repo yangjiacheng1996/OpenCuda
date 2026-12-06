@@ -74,8 +74,14 @@ A=0）→ typed 路径对它们只能「跳过（无公开声明）」→ 产物
 名称级桩为这批符号补上导出面（先例：TF XLA `stub.bzl` 汇编蹦床、
 cuda-for-intel `stubs.rs`，见 SA-0080 §1.3）：
 
-* **名单驱动**：名单 = `full_surface.csv` 的 `binding=missing` 行
-  （项目自有 SSOT，不需要新的 main 拥有配置文件）；
+* **名单驱动**：名单 = `full_surface.csv`（项目自有 SSOT，不需要新的
+  main 拥有配置文件）的 `binding=missing` 行 **∪** `binding=W` 且 notes
+  含 `_NAMESTUB_NOTES_MARKER` 标记的行。后一路径是**名单持久化**：
+  本批落地后这些行变 W + 标记 notes，若名单只读 missing，下一次干净
+  构建就会**静默丢掉全部名称级桩**（生成文件不入库、CMake 不 DEPENDS
+  CSV → 无声回到 missing，cusolver 暗雷重埋）。W+标记 = 「这些 W 是
+  名称级桩生成的」的持久自描述，重生成/重建后名单不变（SA-0085 验证
+  过稳定性：对再生后的 CSV 重跑生成器，产物逐字节一致）；
 * **净室红线**：只用**符号名称**（来源 = 官方导出表），**不猜测参数/返回
   类型** → 桩没有 C 签名，由 x86_64 汇编蹦床按名转发（参数寄存器/栈/返回值
   原样透传，见 `src/forward/forward_namestub.h`）；
@@ -85,8 +91,9 @@ cuda-for-intel `stubs.rs`，见 SA-0080 §1.3）：
   「自动生成 + 只转发」→ 蹦床宏发 `.weak`（full_surface.csv 的 W 是诚实
   标签；T 保持「手写强定义」的含金量）。版本化引用 × 弱定义的绑定已
   实测闭环（SA-0083 报告 §7）；若未来解析失败 → 回退强定义（一行）。
-* **范围**：本批（SA-0083）只桩试点 `cublasSetEnvironmentMode`
-  （见 `_NAMESTUB_PILOT_SCOPE`）；其余 147 个待 PM 验收后派下一批。
+* **范围**：SA-0083 试点 `cublasSetEnvironmentMode` 一个；SA-0085 起
+  **全量**（`_NAMESTUB_PILOT_SCOPE = None`，名单即范围：四库 missing
+  147 个 + 试点 1 个 = 148 个名称级桩）。
 * **宏碰撞免疫**：蹦床的符号名经 `#sym` 字符串化进汇编、槽变量名是单个
   token、解析参数是字符串字面量 → SA-0077 的 V1→V2 兼容宏**改写不到**
   名称级桩（typed 路径的 `#undef` 探测逻辑原样保留，不受影响）。
@@ -692,26 +699,45 @@ _NAMESTUB_FALLBACK: Dict[str, int] = {
     "libcudart": 500,
 }
 
-# 本批范围（SA-0083 任务书 §四「范围纪律」）：**只桩试点一个符号**。
-#   {库标识: {符号名}}；置为 None → 该库 missing 名单全量生成。
-# ⚠️ 下一批（PM 验收本批后派单）把这里改成 None 即全量 —— 机制本身
-#    已经是名单驱动，这里只是**本批的临时闸门**。
-_NAMESTUB_PILOT_SCOPE: Optional[Dict[str, Set[str]]] = {
-    "cublas": {"cublasSetEnvironmentMode"},
-}
+# 本批范围闸门：SA-0083 试点时 = {"cublas": {"cublasSetEnvironmentMode"}}；
+# **SA-0085 起 = None（全量）**：名单（见 load_namestub_roster）即范围，
+# 不再有人为收窄。保留此变量只为「将来某批需要临时收窄范围」时不再改代码
+# 结构 —— 没有收窄需求时就让它一直是 None。
+_NAMESTUB_PILOT_SCOPE: Optional[Dict[str, Set[str]]] = None
+
+# 名称级桩的 notes 持久标记（SA-0085）。
+# full_surface.csv 重生成的 carry-over 机制只**保留**旧表已有的 owner/notes，
+# 不会替新 W 行写 notes → 标记由落盘流程预填进旧表（PM 侧一次动作），
+# 之后每轮再生成都原样带过来。生成器只**读**它（名单第二路径），不写。
+# ⚠️ 改这个字符串 = 改名单语义 → 必须与 full_surface.csv 里已落盘的
+#    notes 文本同步改，否则下一轮构建名单会**静默变空**（守卫拦不住这种
+#    漂移：missing 行没了只是「没得生成」，不是错误）。
+_NAMESTUB_NOTES_MARKER = "名称级转发桩"
 
 
-def load_missing_symbols(surface_csv: str) -> Dict[str, Set[str]]:
-    """读 full_surface.csv（SSOT-2）→ {library: {binding=missing 的符号名}}。
+def load_namestub_roster(surface_csv: str) -> Dict[str, Set[str]]:
+    """读 full_surface.csv（SSOT-2）→ {library: {名称级桩名单里的符号名}}。
 
-    列：library,soname,symbol,binding,stage,observed,calls,owner,notes。
-    notes 可能含逗号 → 只切前 8 刀（最后一段整段归 notes，反正不用它）。
+    名单 = 两类行的并集（列：library,soname,symbol,binding,stage,observed,
+    calls,owner,notes；notes 可能含逗号 → 只切前 8 刀）：
+
+    1. `binding=missing` —— 官方导出、我们既没实现也没桩（本批的 147 个）；
+    2. `binding=W` 且 notes 含 `_NAMESTUB_NOTES_MARKER` —— **名单持久化**：
+       上一轮全量生成后这些行已变 W（名称级桩是弱符号），重生成 CSV 后
+       若只读 missing，名单会变空 → 下一次干净构建静默丢掉全部名称级桩
+       （生成文件不入库、CMake 不 DEPENDS 本 CSV → 无声回到 missing）。
+       typed 弱桩的 notes 不含该标记（实测 0 命中）→ 不会误入名单；
+       万一误入（有人手写了标记到 typed 桩行上），下面的重名守卫会
+       **响亮失败**，不会静默产出双定义。
+
+    文件缺失 = 环境不完整 → 响亮失败（缺桩 = 消费者加载期失败）。
     """
     if not os.path.exists(surface_csv):
         raise SystemExit(
             "[gen_forwarders] 找不到 %s —— 名称级转发桩的名单是它的 "
-            "binding=missing 行（SSOT-2，项目自有）。文件缺失 = 环境不完整，"
-            "拒绝静默跳过（缺桩 = 消费者加载期失败，AGENTS.md §4.2.1）。" % surface_csv)
+            "binding=missing 行 + W(notes=%s) 行（SSOT-2，项目自有）。"
+            "文件缺失 = 环境不完整，拒绝静默跳过（缺桩 = 消费者加载期失败，"
+            "AGENTS.md §4.2.1）。" % (surface_csv, _NAMESTUB_NOTES_MARKER))
     out: Dict[str, Set[str]] = {}
     with open(surface_csv, "r", encoding="utf-8") as fh:
         header = fh.readline().strip().split(",")
@@ -719,17 +745,20 @@ def load_missing_symbols(surface_csv: str) -> Dict[str, Set[str]]:
             i_lib = header.index("library")
             i_sym = header.index("symbol")
             i_bind = header.index("binding")
+            i_notes = header.index("notes")
         except ValueError as exc:
             raise SystemExit(
-                "[gen_forwarders] %s 表头不认识（缺 library/symbol/binding 列）：%s"
-                % (surface_csv, exc)) from exc
+                "[gen_forwarders] %s 表头不认识（缺 library/symbol/binding/notes 列）："
+                "%s" % (surface_csv, exc)) from exc
         for line in fh:
             fields = line.rstrip("\n").split(",", 8)
-            if len(fields) <= max(i_lib, i_sym, i_bind):
+            if len(fields) <= max(i_lib, i_sym, i_bind, i_notes):
                 continue  # 残行：不猜
-            if fields[i_bind] != "missing":
-                continue
-            out.setdefault(fields[i_lib], set()).add(fields[i_sym])
+            binding = fields[i_bind]
+            if binding == "missing":
+                out.setdefault(fields[i_lib], set()).add(fields[i_sym])
+            elif binding == "W" and _NAMESTUB_NOTES_MARKER in fields[i_notes]:
+                out.setdefault(fields[i_lib], set()).add(fields[i_sym])
     return out
 
 
@@ -744,7 +773,8 @@ def build_namestub_block(symbol: str, library_id: str) -> Optional[Tuple[str, st
     slot = "opencuda_ns_slot_%s" % symbol
     lines = [
         "// ── 名称级转发桩：%s ──" % symbol,
-        "// 名单来源：docs/callgraph/full_surface.csv 的 binding=missing 行（SSOT-2）。",
+        "// 名单来源：docs/callgraph/full_surface.csv（SSOT-2）的 binding=missing 行",
+        "//   ∪ binding=W 且 notes 含「名称级转发桩」标记的行（名单持久化，见生成器）。",
         "// 净室（AGENTS.md §7.2）：只用符号名称（来源=官方导出表），不猜测签名 →",
         "// 桩无 C 签名；x86_64 汇编蹦床按名转发，参数寄存器/栈/返回值原样透传。",
         "// 解析：加载期构造器 eagerly 填槽（见文件尾）；失败 → 返回回退值 %d。" % fallback,
@@ -949,14 +979,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         generated.append(forwarder)
         stub_names.append(symbol)
 
-    # ── 名称级转发桩（SA-0083）────────────────────────────────────────────────
+    # ── 名称级转发桩（SA-0083 机制 / SA-0085 全量）───────────────────────────
     #
-    # 名单 = full_surface.csv 的 binding=missing 行（本库），再按
-    # _NAMESTUB_PILOT_SCOPE 收窄（本批只试点；下一批改 None 全量）。
+    # 名单 = full_surface.csv（本库）的 binding=missing 行 ∪ W(notes 含
+    # _NAMESTUB_NOTES_MARKER) 行（见 load_namestub_roster 的 docstring：
+    # 第二路径是名单持久化，防止 CSV 再生成后名单静默变空）。
+    # _NAMESTUB_PILOT_SCOPE 现为 None（全量）；非 None 时按它收窄（临时闸门）。
     #
     # 两道守卫（都**响亮失败**，绝不静默）：
     #   ① 候选与强实现 / typed 弱桩重名 → full_surface.csv 陈旧（该符号已
-    #      不再是 missing）→ 同一 TU 里会出现双定义，链接期才炸 → 提前炸；
+    #      不再是 missing / 已是 typed 桩）→ 同一 TU 里会出现双定义，
+    #      链接期才炸 → 提前炸；
     #   ② 候选不在官方导出表（本库前缀过滤后）→ CSV 漂移 → 跳过并明说。
     #
     # 宏碰撞：名称级桩对 SA-0077 的 V1→V2 兼容宏**天然免疫**（蹦床名经
@@ -965,13 +998,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     namestub_blocks: List[str] = []
     namestub_slots: List[Tuple[str, str]] = []  # [(symbol, slot 变量名)]
     _typed_names = set(stub_names)
-    _missing_by_lib = load_missing_symbols(
+    _roster_by_lib = load_namestub_roster(
         os.path.join(args.repo_root, _NAMESTUB_SURFACE_REL))
-    _lib_missing = _missing_by_lib.get(profile.library_id, set())
+    _lib_roster = _roster_by_lib.get(profile.library_id, set())
     if _NAMESTUB_PILOT_SCOPE is not None:
-        _candidates = _lib_missing & _NAMESTUB_PILOT_SCOPE.get(profile.library_id, set())
+        _candidates = _lib_roster & _NAMESTUB_PILOT_SCOPE.get(profile.library_id, set())
     else:
-        _candidates = set(_lib_missing)
+        _candidates = set(_lib_roster)
     for symbol in sorted(_candidates):
         if symbol in implemented:
             raise SystemExit(
@@ -1136,10 +1169,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("[gen_forwarders] 生成 %d 个兜底桩，跳过 %d 个 → %s"
           % (len(generated), len(skipped), out_path))
     if namestub_blocks:
-        print("[gen_forwarders] 名称级转发桩：%d 个（名单驱动，%s）：%s"
+        print("[gen_forwarders] 名称级转发桩：%d 个（名单驱动：%s）：%s"
               % (len(namestub_blocks),
                  "试点范围 _NAMESTUB_PILOT_SCOPE" if _NAMESTUB_PILOT_SCOPE is not None
-                 else "missing 全量",
+                 else "missing 全量 + W(notes 标记) 持久名单",
                  ", ".join(s for s, _ in namestub_slots)))
     if undef_macros:
         print("[gen_forwarders] 兼容宏 #undef：%d 个（宏名与桩符号名相同，"
