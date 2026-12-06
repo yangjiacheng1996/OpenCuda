@@ -62,6 +62,35 @@ libcublasLt.so.13），M3 阶段加**第四个**（libcudnn.so.9），
 * 桩里 ``Fn`` 的写法（``decltype(&::sym)`` vs 按解析出的签名显式写出）；
 * 头文件在**哪个 include 目录**下（CUDA toolkit 还是 pip 包里的 cuDNN）。
 
+名称级转发桩（SA-0083 · 名单驱动的新机制）
+-------------------------------------------
+typed 桩需要一个前提：官方**公开头文件里有声明**（签名可抄）。但
+`docs/callgraph/full_surface.csv`（SSOT-2）里有 148 个 `binding=missing`
+符号：官方库导出它们、却**无任何 typed 公开声明**（SA-0080 调研：三层穷尽，
+A=0）→ typed 路径对它们只能「跳过（无公开声明）」→ 产物导出面缺口 →
+带版本化引用的消费者（实测 pip libcusolver 引用
+`cublasSetEnvironmentMode@libcublas.so.13`）**加载期失败**。
+
+名称级桩为这批符号补上导出面（先例：TF XLA `stub.bzl` 汇编蹦床、
+cuda-for-intel `stubs.rs`，见 SA-0080 §1.3）：
+
+* **名单驱动**：名单 = `full_surface.csv` 的 `binding=missing` 行
+  （项目自有 SSOT，不需要新的 main 拥有配置文件）；
+* **净室红线**：只用**符号名称**（来源 = 官方导出表），**不猜测参数/返回
+  类型** → 桩没有 C 签名，由 x86_64 汇编蹦床按名转发（参数寄存器/栈/返回值
+  原样透传，见 `src/forward/forward_namestub.h`）；
+* **零重名**：候选符号若已与 typed 桩/强实现重名 → **响亮失败**
+  （full_surface.csv 陈旧的信号），绝不静默产出双定义；
+* **弱符号（W 归类，PM 拍板 2026-12-06）**：名称级桩与 typed 桩同属
+  「自动生成 + 只转发」→ 蹦床宏发 `.weak`（full_surface.csv 的 W 是诚实
+  标签；T 保持「手写强定义」的含金量）。版本化引用 × 弱定义的绑定已
+  实测闭环（SA-0083 报告 §7）；若未来解析失败 → 回退强定义（一行）。
+* **范围**：本批（SA-0083）只桩试点 `cublasSetEnvironmentMode`
+  （见 `_NAMESTUB_PILOT_SCOPE`）；其余 147 个待 PM 验收后派下一批。
+* **宏碰撞免疫**：蹦床的符号名经 `#sym` 字符串化进汇编、槽变量名是单个
+  token、解析参数是字符串字面量 → SA-0077 的 V1→V2 兼容宏**改写不到**
+  名称级桩（typed 路径的 `#undef` 探测逻辑原样保留，不受影响）。
+
 用法
 ----
     python3 tools/forward/gen_forwarders.py \
@@ -641,6 +670,115 @@ def _probe_visible_macros(include_lines: Sequence[str],
         return names
 
 
+# ── 名称级转发桩（SA-0083）：名单、范围、回退值、产出 ────────────────────────
+#
+# 背景与净室约束见模块 docstring「名称级转发桩」一节与
+# src/forward/forward_namestub.h。这里只列**机制事实**：
+
+# 名单来源 = full_surface.csv（SSOT-2）的 binding=missing 行。
+# 相对仓库根（--repo-root）；文件缺失 = 环境不完整 → 响亮失败。
+_NAMESTUB_SURFACE_REL = os.path.join("docs", "callgraph", "full_surface.csv")
+
+# 回退值（真库缺符号 / 未解析时桩返回什么；**绝不返回 0 = 不伪造成功**）。
+# ⚠️ 与 src/forward/forward_namestub.h 的 NameStubFallbackForLibrary
+#    **必须保持同步** —— 这里的数值被烧进蹦床的 `mov $imm, %eax`。
+#    依据：cublas/cublasLt → CUBLAS_STATUS_INTERNAL_ERROR=1（TF 先例）；
+#    cudnn → CUDNN_STATUS_NOT_INITIALIZED=1；libcudart → cudaErrorSymbolNotFound=500
+#    （与 typed 桩的 ForwardFailure 一致）。
+_NAMESTUB_FALLBACK: Dict[str, int] = {
+    "cublas": 1,
+    "cublasLt": 1,
+    "cudnn": 1,
+    "libcudart": 500,
+}
+
+# 本批范围（SA-0083 任务书 §四「范围纪律」）：**只桩试点一个符号**。
+#   {库标识: {符号名}}；置为 None → 该库 missing 名单全量生成。
+# ⚠️ 下一批（PM 验收本批后派单）把这里改成 None 即全量 —— 机制本身
+#    已经是名单驱动，这里只是**本批的临时闸门**。
+_NAMESTUB_PILOT_SCOPE: Optional[Dict[str, Set[str]]] = {
+    "cublas": {"cublasSetEnvironmentMode"},
+}
+
+
+def load_missing_symbols(surface_csv: str) -> Dict[str, Set[str]]:
+    """读 full_surface.csv（SSOT-2）→ {library: {binding=missing 的符号名}}。
+
+    列：library,soname,symbol,binding,stage,observed,calls,owner,notes。
+    notes 可能含逗号 → 只切前 8 刀（最后一段整段归 notes，反正不用它）。
+    """
+    if not os.path.exists(surface_csv):
+        raise SystemExit(
+            "[gen_forwarders] 找不到 %s —— 名称级转发桩的名单是它的 "
+            "binding=missing 行（SSOT-2，项目自有）。文件缺失 = 环境不完整，"
+            "拒绝静默跳过（缺桩 = 消费者加载期失败，AGENTS.md §4.2.1）。" % surface_csv)
+    out: Dict[str, Set[str]] = {}
+    with open(surface_csv, "r", encoding="utf-8") as fh:
+        header = fh.readline().strip().split(",")
+        try:
+            i_lib = header.index("library")
+            i_sym = header.index("symbol")
+            i_bind = header.index("binding")
+        except ValueError as exc:
+            raise SystemExit(
+                "[gen_forwarders] %s 表头不认识（缺 library/symbol/binding 列）：%s"
+                % (surface_csv, exc)) from exc
+        for line in fh:
+            fields = line.rstrip("\n").split(",", 8)
+            if len(fields) <= max(i_lib, i_sym, i_bind):
+                continue  # 残行：不猜
+            if fields[i_bind] != "missing":
+                continue
+            out.setdefault(fields[i_lib], set()).add(fields[i_sym])
+    return out
+
+
+def build_namestub_block(symbol: str, library_id: str) -> Optional[Tuple[str, str]]:
+    """生成一个名称级转发桩的 C++ 文本（指针槽 + 蹦床 + 条目所需的槽名）。
+
+    返回 (代码文本, 槽变量名)；库的回退值未知时返回 None（调用方响亮失败）。
+    """
+    fallback = _NAMESTUB_FALLBACK.get(library_id)
+    if fallback is None:
+        return None
+    slot = "opencuda_ns_slot_%s" % symbol
+    lines = [
+        "// ── 名称级转发桩：%s ──" % symbol,
+        "// 名单来源：docs/callgraph/full_surface.csv 的 binding=missing 行（SSOT-2）。",
+        "// 净室（AGENTS.md §7.2）：只用符号名称（来源=官方导出表），不猜测签名 →",
+        "// 桩无 C 签名；x86_64 汇编蹦床按名转发，参数寄存器/栈/返回值原样透传。",
+        "// 解析：加载期构造器 eagerly 填槽（见文件尾）；失败 → 返回回退值 %d。" % fallback,
+        "// 宏自带「槽声明 + 槽定义（.data .quad 0）+ 蹦床」—— 完全自包含。",
+        "OPENCUDA_NAMESTUB_TRAMPOLINE_X86_64(%s, %s, %d);" % (symbol, slot, fallback),
+    ]
+    return "\n".join(lines), slot
+
+
+def build_namestub_table(library_id: str, slots: Sequence[Tuple[str, str]]) -> str:
+    """生成「加载期 eager 解析」的条目表 + 构造器（slots = [(symbol, 槽名)]）。"""
+    lines = [
+        "// ── 名称级桩的加载期解析（eager；机制与限制见 forward_namestub.h）──",
+        "namespace {",
+        "",
+        "const ::opencuda::forward::NameStubEntry kOpencudaNameStubEntries[] = {",
+    ]
+    for symbol, slot in slots:
+        lines.append('    {"%s", "%s", &%s},' % (library_id, symbol, slot))
+    lines += [
+        "};",
+        "",
+        "__attribute__((constructor))",
+        "void opencuda_namestub_resolve_at_load() {",
+        "  ::opencuda::forward::NameStubResolveAll(",
+        "      kOpencudaNameStubEntries,",
+        "      sizeof(kOpencudaNameStubEntries) / sizeof(kOpencudaNameStubEntries[0]));",
+        "}",
+        "",
+        "}  // namespace",
+    ]
+    return "\n".join(lines)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="生成转发层的兜底转发桩")
     ap.add_argument("--official-lib", required=True,
@@ -811,6 +949,55 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         generated.append(forwarder)
         stub_names.append(symbol)
 
+    # ── 名称级转发桩（SA-0083）────────────────────────────────────────────────
+    #
+    # 名单 = full_surface.csv 的 binding=missing 行（本库），再按
+    # _NAMESTUB_PILOT_SCOPE 收窄（本批只试点；下一批改 None 全量）。
+    #
+    # 两道守卫（都**响亮失败**，绝不静默）：
+    #   ① 候选与强实现 / typed 弱桩重名 → full_surface.csv 陈旧（该符号已
+    #      不再是 missing）→ 同一 TU 里会出现双定义，链接期才炸 → 提前炸；
+    #   ② 候选不在官方导出表（本库前缀过滤后）→ CSV 漂移 → 跳过并明说。
+    #
+    # 宏碰撞：名称级桩对 SA-0077 的 V1→V2 兼容宏**天然免疫**（蹦床名经
+    # #sym 字符串化、槽名是单 token、解析参数是字符串字面量）→ 不需要也不
+    # 应该进下面的 #undef 探测（typed 路径的探测逻辑原样保留）。
+    namestub_blocks: List[str] = []
+    namestub_slots: List[Tuple[str, str]] = []  # [(symbol, slot 变量名)]
+    _typed_names = set(stub_names)
+    _missing_by_lib = load_missing_symbols(
+        os.path.join(args.repo_root, _NAMESTUB_SURFACE_REL))
+    _lib_missing = _missing_by_lib.get(profile.library_id, set())
+    if _NAMESTUB_PILOT_SCOPE is not None:
+        _candidates = _lib_missing & _NAMESTUB_PILOT_SCOPE.get(profile.library_id, set())
+    else:
+        _candidates = set(_lib_missing)
+    for symbol in sorted(_candidates):
+        if symbol in implemented:
+            raise SystemExit(
+                "[gen_forwarders] 名称级桩与**强实现**重名：%s —— full_surface.csv "
+                "把它记为 missing，但 src/ 里已有实现（CSV 陈旧？）。拒绝产出双定义。"
+                % symbol)
+        if symbol in _typed_names:
+            raise SystemExit(
+                "[gen_forwarders] 名称级桩与**typed 弱桩**重名：%s —— full_surface.csv "
+                "把它记为 missing，但本轮已为它产出 typed 桩（CSV 陈旧？）。"
+                "拒绝产出双定义。" % symbol)
+        if symbol not in exported:
+            sys.stderr.write(
+                "[gen_forwarders] 警告：%s 在 missing 名单里，但官方导出表"
+                "（按 %s 前缀过滤后）没有它 → CSV 漂移？跳过名称级桩。\n"
+                % (symbol, "/".join(profile.symbol_prefixes)))
+            continue
+        built = build_namestub_block(symbol, profile.library_id)
+        if built is None:
+            raise SystemExit(
+                "[gen_forwarders] 库 %s 没有名称级桩回退值约定（_NAMESTUB_FALLBACK）"
+                "—— 先补约定（并与 forward_namestub.h 同步），不要猜。" % profile.library_id)
+        block, slot = built
+        namestub_blocks.append(block)
+        namestub_slots.append((symbol, slot))
+
     # ── 兼容宏碰撞探测（SA-0077）────────────────────────────────────────────
     #
     # 背景（实测，CUDA 13.0）：cublas_v2.h（被 cublasXt.h 拉进生成 TU）带
@@ -907,6 +1094,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for _name in undef_macros:
             header.append("#undef %s" % _name)
         header.append("")
+    if namestub_blocks:
+        # 名称级桩的运行时支撑（回退值约定 + 条目表 + 解析 + 蹦床宏）。
+        header.append("#include \"forward/forward_namestub.h\"")
     header += [
         "#include \"forward/forward_dispatch.h\"",
         "",
@@ -919,6 +1109,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "",
     ]
     body = "\n\n".join(generated)
+    namestub_body = ""
+    if namestub_blocks:
+        namestub_body = "\n\n".join(
+            ["// ══════════════════════════════════════════════════════════════════",
+             "// 名称级转发桩（SA-0083 · 名单驱动；逐桩注释见下）",
+             "// ══════════════════════════════════════════════════════════════════",
+             ""] + namestub_blocks
+            + ["", build_namestub_table(profile.library_id, namestub_slots)])
     footer = [
         "",
         "namespace {",
@@ -931,10 +1129,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fh.write("\n".join(header))
         if body:
             fh.write(body + "\n")
+        if namestub_body:
+            fh.write("\n" + namestub_body + "\n")
         fh.write("\n".join(footer))
 
     print("[gen_forwarders] 生成 %d 个兜底桩，跳过 %d 个 → %s"
           % (len(generated), len(skipped), out_path))
+    if namestub_blocks:
+        print("[gen_forwarders] 名称级转发桩：%d 个（名单驱动，%s）：%s"
+              % (len(namestub_blocks),
+                 "试点范围 _NAMESTUB_PILOT_SCOPE" if _NAMESTUB_PILOT_SCOPE is not None
+                 else "missing 全量",
+                 ", ".join(s for s, _ in namestub_slots)))
     if undef_macros:
         print("[gen_forwarders] 兼容宏 #undef：%d 个（宏名与桩符号名相同，"
               "不 undef 会静默改写桩的符号名）：%s"
