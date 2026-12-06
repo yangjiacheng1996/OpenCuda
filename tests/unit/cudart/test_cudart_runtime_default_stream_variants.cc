@@ -235,6 +235,10 @@ bool ReadBack(const void* device, void* host, size_t count) {
 }
 
 // 逐字节比对两块设备缓冲区（**含 padding**）。返回不同的字节数（0 = 完全一致）。
+//
+// ⚠ 只应比较【确定被写过】的字节。对「带 padding 的 pitched 缓冲 + 只写部分行」
+// 的场景（cudaMemcpy2D* / cudaMemset2D* 族），用下面的
+// CompareDeviceBuffersWrittenRows（SA-0086，同 SA-0084 修的缺陷模式）。
 size_t CompareDeviceBuffers(const void* first, const void* second, size_t count) {
   std::vector<unsigned char> a(count, 0);
   std::vector<unsigned char> b(count, 0);
@@ -245,6 +249,35 @@ size_t CompareDeviceBuffers(const void* first, const void* second, size_t count)
   for (size_t i = 0; i < count; ++i) {
     if (a[i] != b[i]) {
       ++differences;
+    }
+  }
+  return differences;
+}
+
+// 只比较每行【写入区】（行首 width 字节）、掩掉 pitch padding 的逐字节比对。
+// 返回不同的字节数（0 = 完全一致）。
+//
+// 为什么必须掩 padding（SA-0086，与 SA-0084 修掉的潜伏缺陷同型）：
+//   cudaMemcpy2D 每行只写 width 字节，行尾 (pitch - width) 字节**任何 API 都不写**
+//   （H2D 时宿主 source 的 padding 也不被搬运 —— 每行只读源的前 width 字节）。
+//   裸 cudaMalloc 不保证清零 → padding 残留垃圾依赖全进程分配历史（潜伏 flaky：
+//   单独跑全绿、全量跑红）。SA-0084 实测证据：在「cublas 历史 + 同尺寸污染释放」
+//   的分配历史下，64 字节（= 4 行 × 16 字节 padding）**全部**失配，写入区逐字节一致。
+//   掩掉 padding → 比较判据只覆盖 API 契约保证写入的字节 → 确定性。
+size_t CompareDeviceBuffersWrittenRows(const void* first, const void* second, size_t width,
+                                       size_t pitch, size_t height) {
+  std::vector<unsigned char> a(width, 0);
+  std::vector<unsigned char> b(width, 0);
+  size_t differences = 0;
+  for (size_t row = 0; row < height; ++row) {
+    if (!ReadBack(static_cast<const unsigned char*>(first) + row * pitch, a.data(), width) ||
+        !ReadBack(static_cast<const unsigned char*>(second) + row * pitch, b.data(), width)) {
+      return static_cast<size_t>(-1);
+    }
+    for (size_t i = 0; i < width; ++i) {
+      if (a[i] != b[i]) {
+        ++differences;
+      }
     }
   }
   return differences;
@@ -604,7 +637,10 @@ TEST(RuntimeDefaultStreamVariants, Memcpy2DAsyncPtszNormalPath) {
   EXPECT_EQ(rc_a, rc_b);
   EXPECT_EQ(rc_a, 0);
   helpers.stream_sync_fn(0);
-  EXPECT_EQ(CompareDeviceBuffers(a, b, total), static_cast<size_t>(0));
+  // 只比每行写入区（前 width 字节）、掩掉 pitch padding：cudaMemcpy2D 从不写行尾
+  // (pitch - width) 字节，裸 cudaMalloc 无哨兵 → padding 残留依赖分配历史（SA-0086）。
+  EXPECT_EQ(CompareDeviceBuffersWrittenRows(a, b, width, pitch, height),
+            static_cast<size_t>(0));
   helpers.free_fn(a);
   helpers.free_fn(b);
 }
@@ -1089,7 +1125,10 @@ TEST(RuntimeDefaultStreamVariants, Memcpy2DPtdsNormalPath) {
       official(b, pitch, host.data(), pitch, width, height, cudaMemcpyHostToDevice));
   EXPECT_EQ(rc_a, rc_b);
   EXPECT_EQ(rc_a, 0);
-  EXPECT_EQ(CompareDeviceBuffers(a, b, total), static_cast<size_t>(0));
+  // 只比每行写入区（前 width 字节）、掩掉 pitch padding：cudaMemcpy2D 从不写行尾
+  // (pitch - width) 字节，裸 cudaMalloc 无哨兵 → padding 残留依赖分配历史（SA-0086）。
+  EXPECT_EQ(CompareDeviceBuffersWrittenRows(a, b, width, pitch, height),
+            static_cast<size_t>(0));
   helpers.free_fn(a);
   helpers.free_fn(b);
 }
