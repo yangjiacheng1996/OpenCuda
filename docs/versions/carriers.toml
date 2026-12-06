@@ -123,9 +123,26 @@ export_patterns = ["cublas[!L]*", "cublasL[!t]*"]
 hook_patterns = ["opencuda_cublas_*"]
 prefixes = ["cublas"]
 excludes = ["cublasLt"]
-headers = ["cublas_api.h"]
+# ⚠️ SA-0077（stage-3 missing 清零第一半）：加扫 cublas.h + cublasXt.h。
+#    根因：官方 libcublas.so.13 导出 756 个符号，其中经典 V1 BLAS（~157 个：
+#    cublasSaxpy / cublasDgemm / cublasIsamax / cublasInit / cublasGetError …）
+#    的声明**只在旧版头 cublas.h**，cublasXt 族（51 个）的声明**只在 cublasXt.h**
+#    —— cublas_api.h 里没有 → 生成器「无公开声明」→ 不产桩 → missing。
+#    - cublas.h  —— **只扫、不放进生成的 .cc**：它与 cublas_v2.h 互斥
+#      （两边各有针对对方的 #error 守卫），而 cublasXt.h 会拉进 cublas_v2.h；
+#      V1 桩签名需要的类型（cublasStatus_t / cuComplex / cuDoubleComplex /
+#      cudaStream_t）全部由 cublas_api.h（→ driver_types.h / cuComplex.h）提供。
+#    - cublasXt.h —— **放进生成的 .cc**：提供 cublasXtHandle_t 等类型，
+#      且让 Xt 桩获得「与官方声明逐字核对」的编译期校验。
+#    ⚠️ cublas_v2.h（经 cublasXt.h 拉进）带 **317 条 V1→V2 兼容宏**
+#    （#define cublasSaxpy cublasSaxpy_v2 …），其中 ~150 个宏名与官方导出的
+#    V1 符号名相同 → 预处理会**改写**生成文件里 V1 弱桩的符号名 → 与真正的
+#    _v2 弱桩撞成同名双弱定义（链接器任选其一 = 静默损坏）。
+#    → 生成器用 g++ -dM 自动探测并 #undef（见 gen_forwarders.py 的
+#      _probe_visible_macros），无需在此手工维护名单。
+headers = ["cublas_api.h", "cublas.h", "cublasXt.h"]
 header_include = "cuda"
-extra_includes = ["cublas_api.h"]
+extra_includes = ["cublas_api.h", "cublasXt.h"]
 strip_static_inline = true
 use_decltype = false
 differential = "cublas"

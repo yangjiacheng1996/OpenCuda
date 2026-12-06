@@ -88,7 +88,9 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -585,6 +587,60 @@ def build_forwarder(symbol: str, ret_type: str, params: Sequence,
     return "\n".join(lines)
 
 
+def _probe_visible_macros(include_lines: Sequence[str],
+                          include_dirs: Sequence[str]) -> Set[str]:
+    """用 `g++ -dM -E` 探测「include 这些头之后」预处理器可见的宏名集合。
+
+    为什么需要（SA-0077 实测）：
+    NVIDIA 的头文件里有**兼容宏** —— `cublas_v2.h`（被 `cublasXt.h` 拉进）
+    带 317 条形如 ``#define cublasSaxpy cublasSaxpy_v2`` 的定义，宏名与官方
+    libcublas 导出的 V1 符号名相同。生成的 .cc 一旦 include 这些头，
+    预处理器就会**改写**我们 V1 弱桩定义里的符号名（标识符会被宏展开）→
+    V1 桩变成 `_v2` 符号的**第二份弱定义** → 同名双弱定义，链接器任选其一
+    → **静默损坏**（编译零报错、运行期行为随机）。调用方据此在生成文件里
+    对这些宏发 `#undef`。
+
+    为什么用 `-dM` 探测而不是手写名单：
+    * 探测与真实编译走**同一条预处理管线**（同样的头、同样的 -I）→
+      「可见宏」是实测事实，不是猜测；
+    * 换 CUDA 版本后若兼容宏增减，探测结果自动跟随，无需人工维护。
+
+    失败语义：探测跑不起来 = 生成文件的 include 列表也编不过 → **响亮退出**
+    （与「官方库没有导出任何符号」同类的环境错误）。
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        stub = os.path.join(tmp, "stub.cc")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(include_lines) + "\n")
+        cmd = ["g++", "-dM", "-E", "-x", "c++"]
+        for d in include_dirs:
+            cmd += ["-I", d]
+        # ⚠️ 不能加 -o：`-dM -E -o file` 会把宏dump写进**文件**，stdout 为空
+        #    （第一版踩到：探测集合恒为空 → #undef 一条都不发 → 静默损坏照旧）。
+        #    -dM 不带 -o 时宏 dump 走 stdout，且只含 #define 行。
+        cmd += [stub]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise SystemExit(
+                "[gen_forwarders] 兼容宏探测失败（g++ -dM -E）：\n%s\n"
+                "探测的 include 列表 = 生成文件将要 include 的列表 → "
+                "真实编译同样会失败，请先修复头文件环境。\n"
+                % (res.stderr or "")[:4000])
+        names: Set[str] = set()
+        for line in res.stdout.splitlines():
+            m = re.match(r"#define\s+([A-Za-z_]\w*)", line)
+            if m:
+                names.add(m.group(1))
+        if not names:
+            # g++ -dM 成功时**至少**会 dump 一批内建宏（__linux__ / __GNUC__ …）；
+            # 空集合 = stdout 管道出了岔子 → 响亮失败，绝不静默跳过 #undef。
+            raise SystemExit(
+                "[gen_forwarders] 兼容宏探测返回空集合（g++ -dM 成功但 stdout 无 #define）"
+                " —— 探测管线异常，拒绝继续（静默跳过 #undef = 静默损坏风险）。\n"
+                "stderr: %s" % (res.stderr or "")[:2000])
+        return names
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="生成转发层的兜底转发桩")
     ap.add_argument("--official-lib", required=True,
@@ -692,6 +748,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # 生成桩。
     generated: List[str] = []
     skipped: List[str] = []
+    # 实际产出桩的符号名（兼容宏碰撞探测用，见 _probe_visible_macros）。
+    stub_names: List[str] = []
 
     for symbol in sorted(exported):
         if symbol in implemented:
@@ -718,6 +776,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                        profile.library_id, profile.use_decltype)
             if forwarder is not None:
                 generated.append(forwarder)
+                stub_names.append(symbol)
             else:
                 skipped.append(symbol)
             continue
@@ -732,6 +791,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                            profile.library_id, profile.use_decltype)
                 if forwarder is not None:
                     generated.append(forwarder)
+                    stub_names.append(symbol)
                     continue
                 skipped.append(symbol + " (变体签名构造失败)")
                 continue
@@ -749,6 +809,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             skipped.append(symbol + " (签名构造失败)")
             continue
         generated.append(forwarder)
+        stub_names.append(symbol)
+
+    # ── 兼容宏碰撞探测（SA-0077）────────────────────────────────────────────
+    #
+    # 背景（实测，CUDA 13.0）：cublas_v2.h（被 cublasXt.h 拉进生成 TU）带
+    # 317 条形如 ``#define cublasSaxpy cublasSaxpy_v2`` 的 V1→V2 兼容宏，
+    # 其中 ~150 个宏名与官方导出的 V1 符号名相同。若生成的 .cc include 了
+    # 这些头而不对宏 #undef，预处理器会**改写** V1 弱桩定义里的符号名 →
+    # V1 桩变成 _v2 符号的第二份弱定义 → 同名双弱定义，链接器任选其一
+    # → 静默损坏（编译零报错）。详见 _probe_visible_macros 的说明。
+    #
+    # 探测的 include 列表 = 下面 header 段**将要发出**的 include（逐一对应）；
+    # 探测目录 = 真实编译的 include 目录（CUDA 头 + cuDNN 头 + 本项目 include/）。
+    include_lines: List[str] = []
+    if profile.library_id == "libcudart":
+        include_lines.append("#include <cuda_runtime_api.h>")
+        include_lines.append("#include \"opencuda/cuda_runtime_internal.h\"")
+        for _h, _rel in profile.headers:
+            if _rel in ("cuda_gl_interop.h", "cuda_egl_interop.h") and _rel in parsed_headers:
+                include_lines.append("#include <%s>" % _rel)
+    else:
+        for include in profile.extra_includes:
+            include_lines.append("#include <%s>" % include)
+
+    probe_dirs = [os.path.abspath(args.cuda_include)]
+    if args.cudnn_include:
+        probe_dirs.append(os.path.abspath(args.cudnn_include))
+    probe_dirs.append(os.path.join(os.path.abspath(args.repo_root), "include"))
+    _visible_macros = _probe_visible_macros(include_lines, probe_dirs)
+    _stub_name_set = set(stub_names)
+    undef_macros = sorted(n for n in _visible_macros if n in _stub_name_set)
 
     # 写出。
     out_path = os.path.abspath(args.out)
@@ -806,6 +897,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for include in profile.extra_includes:
             header.append("#include <%s>" % include)
         header.append("")
+    # 兼容宏 #undef（SA-0077；无碰撞时一行都不发 → 生成文件与从前逐字节一致）。
+    if undef_macros:
+        header.append("// 兼容宏碰撞防护（生成器用 g++ -dM -E 自动探测）：")
+        header.append("//   上面的头文件定义了与下方弱桩**符号名相同**的宏（例如")
+        header.append("//   cublas_v2.h 的 `#define cublasSaxpy cublasSaxpy_v2`）。")
+        header.append("//   不 #undef 的话，预处理器会改写弱桩定义里的符号名 →")
+        header.append("//   与同名的 _v2 桩撞成同名双弱定义（链接器任选其一）→ 静默损坏。")
+        for _name in undef_macros:
+            header.append("#undef %s" % _name)
+        header.append("")
     header += [
         "#include \"forward/forward_dispatch.h\"",
         "",
@@ -834,6 +935,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print("[gen_forwarders] 生成 %d 个兜底桩，跳过 %d 个 → %s"
           % (len(generated), len(skipped), out_path))
+    if undef_macros:
+        print("[gen_forwarders] 兼容宏 #undef：%d 个（宏名与桩符号名相同，"
+              "不 undef 会静默改写桩的符号名）：%s"
+              % (len(undef_macros), ", ".join(undef_macros[:10])
+                 + ("…" if len(undef_macros) > 10 else "")))
     if implemented:
         print("[gen_forwarders] 已由本项目实现（不生成弱桩）：%s"
               % ", ".join(sorted(implemented)))
