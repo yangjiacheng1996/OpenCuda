@@ -547,6 +547,109 @@ class CublasApi(_Binder):
                         ctypes.c_void_p, ctypes.c_int,
                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int])
 
+    # ── SA-0081 · 状态/配置族（SA-0076 六符号 + SA-0079 十八符号）──────────
+    # argtypes 逐一对照官方 cublas_api.h（CUDA 13.0，/usr/local/cuda-13.0/
+    # targets/x86_64-linux/include/cublas_api.h 行 248–311）抄录声明，
+    # 不含任何实现细节（净室，AGENTS.md §7.2）。枚举一律按 32 位 int 传。
+
+    def cublasSetPointerMode_v2(self):  # noqa: N802
+        # cublasStatus_t cublasSetPointerMode_v2(cublasHandle_t, cublasPointerMode_t)
+        return self.fn("cublasSetPointerMode_v2", [ctypes.c_void_p, ctypes.c_int])
+
+    def cublasGetPointerMode_v2(self):  # noqa: N802
+        # cublasStatus_t cublasGetPointerMode_v2(cublasHandle_t, cublasPointerMode_t*)
+        return self.fn("cublasGetPointerMode_v2",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetStream_v2(self):  # noqa: N802
+        # cublasStatus_t cublasSetStream_v2(cublasHandle_t, cudaStream_t)
+        return self.fn("cublasSetStream_v2", [ctypes.c_void_p, ctypes.c_void_p])
+
+    def cublasGetStream_v2(self):  # noqa: N802
+        # cublasStatus_t cublasGetStream_v2(cublasHandle_t, cudaStream_t*)
+        return self.fn("cublasGetStream_v2",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)])
+
+    def cublasGetMathMode(self):  # noqa: N802
+        return self.fn("cublasGetMathMode",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetMathMode(self):  # noqa: N802
+        return self.fn("cublasSetMathMode", [ctypes.c_void_p, ctypes.c_int])
+
+    def cublasGetAtomicsMode(self):  # noqa: N802
+        return self.fn("cublasGetAtomicsMode",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetAtomicsMode(self):  # noqa: N802
+        return self.fn("cublasSetAtomicsMode", [ctypes.c_void_p, ctypes.c_int])
+
+    def cublasGetEmulationStrategy(self):  # noqa: N802
+        # ⚠️ C++ 侧这是重载名（cublas_api.h 的 #ifdef __cplusplus 段有 inline 重载，
+        # SA-0079 §7 坑 1）—— 但 dlsym 走的是 C 符号表，按名解析没有歧义。
+        return self.fn("cublasGetEmulationStrategy",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetEmulationStrategy(self):  # noqa: N802
+        return self.fn("cublasSetEmulationStrategy", [ctypes.c_void_p, ctypes.c_int])
+
+    def cublasGetEmulationSpecialValuesSupport(self):  # noqa: N802
+        return self.fn("cublasGetEmulationSpecialValuesSupport",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetEmulationSpecialValuesSupport(self):  # noqa: N802
+        return self.fn("cublasSetEmulationSpecialValuesSupport",
+                       [ctypes.c_void_p, ctypes.c_int])
+
+    def cublasGetFixedPointEmulationMantissaControl(self):  # noqa: N802
+        return self.fn("cublasGetFixedPointEmulationMantissaControl",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetFixedPointEmulationMantissaControl(self):  # noqa: N802
+        return self.fn("cublasSetFixedPointEmulationMantissaControl",
+                       [ctypes.c_void_p, ctypes.c_int])
+
+    def cublasGetFixedPointEmulationMaxMantissaBitCount(self):  # noqa: N802
+        return self.fn("cublasGetFixedPointEmulationMaxMantissaBitCount",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetFixedPointEmulationMaxMantissaBitCount(self):  # noqa: N802
+        return self.fn("cublasSetFixedPointEmulationMaxMantissaBitCount",
+                       [ctypes.c_void_p, ctypes.c_int])
+
+    def cublasGetFixedPointEmulationMantissaBitOffset(self):  # noqa: N802
+        return self.fn("cublasGetFixedPointEmulationMantissaBitOffset",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetFixedPointEmulationMantissaBitOffset(self):  # noqa: N802
+        return self.fn("cublasSetFixedPointEmulationMantissaBitOffset",
+                       [ctypes.c_void_p, ctypes.c_int])
+
+    def cublasGetFixedPointEmulationMantissaBitCountPointer(self):  # noqa: N802
+        # cublasStatus_t cublasGetFixedPointEmulationMantissaBitCountPointer(
+        #     cublasHandle_t, int** mantissaBitCount)
+        # ⚠️ 出参按**原始指针**（c_void_p）传：调用侧用 byref(c_void_p 实例)，
+        # declare 成 POINTER(POINTER(c_int)) 会因 LP_c_void_p ≠ LP_LP_c_int 被
+        # ctypes 拒绝（实测 ArgumentError）。取回的值再 cast 成 POINTER(c_int) 解引用。
+        return self.fn("cublasGetFixedPointEmulationMantissaBitCountPointer",
+                       [ctypes.c_void_p, ctypes.c_void_p])
+
+    def cublasSetFixedPointEmulationMantissaBitCountPointer(self):  # noqa: N802
+        # cublasStatus_t cublasSetFixedPointEmulationMantissaBitCountPointer(
+        #     cublasHandle_t, int* mantissaBitCount)
+        return self.fn("cublasSetFixedPointEmulationMantissaBitCountPointer",
+                       [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasGetProperty(self):  # noqa: N802
+        # cublasStatus_t cublasGetProperty(libraryPropertyType type, int* value)
+        # ⚠️ 库级函数：**没有 handle 参数**（13.0 实测签名，SA-0079 §2.3）。
+        return self.fn("cublasGetProperty", [ctypes.c_int, ctypes.POINTER(ctypes.c_int)])
+
+    def cublasSetWorkspace_v2(self):  # noqa: N802
+        # cublasStatus_t cublasSetWorkspace_v2(cublasHandle_t, void*, size_t)
+        return self.fn("cublasSetWorkspace_v2",
+                       [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t])
+
 
 # ── CUDA 驱动 API（官方 Driver，OpenCuda 保留不替换）────────────────────
 class Driver:
@@ -582,6 +685,23 @@ class Driver:
                                      [ctypes.c_ulonglong, ctypes.c_void_p, ctypes.c_size_t])
         self.cuMemcpyDtoH = self._fn("cuMemcpyDtoH_v2",
                                      [ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_size_t])
+        # SA-0081：cublasSetStream_v2 差分需要**真实流**（§9.2.1 第 4 条：不伪造句柄）。
+        # cuda.h 实测（CUDA 13.0）：cuStreamCreate 无 _v2 变体；
+        # `#define cuStreamDestroy cuStreamDestroy_v2` → 调 _v2 导出名。
+        self.cuStreamCreate = self._fn("cuStreamCreate",
+                                       [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint])
+        self.cuStreamDestroy = self._fn("cuStreamDestroy_v2", [ctypes.c_void_p])
+
+    def stream_create(self) -> Tuple[int, int]:
+        """创建真实流，返回 ``(rc, 句柄值)``（供 cublasSetStream_v2 差分用）。"""
+        s = ctypes.c_void_p(0)
+        rc = self.cuStreamCreate(ctypes.byref(s), 0)
+        return rc, (s.value or 0)
+
+    def stream_destroy(self, stream: int) -> int:
+        if not stream:
+            return -1
+        return self.cuStreamDestroy(ctypes.c_void_p(stream))
 
     def init(self) -> int:
         """初始化驱动并**保留 primary context**。
@@ -2117,6 +2237,405 @@ def _case_err_lt_pref_set_attr_invalid(runner: Runner, spec: Dict[str, Any]) -> 
     return out
 
 
+# ── SA-0081 · cublas 状态/配置族差分（SA-0076 + SA-0079 期望值转写批）──────
+#
+# 期望值**一律**取自两份报告的实测节（不许凭记忆/猜测，AGENTS.md §9.2.1 第 1 条）：
+#   · docs/reports/surface/SA-0076.md §3（Q1–Q5：状态族 6 符号）
+#   · docs/reports/surface/SA-0079.md §3（Q1–Q11：配置族 18 符号）
+#
+# 红线（任务书 §二.4 + §9.2.1）：
+#   · 伪造句柄严禁进（官方段错误）→ 只用 NULL 与合法句柄 / 真实流；
+#   · UAF 路径（Destroy 后再操作）裁掉 —— 同进程双段下内存复用可能不稳定，
+#     已由单测的独立进程用例覆盖（裁剪清单见交付报告）；
+#   · 改状态的用例自清理（handle 用完即 Destroy；流用完即 Destroy；
+#     workspace 先 Destroy handle 再 free —— SA-0079 §3 Q9 的安全顺序）；
+#   · 出参哨兵预置（「官方不写出参」与「写了 NULL/0」必须可区分）；
+#   · 所有「调用 + 读出参」都先存变量再进检查项（SA-0079 §7 坑 2 求值顺序教训）。
+_STATE_SENTINEL_INT = 0xAB     # int 出参哨兵（报告实测用 0xAB）
+_STATE_SENTINEL_PTR = 0x1      # 指针出参哨兵（报告实测用 0x1）
+
+
+def _case_state_enum_family(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublas handle 状态 Set/Get 族的**通用**用例（家族参数来自 spec["family"]）。
+
+    覆盖符号（8 个用例共用本实现，家族由 JSON 声明）：
+      Set/GetPointerMode_v2 · Set/GetMathMode · Set/GetAtomicsMode ·
+      Set/GetEmulationStrategy · Set/GetEmulationSpecialValuesSupport ·
+      Set/GetFixedPointEmulationMantissaControl ·
+      Set/GetFixedPointEmulationMaxMantissaBitCount ·
+      Set/GetFixedPointEmulationMantissaBitOffset
+
+    检查序列（与 cublas_cases.json 的 checks 声明**逐项一致**，由生成脚本镜像）：
+      rc（create）→ 默认读 → 往返（set→get==set 值）→ [拒绝值→7 且状态保持] →
+      NULL 句柄（set/get→1 且出参哨兵保持）→ NULL 出参（→7）→
+      跨 handle 隔离（新 handle 读默认值）→ destroy。
+    """
+    fam = spec["family"]
+    cb = runner.seg.cublas
+    get_fn = getattr(cb, fam["get"])()
+    set_fn = getattr(cb, fam["set"])()
+    roundtrip = [int(v) for v in fam.get("roundtrip_values", [])]
+    reject = [int(v) for v in fam.get("reject_values", [])]
+    keep_val = int(fam.get("keep_val", 0))
+    SENT = _STATE_SENTINEL_INT
+
+    out: List[Tuple[str, str, Any]] = []
+    h = ctypes.c_void_p(0)
+    rc = cb.cublasCreate_v2()(ctypes.byref(h))
+    out.append(err("rc", rc))
+    ok = (rc == 0 and bool(h))
+    h2 = ctypes.c_void_p(0)
+    h2_ok = False
+    try:
+        # 默认读（出参预置哨兵：官方失败路径不写 → 哨兵保持）
+        m = ctypes.c_int(SENT)
+        gd_rc = get_fn(h, ctypes.byref(m)) if ok else -1
+        out.append(err("get_default_rc", gd_rc))
+        out.append(num("get_default_val", m.value))
+
+        # Set→Get 往返（取值 = 报告实测「接受」集的代表子集；两侧逐值比对）
+        for i, v in enumerate(roundtrip):
+            s_rc = set_fn(h, v) if ok else -1
+            out.append(err(f"rt{i}_set_rc", s_rc))
+            m2 = ctypes.c_int(SENT)
+            g2_rc = -1
+            g2_val = SENT
+            if ok and s_rc == 0:
+                g2_rc = get_fn(h, ctypes.byref(m2))
+                g2_val = m2.value
+            out.append(err(f"rt{i}_get_rc", g2_rc))
+            out.append(num(f"rt{i}_get_val", g2_val))
+
+        # 拒绝路径：非法值 → 7 且**已有状态不被破坏**（官方先校验后落状态）
+        if reject:
+            k_rc = set_fn(h, keep_val) if ok else -1
+            out.append(err("keep_set_rc", k_rc))
+            for j, b in enumerate(reject):
+                out.append(err(f"bad{j}_set_rc", set_fn(h, b) if ok else -1))
+            m3 = ctypes.c_int(SENT)
+            kg_rc = -1
+            kg_val = SENT
+            if ok and k_rc == 0:
+                kg_rc = get_fn(h, ctypes.byref(m3))
+                kg_val = m3.value
+            out.append(err("keep_get_rc", kg_rc))
+            out.append(num("keep_get_val", kg_val))
+
+        # NULL 句柄：set/get → 1 且不写出参（哨兵保持，SA-0076 Q3 / SA-0079 Q11）
+        out.append(err("null_set_rc", set_fn(None, 1)))
+        m4 = ctypes.c_int(SENT)
+        out.append(err("null_get_rc", get_fn(None, ctypes.byref(m4))))
+        out.append(num("null_get_sentinel", 1 if m4.value == SENT else 0))
+
+        # 合法句柄 + NULL 出参 → 7
+        out.append(err("null_out_rc", get_fn(h, None) if ok else -1))
+
+        # 跨 handle 隔离：新 handle 读回默认值（SA-0076 Q1 / SA-0079 Q11）
+        iso_create_rc = cb.cublasCreate_v2()(ctypes.byref(h2)) if ok else -1
+        if iso_create_rc == 0:
+            h2_ok = True
+            m5 = ctypes.c_int(SENT)
+            iso_rc = get_fn(h2, ctypes.byref(m5))
+            iso_val = m5.value
+        else:
+            iso_rc = iso_create_rc
+            iso_val = -1
+        out.append(err("iso_get_rc", iso_rc))
+        out.append(num("iso_get_val", iso_val))
+    finally:
+        if h2_ok:
+            cb.cublasDestroy_v2()(h2)
+        out.append(err("destroy_rc", cb.cublasDestroy_v2()(h) if ok else -1))
+    return out
+
+
+def _case_state_stream(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasSetStream_v2 / cublasGetStream_v2（SA-0076 §3 Q1/Q3 转写）。
+
+    实测语义：默认 stream=NULL；Set 真实流 → Get 读回同一指针；跨 handle 隔离；
+    NULL 句柄 set/get → 1 且出参哨兵保持；合法句柄 + NULL 出参 → 7。
+    ⚠️ 流用驱动 API ``cuStreamCreate`` 创建的**真实流**（§9.2.1 第 4 条：不伪造句柄；
+    报告实测用的是 cudaStreamCreate 的真实流，CUstream 与 cudaStream_t 同一句柄域）。
+    流句柄的**数值**跨侧必然不同（两侧各建各的）→ 只比「是否 NULL / 往返是否一致」
+    这类**每侧本地可判定**的布尔量。
+    """
+    seg = runner.seg
+    cb = seg.cublas
+    drv = seg.driver
+    set_fn = cb.cublasSetStream_v2()
+    get_fn = cb.cublasGetStream_v2()
+    SENT = _STATE_SENTINEL_PTR
+
+    out: List[Tuple[str, str, Any]] = []
+    h = ctypes.c_void_p(0)
+    rc = cb.cublasCreate_v2()(ctypes.byref(h))
+    out.append(err("rc", rc))
+    ok = (rc == 0 and bool(h))
+    h2 = ctypes.c_void_p(0)
+    h2_ok = False
+    stream_rc, stream = -1, 0
+    try:
+        # 默认：stream = NULL（哨兵预置，区分「写了 NULL」与「根本没写」）
+        # ⚠️ ctypes 的 c_void_p.value 对 NULL 返回 **None**（不是 0）→ 判 NULL 用 not。
+        s = ctypes.c_void_p(SENT)
+        gd_rc = get_fn(h, ctypes.byref(s)) if ok else -1
+        out.append(err("get_default_rc", gd_rc))
+        out.append(num("stream_default_null",
+                       1 if (ok and gd_rc == 0 and not s.value) else 0))
+
+        # 真实流：创建 → Set → Get 读回同一指针
+        stream_rc, stream = drv.stream_create()
+        out.append(err("stream_create_rc", stream_rc))
+
+        s_rc = set_fn(h, stream) if (ok and stream_rc == 0) else -1
+        out.append(err("set_rc", s_rc))
+
+        s2 = ctypes.c_void_p(0)
+        g2_rc = -1
+        rt_ok = 0
+        if ok and s_rc == 0:
+            g2_rc = get_fn(h, ctypes.byref(s2))
+            rt_ok = 1 if (g2_rc == 0 and s2.value == stream) else 0
+        out.append(err("get_rc", g2_rc))
+        out.append(num("stream_roundtrip_ok", rt_ok))
+
+        # 跨 handle 隔离：新 handle 的 stream 仍为 NULL
+        iso_create_rc = cb.cublasCreate_v2()(ctypes.byref(h2)) if ok else -1
+        if iso_create_rc == 0:
+            h2_ok = True
+            s3 = ctypes.c_void_p(SENT)
+            iso_rc = get_fn(h2, ctypes.byref(s3))
+            out.append(err("iso_get_rc", iso_rc))
+            out.append(num("iso_stream_null",
+                           1 if (iso_rc == 0 and not s3.value) else 0))
+        else:
+            out.append(err("iso_get_rc", iso_create_rc))
+            out.append(num("iso_stream_null", 0))
+
+        # NULL 句柄 / NULL 出参
+        out.append(err("null_set_rc", set_fn(None, stream)))
+        s4 = ctypes.c_void_p(SENT)
+        out.append(err("null_get_rc", get_fn(None, ctypes.byref(s4))))
+        out.append(num("null_get_sentinel", 1 if s4.value == SENT else 0))
+        out.append(err("null_out_rc", get_fn(h, None) if ok else -1))
+    finally:
+        if h2_ok:
+            cb.cublasDestroy_v2()(h2)
+        out.append(err("stream_destroy_rc", drv.stream_destroy(stream)))
+        out.append(err("destroy_rc", cb.cublasDestroy_v2()(h) if ok else -1))
+    return out
+
+
+def _case_state_getversion_destroy(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasGetVersion_v2 / cublasDestroy_v2（SA-0076 §3 Q2/Q3 转写）。
+
+    实测语义：
+      · GetVersion(合法 handle) → 0 且写版本号（13.0 实测 130101，两侧比对）；
+      · GetVersion(合法 handle, NULL 出参) → 7；
+      · ⚠️ GetVersion(**NULL 句柄**) → **0（SUCCESS）且把版本写进出参** ——
+        Q3 的关键分歧点（其余 Set/Get 对 NULL 句柄一律回 1）；
+      · Destroy(合法) → 0；Destroy(NULL) → **1（NOT_INITIALIZED）**，不是 0。
+    既有 err.cublas_handle_null / cublas.handle 已覆盖部分路径，本用例补上
+    「NULL 出参 → 7」与「NULL 句柄 → 0 且写值」两条转写点。
+    """
+    cb = runner.seg.cublas
+    out: List[Tuple[str, str, Any]] = []
+    h = ctypes.c_void_p(0)
+    rc = cb.cublasCreate_v2()(ctypes.byref(h))
+    out.append(err("rc", rc))
+    ok = (rc == 0 and bool(h))
+
+    v = ctypes.c_int(0)
+    ver_rc = cb.cublasGetVersion_v2()(h, ctypes.byref(v)) if ok else -1
+    out.append(err("version_rc", ver_rc))
+    out.append(num("version_val", v.value))
+
+    out.append(err("version_null_out_rc",
+                   cb.cublasGetVersion_v2()(h, None) if ok else -1))
+
+    v2 = ctypes.c_int(0)
+    out.append(err("version_null_handle_rc",
+                   cb.cublasGetVersion_v2()(None, ctypes.byref(v2))))
+    out.append(num("version_null_handle_val", v2.value))
+
+    out.append(err("destroy_rc", cb.cublasDestroy_v2()(h) if ok else -1))
+    out.append(err("destroy_null_rc", cb.cublasDestroy_v2()(None)))
+    return out
+
+
+def _case_state_mantissa_bitcount_pointer(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasSet/GetFixedPointEmulationMantissaBitCountPointer（SA-0079 §3 Q10 转写）。
+
+    **活引用**语义（报告实测）：官方只存指针不拷贝；Get 返回同一指针；
+    改指向内存立即可见；set(h, NULL) 是合法复位；跨 handle 隔离（未 Set → NULL）。
+    错误路径：get(h, NULL) → 7；set(NULL, &v) → 1；get(NULL, &out) → 1。
+    ⚠️ 指针**数值**跨侧必然不同（各侧各有一份 ctypes 缓冲）→ 只比
+    「存储是否原样 / 活引用是否可见 / 是否 NULL」这类每侧本地可判定的量。
+    v 的生命周期覆盖整个用例（官方不接管指向内存的生命周期，Q10 契约）。
+    """
+    cb = runner.seg.cublas
+    set_fn = cb.cublasSetFixedPointEmulationMantissaBitCountPointer()
+    get_fn = cb.cublasGetFixedPointEmulationMantissaBitCountPointer()
+    SENT = _STATE_SENTINEL_PTR
+
+    out: List[Tuple[str, str, Any]] = []
+    h = ctypes.c_void_p(0)
+    rc = cb.cublasCreate_v2()(ctypes.byref(h))
+    out.append(err("rc", rc))
+    ok = (rc == 0 and bool(h))
+    h2 = ctypes.c_void_p(0)
+    h2_ok = False
+    v = ctypes.c_int(7)
+    try:
+        # 默认：出参 = NULL（哨兵预置；⚠️ c_void_p.value 对 NULL 是 None → 用 not 判）
+        o = ctypes.c_void_p(SENT)
+        gd_rc = get_fn(h, ctypes.byref(o)) if ok else -1
+        out.append(err("get_default_rc", gd_rc))
+        out.append(num("default_null", 1 if (ok and gd_rc == 0 and not o.value) else 0))
+
+        # 存指针原样 + Get 读回同一指针
+        s_rc = set_fn(h, ctypes.byref(v)) if ok else -1
+        out.append(err("set_rc", s_rc))
+        o2 = ctypes.c_void_p(SENT)
+        g_rc = -1
+        stored_ok = 0
+        if ok and s_rc == 0:
+            g_rc = get_fn(h, ctypes.byref(o2))
+            stored_ok = 1 if (g_rc == 0 and o2.value == ctypes.addressof(v)) else 0
+        out.append(err("get_rc", g_rc))
+        out.append(num("ptr_stored_ok", stored_ok))
+
+        # 活引用：改指向内存 → Get 立即可见新值
+        v.value = 9
+        o3 = ctypes.c_void_p(SENT)
+        lg_rc = -1
+        live_val = -1
+        if ok and s_rc == 0:
+            lg_rc = get_fn(h, ctypes.byref(o3))
+            if lg_rc == 0 and o3.value:
+                live_val = ctypes.cast(o3.value,
+                                       ctypes.POINTER(ctypes.c_int)).contents.value
+        out.append(err("live_get_rc", lg_rc))
+        out.append(num("live_val", live_val))
+
+        # set(h, NULL) 复位合法；复位后 Get 出参 = NULL
+        r_rc = set_fn(h, None) if ok else -1
+        out.append(err("reset_rc", r_rc))
+        o4 = ctypes.c_void_p(SENT)
+        rr_rc = -1
+        if ok and r_rc == 0:
+            rr_rc = get_fn(h, ctypes.byref(o4))
+        out.append(num("reset_null", 1 if (rr_rc == 0 and not o4.value) else 0))
+
+        # 跨 handle 隔离：h2 未 Set 过 → 出参 = NULL
+        iso_create_rc = cb.cublasCreate_v2()(ctypes.byref(h2)) if ok else -1
+        if iso_create_rc == 0:
+            h2_ok = True
+            o5 = ctypes.c_void_p(SENT)
+            iso_rc = get_fn(h2, ctypes.byref(o5))
+            out.append(err("iso_get_rc", iso_rc))
+            out.append(num("iso_null", 1 if (iso_rc == 0 and not o5.value) else 0))
+        else:
+            out.append(err("iso_get_rc", iso_create_rc))
+            out.append(num("iso_null", 0))
+
+        # 错误路径（Q10 实测三件套）
+        out.append(err("null_out_rc", get_fn(h, None) if ok else -1))
+        out.append(err("null_set_rc", set_fn(None, ctypes.byref(v))))
+        o6 = ctypes.c_void_p(SENT)
+        out.append(err("null_get_rc", get_fn(None, ctypes.byref(o6))))
+    finally:
+        if h2_ok:
+            cb.cublasDestroy_v2()(h2)
+        out.append(err("destroy_rc", cb.cublasDestroy_v2()(h) if ok else -1))
+    return out
+
+
+def _case_state_get_property(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasGetProperty（**库级，无 handle**；SA-0079 §3 Q8 转写）。
+
+    实测语义：type=0/1/2（MAJOR/MINOR/PATCH）→ 0 且写值（13.0 实测 13/1/1，
+    与头文件宏 CUBLAS_VER_* 一致；两侧比对，不写死版本数）；
+    非法 type（3 / -1）→ 7 且出参不写（哨兵保持）；NULL 出参 → 7。
+    """
+    cb = runner.seg.cublas
+    f = cb.cublasGetProperty()
+    SENT = _STATE_SENTINEL_INT
+    out: List[Tuple[str, str, Any]] = []
+
+    v = ctypes.c_int(0)
+    out.append(err("rc", f(0, ctypes.byref(v))))
+    out.append(num("major_val", v.value))
+
+    v1 = ctypes.c_int(0)
+    out.append(err("minor_rc", f(1, ctypes.byref(v1))))
+    out.append(num("minor_val", v1.value))
+
+    v2 = ctypes.c_int(0)
+    out.append(err("patch_rc", f(2, ctypes.byref(v2))))
+    out.append(num("patch_val", v2.value))
+
+    s1 = ctypes.c_int(SENT)
+    out.append(err("bad_type_rc", f(3, ctypes.byref(s1))))
+    out.append(num("bad_type_sentinel", 1 if s1.value == SENT else 0))
+
+    s2 = ctypes.c_int(SENT)
+    out.append(err("neg_type_rc", f(-1, ctypes.byref(s2))))
+
+    out.append(err("null_out_rc", f(0, None)))
+    return out
+
+
+def _case_state_set_workspace(runner: Runner, spec: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
+    """cublasSetWorkspace_v2 的 rc 矩阵（SA-0079 §3 Q9 转写，**不含 UAF 行**）。
+
+    实测语义：重复 Set 合法 / 换指针换大小合法 / size=0 接受 /
+    **NULL 指针 + size>0 也接受**（官方不校验指针非空，反直觉）/ NULL 句柄 → 1。
+
+    ⚠️ 有意**不收**的两条路径（裁剪清单见交付报告）：
+      · ``set(已 Destroy 的 h, …)`` → UAF 容忍语义，同进程双段下内存复用可能
+        不稳定（任务书 §二.4：拿不准就裁掉并说明）；
+      · 「Destroy 后调用方自己 free」的所有权验证 → 需要独立进程才能安全观测
+        （double-free 会 SIGABRT 拖垮整个探针进程）。
+    两条均已由单测 test_cublas_config_state.cc 的独立进程用例覆盖。
+
+    自清理：先 Destroy handle 再 free workspace（Q9 实测的安全顺序）。
+    """
+    seg = runner.seg
+    cb = seg.cublas
+    drv = seg.driver
+    f = cb.cublasSetWorkspace_v2()
+    out: List[Tuple[str, str, Any]] = []
+    h = ctypes.c_void_p(0)
+    rc = cb.cublasCreate_v2()(ctypes.byref(h))
+    out.append(err("rc", rc))
+    ok = (rc == 0 and bool(h))
+    ws1 = ws2 = 0
+    try:
+        if ok:
+            ws1 = drv.alloc(1 << 20)
+            ws2 = drv.alloc(4096)
+        out.append(err("set_rc", f(h, ws1, 1 << 20) if ok else -1))
+        out.append(err("repeat_rc", f(h, ws1, 1 << 20) if ok else -1))
+        out.append(err("swap_rc", f(h, ws2, 4096) if ok else -1))
+        out.append(err("zero_size_rc", f(h, ws1, 0) if ok else -1))
+        out.append(err("null_ws_zero_rc", f(h, None, 0) if ok else -1))
+        out.append(err("null_ws_nonzero_rc", f(h, None, 1024) if ok else -1))
+        out.append(err("null_handle_rc", f(None, ws1, 1024)))
+        out.append(err("null_handle_null_rc", f(None, None, 0)))
+    finally:
+        if ok:
+            # 先 Destroy 再 free（Q9 实测的安全顺序）
+            out.append(err("destroy_rc", cb.cublasDestroy_v2()(h)))
+        else:
+            out.append(err("destroy_rc", -1))
+        if ws1:
+            drv.free(ws1)
+        if ws2:
+            drv.free(ws2)
+    return out
+
+
 CASE_IMPLS = {
     "iso.symbol_ownership": _case_isolation,
     "iso.lt_version": _case_lt_version,
@@ -2147,6 +2666,21 @@ CASE_IMPLS = {
     "life.lt_desc_pref_layout_destroy": _case_lt_desc_pref_layout_destroy,
     "err.lt_desc_set_attr_invalid": _case_err_lt_desc_set_attr_invalid,
     "err.lt_pref_set_attr_invalid": _case_err_lt_pref_set_attr_invalid,
+    # SA-0081 · cublas 状态/配置族差分转写（SA-0076 六符号 + SA-0079 十八符号）
+    # 8 个枚举族用例共用 _case_state_enum_family（家族参数在 JSON 的 family 段）
+    "state.pointer_mode": _case_state_enum_family,
+    "state.math_mode": _case_state_enum_family,
+    "state.atomics_mode": _case_state_enum_family,
+    "state.emulation_strategy": _case_state_enum_family,
+    "state.special_values_support": _case_state_enum_family,
+    "state.mantissa_control": _case_state_enum_family,
+    "state.max_mantissa_bits": _case_state_enum_family,
+    "state.mantissa_bit_offset": _case_state_enum_family,
+    "state.stream": _case_state_stream,
+    "state.getversion_destroy": _case_state_getversion_destroy,
+    "state.mantissa_bitcount_pointer": _case_state_mantissa_bitcount_pointer,
+    "state.get_property": _case_state_get_property,
+    "state.set_workspace": _case_state_set_workspace,
 }
 
 

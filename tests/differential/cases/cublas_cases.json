@@ -3299,6 +3299,1325 @@
           "kind": "error_code"
         }
       ]
+    },
+    {
+      "id": "state.pointer_mode",
+      "symbol": "cublasSetPointerMode_v2",
+      "library": "libcublas.so.13",
+      "title": "PointerMode 状态族：Set/Get 往返 + 跨 handle 隔离 + NULL 路径（SA-0076 §3 Q1/Q3 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0076.md §3（实测，非记忆）：",
+        "  Q1：默认 mode=0(HOST)；set(DEVICE=1)→0，get 读回 1；跨 handle 隔离成立。",
+        "  Q3：set(NULL,·)→1；get(NULL,&m)→1 且**不写**出参（哨兵 0xAB 保持）；",
+        "      get(合法 h, NULL)→7（官方校验出参指针）。",
+        "自清理：h/h2 用完即 Destroy（§9.2.1 第 2 条）。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.pointer_mode",
+      "family": {
+        "get": "cublasGetPointerMode_v2",
+        "set": "cublasSetPointerMode_v2",
+        "default_val": 0,
+        "roundtrip_values": [
+          1
+        ],
+        "reject_values": []
+      },
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.math_mode",
+      "symbol": "cublasSetMathMode",
+      "library": "libcublas.so.13",
+      "title": "MathMode 位掩码族：定义位子集放行 / 未定义位→7 且状态保持（SA-0079 §3 Q1 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q1（实测，非记忆）：",
+        "  默认 0；官方按「定义位 {1,2,4,8,16} 的任意子集」放行（实测接受",
+        "  0,1,2,3,4,8,16,19,24,7,31,5 —— 本用例取代表子集 1,5,31 往返）；",
+        "  含未定义位的值拒绝 →7 且**已有状态不被破坏**（实测 32,64,256,65536,-1；",
+        "  本用例取 32,64,-1）：set(5)→0 后 set(32)→7，get 仍=5（先校验后落状态）。",
+        "  NULL 句柄 set/get→1（哨兵保持）；NULL 出参→7；跨 handle 隔离。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.math_mode",
+      "family": {
+        "get": "cublasGetMathMode",
+        "set": "cublasSetMathMode",
+        "default_val": 0,
+        "roundtrip_values": [
+          1,
+          5,
+          31
+        ],
+        "keep_val": 5,
+        "reject_values": [
+          32,
+          64,
+          -1
+        ]
+      },
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt2_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt2_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt2_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "keep_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad2_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.atomics_mode",
+      "symbol": "cublasSetAtomicsMode",
+      "library": "libcublas.so.13",
+      "title": "AtomicsMode 状态族：0/1 放行，其余→7 且状态保持（SA-0079 §3 Q2 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q2（实测，非记忆）：",
+        "  默认 0(NOT_ALLOWED)；接受 0,1（往返一致）；拒绝 2,255,-1 →7 且状态保持。",
+        "  NULL 句柄 set/get→1（哨兵保持）；NULL 出参→7；跨 handle 隔离。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.atomics_mode",
+      "family": {
+        "get": "cublasGetAtomicsMode",
+        "set": "cublasSetAtomicsMode",
+        "default_val": 0,
+        "roundtrip_values": [
+          1
+        ],
+        "keep_val": 1,
+        "reject_values": [
+          2,
+          255,
+          -1
+        ]
+      },
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "keep_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad2_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.emulation_strategy",
+      "symbol": "cublasSetEmulationStrategy",
+      "library": "libcublas.so.13",
+      "title": "EmulationStrategy 状态族：0/1/2 放行，其余→7（SA-0079 §3 Q3 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q3（实测，非记忆）：",
+        "  默认 0(DEFAULT)；接受 0,1,2（往返一致，本用例取 1,2）；",
+        "  拒绝 3,99,-1 →7 且状态保持。",
+        "  NULL 句柄→1；NULL 出参→7；跨 handle 隔离。",
+        "注：这对符号在 C++ 头文件里是重载名（SA-0079 §7 坑 1），",
+        "    但 dlsym 按 C 符号名解析，无歧义。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.emulation_strategy",
+      "family": {
+        "get": "cublasGetEmulationStrategy",
+        "set": "cublasSetEmulationStrategy",
+        "default_val": 0,
+        "roundtrip_values": [
+          1,
+          2
+        ],
+        "keep_val": 2,
+        "reject_values": [
+          3,
+          99,
+          -1
+        ]
+      },
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "keep_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad2_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.special_values_support",
+      "symbol": "cublasSetEmulationSpecialValuesSupport",
+      "library": "libcublas.so.13",
+      "title": "SpecialValuesSupport 状态族：默认 0xFFFF，>16 位的值→7（SA-0079 §3 Q4 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q4（实测，非记忆）：",
+        "  默认 0xFFFF(SUPPORT_DEFAULT=65535)；接受 0xFFFF,0,1,2,3,0x8000",
+        "  （本用例取 32768,3,0 往返）；拒绝 0x10000,0xFFFFFFFF →7 且状态保持",
+        "  （校验口径 = 「>16 位的值拒绝」；0xFFFFFFFF 即 -1 的补码，按 c_int 传）。",
+        "  NULL 句柄→1；NULL 出参→7；跨 handle 隔离（h1=2 时 h2 读回 0xFFFF）。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.special_values_support",
+      "family": {
+        "get": "cublasGetEmulationSpecialValuesSupport",
+        "set": "cublasSetEmulationSpecialValuesSupport",
+        "default_val": 65535,
+        "roundtrip_values": [
+          32768,
+          3,
+          0
+        ],
+        "keep_val": 32768,
+        "reject_values": [
+          65536,
+          -1
+        ]
+      },
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt2_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt2_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt2_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "keep_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.mantissa_control",
+      "symbol": "cublasSetFixedPointEmulationMantissaControl",
+      "library": "libcublas.so.13",
+      "title": "MantissaControl 状态族：0(DYNAMIC)/1(FIXED) 放行，其余→7（SA-0079 §3 Q5 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q5（实测，非记忆）：",
+        "  默认 0(DYNAMIC)；接受 0,1（往返一致）；拒绝 2,100,-1 →7 且状态保持。",
+        "  NULL 句柄→1；NULL 出参→7；跨 handle 隔离。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.mantissa_control",
+      "family": {
+        "get": "cublasGetFixedPointEmulationMantissaControl",
+        "set": "cublasSetFixedPointEmulationMantissaControl",
+        "default_val": 0,
+        "roundtrip_values": [
+          1
+        ],
+        "keep_val": 1,
+        "reject_values": [
+          2,
+          100,
+          -1
+        ]
+      },
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "keep_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad2_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.max_mantissa_bits",
+      "symbol": "cublasSetFixedPointEmulationMaxMantissaBitCount",
+      "library": "libcublas.so.13",
+      "title": "MaxMantissaBitCount 状态族：只拒负数（SA-0079 §3 Q6 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q6（实测，非记忆）：",
+        "  默认 0；接受 0,1,8,16,24,32,48,64,128,1000000,INT_MAX",
+        "  （本用例取 64,2147483647 往返）；拒绝 -1,-100 →7 且状态保持",
+        "  （校验口径 = 「只拒负数」，上限未观察到，INT_MAX 都收）。",
+        "  NULL 句柄 set→1；NULL 出参 get→7；跨 handle 隔离。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.max_mantissa_bits",
+      "family": {
+        "get": "cublasGetFixedPointEmulationMaxMantissaBitCount",
+        "set": "cublasSetFixedPointEmulationMaxMantissaBitCount",
+        "default_val": 0,
+        "roundtrip_values": [
+          64,
+          2147483647
+        ],
+        "keep_val": 64,
+        "reject_values": [
+          -1,
+          -100
+        ]
+      },
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "keep_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "keep_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.mantissa_bit_offset",
+      "symbol": "cublasSetFixedPointEmulationMantissaBitOffset",
+      "library": "libcublas.so.13",
+      "title": "MantissaBitOffset 状态族：校验最宽（负数也收，未观察到拒绝）（SA-0079 §3 Q7 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q7（实测，非记忆）：",
+        "  默认 0；接受 0,1,8,16,32,64,-1,-100,1000000,INT_MAX",
+        "  （本用例取 -1,1000000,64 往返 —— 负数合法是与 MaxBits 的关键差异）；",
+        "  拒绝：**未观察到**（与 MaxBits 不同，offset 允许负数）→ 本用例无拒绝检查。",
+        "  NULL 句柄 set→1；NULL 出参 get→7；跨 handle 隔离。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.mantissa_bit_offset",
+      "family": {
+        "get": "cublasGetFixedPointEmulationMantissaBitOffset",
+        "set": "cublasSetFixedPointEmulationMantissaBitOffset",
+        "default_val": 0,
+        "roundtrip_values": [
+          -1,
+          1000000,
+          64
+        ],
+        "reject_values": []
+      },
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt0_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt0_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt1_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt1_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "rt2_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt2_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "rt2_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_get_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.stream",
+      "symbol": "cublasSetStream_v2",
+      "library": "libcublas.so.13",
+      "title": "Stream 状态族：真实流往返 + 跨 handle 隔离 + NULL 路径（SA-0076 §3 Q1/Q3 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0076.md §3（实测，非记忆）：",
+        "  Q1：默认 stream=NULL；set 真实流→0，get 读回同一指针；跨 handle 隔离。",
+        "  Q3：set(NULL,·)→1；get(NULL,&s)→1 且**不写**出参（哨兵 0x1 保持）；",
+        "      get(合法 h, NULL)→7。",
+        "流用驱动 API cuStreamCreate 创建的真实流（§9.2.1 第 4 条：不伪造句柄）。",
+        "流指针数值跨侧必然不同 → 只比 stream_default_null / stream_roundtrip_ok",
+        "这类每侧本地可判定的布尔量。",
+        "自清理：h/h2/stream 用完即 Destroy（§9.2.1 第 2 条）。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.stream",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "stream_default_null",
+          "kind": "numeric"
+        },
+        {
+          "name": "stream_create_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "stream_roundtrip_ok",
+          "kind": "numeric"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_stream_null",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "stream_destroy_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.getversion_destroy",
+      "symbol": "cublasGetVersion_v2",
+      "library": "libcublas.so.13",
+      "title": "GetVersion/Destroy：NULL 句柄分歧点 + NULL 出参→7（SA-0076 §3 Q2/Q3 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0076.md §3（实测，非记忆）：",
+        "  Q2：GetVersion → 130101（13.0 实测；两侧比对，不写死版本数）。",
+        "  Q3 关键分歧点：GetVersion(**NULL 句柄**) → **0(SUCCESS) 且写值** ——",
+        "      其余 Set/Get 对 NULL 句柄一律回 1，唯独 GetVersion 接受（只校验出参）。",
+        "  Q3：GetVersion(合法 h, NULL 出参) → 7。",
+        "  Q3：Destroy(NULL) → **1(NOT_INITIALIZED)**，不崩溃（独立进程实测）。",
+        "既有 err.cublas_handle_null 已覆盖 Destroy(NULL)/GetVersion(NULL) 的 rc，",
+        "本用例补上「NULL 出参→7」与「NULL 句柄→0 且写值」两条转写点。",
+        "红线：伪造句柄严禁进（官方段错误）→ 只用 NULL 与合法句柄。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.getversion_destroy",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "version_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "version_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "version_null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "version_null_handle_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "version_null_handle_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "destroy_null_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.mantissa_bitcount_pointer",
+      "symbol": "cublasSetFixedPointEmulationMantissaBitCountPointer",
+      "library": "libcublas.so.13",
+      "title": "MantissaBitCountPointer：活引用语义（存指针原样 + 改内存立即可见）（SA-0079 §3 Q10 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q10（实测，非记忆）：",
+        "  默认 get → 出参 = NULL；set(h,&v)→0，get 出参 == &v（官方原样存指针不拷贝）；",
+        "  改 v=9 → get → *出参 = 9（活引用）；set(h,NULL)→0 复位合法，get 出参 = NULL；",
+        "  隔离：h2 未 Set → 出参 = NULL；",
+        "  错误路径：get(h,NULL)→7；set(NULL,&v)→1；get(NULL,&out)→1。",
+        "指针数值跨侧必然不同 → 只比 ptr_stored_ok / live_val / *_null 布尔量。",
+        "v 的生命周期覆盖整个用例（官方不接管指向内存的生命周期，Q10 契约）。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.mantissa_bitcount_pointer",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_default_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "default_null",
+          "kind": "numeric"
+        },
+        {
+          "name": "set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "ptr_stored_ok",
+          "kind": "numeric"
+        },
+        {
+          "name": "live_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "live_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "reset_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "reset_null",
+          "kind": "numeric"
+        },
+        {
+          "name": "iso_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "iso_null",
+          "kind": "numeric"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_get_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.get_property",
+      "symbol": "cublasGetProperty",
+      "library": "libcublas.so.13",
+      "title": "GetProperty：库级三属性 + 非法 type→7 哨兵保持（SA-0079 §3 Q8 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q8（实测，非记忆）：",
+        "  type=0/1/2(MAJOR/MINOR/PATCH) → 0 且写值（13.0 实测 13/1/1，",
+        "  == CUBLAS_VER_* 宏；两侧比对，不写死版本数）；",
+        "  非法 type(3,-1,99999) → 7 且出参不写（哨兵 0xAB 保持；本用例取 3,-1）；",
+        "  NULL 出参 → 7。",
+        "注：13.0 实际签名无 handle、出参 int*（不存在属性结构体，SA-0079 §2.3）。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.get_property",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "major_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "minor_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "minor_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "patch_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "patch_val",
+          "kind": "numeric"
+        },
+        {
+          "name": "bad_type_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "bad_type_sentinel",
+          "kind": "numeric"
+        },
+        {
+          "name": "neg_type_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_out_rc",
+          "kind": "error_code"
+        }
+      ]
+    },
+    {
+      "id": "state.set_workspace",
+      "symbol": "cublasSetWorkspace_v2",
+      "library": "libcublas.so.13",
+      "title": "SetWorkspace rc 矩阵：覆盖/换指针/size=0/NULL+size>0 接受（SA-0079 §3 Q9 转写）",
+      "purpose": [
+        "期望值来源：docs/reports/surface/SA-0079.md §3 Q9（实测，非记忆）：",
+        "  set(h,ws,1M)→0；重复 Set→0（覆盖合法）；换指针换大小→0；",
+        "  set(h,ws,0)→0；set(h,NULL,0)→0；**set(h,NULL,1024)→0（NULL+size>0 也接受，",
+        "  官方不校验指针非空，反直觉）**；set(NULL,·)→1。",
+        "裁剪（任务书 §二.4：UAF 拿不准就裁掉并说明）：",
+        "  · set(已 Destroy 的 h,…)→0 的 UAF 容忍行不收 —— 同进程双段下内存复用",
+        "    可能不稳定；已由单测独立进程用例覆盖；",
+        "  · 「Destroy 后调用方自己 free」的所有权验证不收 —— double-free 会 SIGABRT",
+        "    拖垮整个探针进程，需独立进程观测；已由单测覆盖。",
+        "自清理：先 Destroy handle 再 free workspace（Q9 实测的安全顺序）。"
+      ],
+      "tags": [
+        "error_code",
+        "numeric",
+        "state",
+        "hardening",
+        "edge_case"
+      ],
+      "expect": "success",
+      "expect_error_code": 0,
+      "impl": "state.set_workspace",
+      "checks": [
+        {
+          "name": "rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "set_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "repeat_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "swap_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "zero_size_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_ws_zero_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_ws_nonzero_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_handle_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "null_handle_null_rc",
+          "kind": "error_code"
+        },
+        {
+          "name": "destroy_rc",
+          "kind": "error_code"
+        }
+      ]
     }
   ]
 }
