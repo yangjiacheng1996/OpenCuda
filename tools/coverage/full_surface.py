@@ -105,12 +105,14 @@ def main(argv=None):
 
     rows = []
     summary = []
+    unscan = []  # SSOT 护栏：扫不了的承载库（路径错/产物缺）
     for soname, prod_name, stage in CARRIERS:
         real_path = os.path.join(args.real_dir, soname + ".real")
         prod_path = os.path.join(args.prod_dir, prod_name)
         if not os.path.exists(real_path):
             real_path = os.path.join(args.real_dir, soname)
         if not os.path.exists(real_path) or not os.path.exists(prod_path):
+            unscan.append((soname, real_path, prod_path))
             summary.append((LIBRARY_LABEL.get(soname, soname), -1, -1, -1, -1))
             continue
         official = nm_symbols(real_path)
@@ -144,6 +146,18 @@ def main(argv=None):
                         counts["T"], counts["W"], counts["missing"]))
 
     if not args.summary_only:
+        # ── SSOT 护栏（2026-12-06 空表事故的教训）──────────────────────────
+        # full_surface.csv 是 SSOT-2：部分扫描就落盘 = 该库的行整体消失，
+        # 且人工维护的 owner/notes 的 carry-over 来源也被销毁（下次再生成
+        # 读旧表带不动）。所以：**任何承载库扫不了 → 拒绝写、非零退出**。
+        if unscan:
+            print("拒绝写出 %s：以下承载库无法扫描（--real-dir/--prod-dir 路径错或产物缺失？）：" % args.out)
+            for soname, rp, pp in unscan:
+                print("  %s" % LIBRARY_LABEL.get(soname, soname))
+                print("    real 不存在: %s" % rp)
+                print("    prod 不存在: %s" % pp)
+            print("修正路径后重跑。部分表会删除该库的现有行并销毁 owner/notes 记录。")
+            return 2
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
         fields = ["library", "soname", "symbol", "binding", "stage", "observed",
                   "calls", "owner", "notes"]
