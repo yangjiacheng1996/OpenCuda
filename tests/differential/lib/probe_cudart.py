@@ -694,13 +694,19 @@ def case_ptsz_launch_kernel_null_func(api: Api) -> List[Tuple[str, str, Any]]:
     """cudaLaunchKernel_ptsz(func=NULL) → 98（InvalidDeviceFunction）。
 
     ⚠️ 官方对**野指针** func 直接段错误 → 只能探 nullptr。
+
+    ⚠️ **SA-0101 审计修复**：C ABI 是 `cudaLaunchKernel_ptsz(const void*, dim3,
+    dim3, void**, size_t, cudaStream_t)` —— 两个 dim3 **按值**传（各 12B）。
+    原版把 dim3 拍平成 6 个 uint（10 个标量参数 vs C 的 6 个）→ 参数错位 = 调用方侧
+    UB（func 先验 null → 良性，SA-0100 §5 衍生警示点名的那一处）。
+    现在与 `cudaLaunchCooperativeKernel`（本文件 L1374）同款：`Dim3` 实例按值传。
+    测试意图与期望值（98）不变。
     """
     api.clear_last_error()
     fn = api.fn("cudaLaunchKernel_ptsz",
-                [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
-                 ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p,
-                 ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
-    rc = fn(None, 1, 1, 1, 1, 1, 1, None, None, None)
+                [ctypes.c_void_p, Dim3, Dim3, ctypes.c_void_p,
+                 ctypes.c_size_t, ctypes.c_void_p], ctypes.c_int)
+    rc = fn(None, Dim3(1, 1, 1), Dim3(1, 1, 1), None, 0, None)
     return [err("rc", rc)]
 
 
@@ -2553,10 +2559,10 @@ def case_memset3d_zero_extent(api: Api) -> List[Tuple[str, str, Any]]:
         memset = api.fn("cudaMemset", [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t],
                         ctypes.c_int)
         memset(dev, 0xCD, total)                      # 先填哨兵
-        fn = api.fn("cudaMemset3D", [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p],
+        fn = api.fn("cudaMemset3D", [_PitchedPtr, ctypes.c_int, _Extent],
                     ctypes.c_int)
         ext = _Extent(xsize, ysize, depth)
-        rc = fn(ctypes.byref(p), 0x5A, ctypes.byref(ext))
+        rc = fn(p, 0x5A, ext)
         buf = ctypes.create_string_buffer(pitch * ysize)   # 读回第 0 层（含 padding）
         api.fn("cudaMemcpy", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
                               ctypes.c_int], ctypes.c_int)(buf, dev, pitch * ysize, 2)
@@ -2571,9 +2577,9 @@ def case_memset3d_null_ptr(api: Api) -> List[Tuple[str, str, Any]]:
     api.clear_last_error()
     p = _PitchedPtr()
     p.ptr = None
-    fn = api.fn("cudaMemset3D", [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p], ctypes.c_int)
+    fn = api.fn("cudaMemset3D", [_PitchedPtr, ctypes.c_int, _Extent], ctypes.c_int)
     ext = _Extent(64, 4, 2)
-    rc = fn(ctypes.byref(p), 0, ctypes.byref(ext))
+    rc = fn(p, 0, ext)
     return [err("rc", rc)]
 
 
@@ -3498,12 +3504,20 @@ def case_graph_add_empty_node_null_graph(api: Api):
 
 
 class _GraphEdgeData(ctypes.Structure):
-    """cudaGraphEdgeData（官方 driver_types.h：三个 unsigned char，无填充）。"""
+    """cudaGraphEdgeData（官方 driver_types.h：3 个 unsigned char + **reserved[5]**，sizeof=8）。
+
+    ⚠️ **SA-0101 审计修复**：原版只声明前 3 字节（docstring「无填充」是误读 ——
+    官方 struct 是 `from_port/to_port/type` 各 1B + `reserved[5]` = 8B，
+    gcc 实测 sizeof=8）。差分用例把本结构体数组**按指针**传给 `cudaGraphGetEdges`
+    → 官方按 8B 步长写 2 个元素 = 16B，原版 6B 缓冲被**越写 10 字节**
+    （与 cudaMemset3D 同类的潜伏 UB；前 3 字节偏移恰好一致 → 差分此前全绿）。
+    """
 
     _fields_ = [
         ("from_port", ctypes.c_ubyte),
         ("to_port", ctypes.c_ubyte),
         ("type", ctypes.c_ubyte),
+        ("reserved", ctypes.c_ubyte * 5),
     ]
 
 
