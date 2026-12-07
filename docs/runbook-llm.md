@@ -1,7 +1,7 @@
 # OpenCuda 人工 Runbook —— 编译 → 替换 → 跑 LLM → 验证 → 还原
 
 > **面向**：人类亲手执行（北极星承诺交付物，W50 §7.10）。
-> **基于已验证状态**：分支 `13_0` · commit `44d1973`（SA-0096 落盘）· 单测基线 783/0/7。
+> **基于已验证状态**：分支 `13_0` · commit `c77e5ef`（SA-0097 落盘）· 单测基线 802/0/7。
 > **纪律声明**：本文每一步都被 Agent/PM 实跑验证过；**若实际操作与文中不符，停下来报告，不要硬闯**。
 > 替换官方库是 P0 级操作 —— **第 9 步（还原）永远不可跳过**。
 
@@ -28,7 +28,7 @@
 | 系统 | WSL2 · **Ubuntu-24.04**（专用发行版；系统级改动只在这里） |
 | GPU | RTX 4070 Laptop（8GB）· Windows 侧 NVIDIA 驱动（实测 617.14） |
 | CUDA toolkit | `/usr/local/cuda-13.0`（提供 **nvcc** —— 构建期把内核编成 PTX） |
-| 仓库 | `/mnt/d/workspace/github/OpenCuda` · 分支 `13_0` · commit ≥ `44d1973` |
+| 仓库 | `/mnt/d/workspace/github/OpenCuda` · 分支 `13_0` · commit ≥ `c77e5ef` |
 | 磁盘 | 构建目录 ~2GB + 权重 ~3.5GB + venv 副本 ~数 GB |
 | 官方参考 venv | `/home/lucy/opencuda-venv-diff`（torch 2.14.1+cu130 + 官方 CUDA 库 —— **只读，永不污染**） |
 
@@ -44,11 +44,11 @@ BUILD_DIR="$BUILD_DIR" bash scripts/build.sh
 ```
 
 **期望**：`rc=0`；构建日志 **0 warning**（零 warning 是门禁基线）；构建内部自动跑单测
-（期望 `通过 783，失败 0，跳过 7`）。
+（期望 `通过 802，失败 0，跳过 7`）。
 
 **产物**（都在 `$BUILD_DIR`）：
 - `libcudart.so.13` / `libcublas.so.13` / `libcublasLt.so.13` / `libcudnn.so.9` —— 我们的实现
-- `cuda-real/` —— **官方库的改名副本**（运行时转发层要用：1156 个 W 符号转发到它们）
+- `cuda-real/` —— **官方库的改名副本**（运行时转发层要用：1155 个 W 符号转发到它们）
 - `opencuda_unit_tests` —— 单测二进制
 
 ---
@@ -59,7 +59,7 @@ BUILD_DIR="$BUILD_DIR" bash scripts/build.sh
 OPENCUDA_REAL_LIB_DIR=$BUILD_DIR/cuda-real $BUILD_DIR/opencuda_unit_tests
 ```
 
-期望：`通过 783，失败 0，跳过 7`。
+期望：`通过 802，失败 0，跳过 7`。
 ⚠️ 不设 `OPENCUDA_REAL_LIB_DIR` 会大量 SKIP（对照侧找不到官方副本）—— 那是假绿数字，别被骗。
 
 ---
@@ -132,7 +132,7 @@ python3 tests/differential/lib/replace_libs.py backup \
 export OPENCUDA_REAL_LIB_DIR=$BUILD_DIR/cuda-real
 ```
 
-**为什么必须**：我们的库替换官方后，1156 个 W 符号要**转发到官方改名副本**；
+**为什么必须**：我们的库替换官方后，1155 个 W 符号要**转发到官方改名副本**；
 转发层按「`OPENCUDA_REAL_LIB_DIR` 环境变量 > manifest」找副本目录（SA-0078 起目录权威）。
 不设或设错 → 转发失败（加载期/调用期错误）。
 
@@ -159,15 +159,26 @@ import ctypes, time, torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 # —— 钩子句柄（与 torch 加载的是同一实例：dlopen 同路径语义）——
-VENV_LIB = __import__("os").path.expanduser(
-    "~/opencuda-venv-manual/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13")
-lib = ctypes.CDLL(VENV_LIB)
-def count(name):
+#    两个库各有一套钩子：Lt 侧 = 带 bias FC（SA-0095）；cublas 侧 = 无 bias GEMM（SA-0097）
+import ctypes, time, torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+_v = __import__("os").path.expanduser(
+    "~/opencuda-venv-manual/lib/python3.12/site-packages/nvidia/cu13/lib")
+lib_lt = ctypes.CDLL(_v + "/libcublasLt.so.13")   # 带 bias 面
+lib_cu = ctypes.CDLL(_v + "/libcublas.so.13")     # 无 bias 面
+def count(lib, name):
     fn = getattr(lib, name); fn.restype = ctypes.c_uint64
     return fn()
-HOOKS = ("opencuda_gemm_half_launch_count",      # fp16 本地 GEMM 累计
-         "opencuda_gemm_half_gemv_count",        # 其中走 GEMV 路径的（decode 主场景）
-         "opencuda_gemm_bf16_launch_count")      # bf16（本模型 fp16，预期 0）
+HOOKS = (  # (库, 钩子名, 说明)
+    (lib_lt, "opencuda_gemm_half_launch_count",   "带 bias FC · fp16 本地累计（cublasLt 面）"),
+    (lib_lt, "opencuda_gemm_half_gemv_count",     "带 bias FC · 其中 decode GEMV"),
+    (lib_cu, "opencuda_cublas_gemm_half_launch_count", "无 bias GEMM · fp16 本地累计（cublasGemmEx 面）"),
+    (lib_cu, "opencuda_cublas_gemm_half_gemv_count",   "无 bias GEMM · 其中 decode GEMV"),
+    (lib_cu, "opencuda_cublas_gemm_bf16_launch_count", "无 bias GEMM · bf16（本模型 fp16，预期 0）"),
+    (lib_cu, "opencuda_cublas_gemmex_admit_local_count",  "无 bias 准入本地计数"),
+    (lib_cu, "opencuda_cublas_gemmex_admit_reject_count", "无 bias 准入拒绝计数（预期 0）"),
+)
 
 MODEL = "<第 4.2 步打印的权重目录>"
 tok = AutoTokenizer.from_pretrained(MODEL)
@@ -177,7 +188,7 @@ model.eval()
 prompts = ["用一句话解释什么是 CUDA。",
            "Write a hello world function in Rust.",
            "1+1 等于几？"]
-before = {h: count(h) for h in HOOKS}
+before = [(lib, count(lib, n)) for lib, n, _ in HOOKS]
 torch.manual_seed(0)
 for p in prompts:
     ids = tok.apply_chat_template([{"role": "user", "content": p}],
@@ -189,10 +200,10 @@ for p in prompts:
     dt = time.perf_counter() - t0
     print(f"[{dt:.2f}s] {p!r}\n  -> {tok.decode(out[0][ids.shape[1]:], skip_special_tokens=True)[:100]}")
 
-after = {h: count(h) for h in HOOKS}
+after = [(lib, count(lib, n)) for lib, n, _ in HOOKS]
 print("\n=== 钩子计数（before -> after，差值 > 0 = 我们的内核真的在算）===")
-for h in HOOKS:
-    print(f"  {h}: {before[h]} -> {after[h]}  (Δ={after[h]-before[h]})")
+for (lib, name, desc), (_, b), (_, a) in zip(HOOKS, before, after):
+    print(f"  {name}: {b} -> {a}  (Δ={a-b})   [{desc}]")
 ```
 
 ```bash
@@ -202,8 +213,10 @@ $HOME/opencuda-venv-manual/bin/python ~/run_llm_manual.py
 
 **期望**：
 - 三个 prompt 正常出文本（贪心 seed=0，可复现）；
-- **`opencuda_gemm_half_launch_count` 与 `opencuda_gemm_half_gemv_count` 差值 > 0**
-  （prefill 走 WMMA、decode 走 GEMV —— 两个都该动）；`bf16` 差值 = 0（模型是 fp16，预期）。
+- **Lt 侧 `opencuda_gemm_half_launch_count` 差值 > 0**（带 bias FC 由我们算，SA-0095）；
+- **cublas 侧 `opencuda_cublas_gemm_half_launch_count` 差值 > 0**（无 bias GEMM 由我们算，SA-0097）
+  —— 两个面的钩子都该动；各自的 `gemv_count` 也该动（decode 走 GEMV）；
+- `bf16` 差值 = 0（模型是 fp16，预期）；`admit_reject_count` 差值 = 0（torch 派发恰好全落在已验证放行面）。
 
 ---
 
@@ -219,15 +232,15 @@ python3 tests/differential/lib/replace_libs.py verify  --backup $BAK
 
 ---
 
-## 10. 已知状态与限制（runbook 撰写时快照，commit `44d1973`）
+## 10. 已知状态与限制（runbook 快照，commit `c77e5ef` · SA-0097 落盘后）
 
 | 项 | 状态 |
 | --- | --- |
-| **自主边界（诚实注记）** | **带 bias 的 FC（q/k/v）由我们算**（cublasLt local=20496/20496）；**无 bias 的 GEMM（o_proj / MLP gate·up·down / lm_head —— FLOPs 大头）当前仍经 `cublasGemmEx` W 桩转发官方** —— SA-0097 批正在关闭这个缺口（落盘后这些也由我们算）。attention flash / LayerNorm / softmax 等 = torch 原生 aten 内核，从不经替换层（范围外，W50 §7.10） |
-| 覆盖 | 四承载库 **missing=0**（1594 个官方导出全有兜底）；T=438+（27.5%）；W=1156（含 148 名称级桩） |
-| LLM 数值 | Qwen2.5-1.5B fp16 贪心 seed=0：**token 10/10 与官方一致**；logits 相对差 ~1e-3–3e-3（fp16 ulp 级 × 28 层累积 —— **设计内**，§7.3 不追求 bitwise；正式档 = `tolerance.json models.llm_greedy_inference_fp16`） |
-| LLM 性能 | decode 均值比官方栈慢 **~8%**（SA-0096 优化后；剩余差距在**非 GEMM 的转发/准入 CPU 开销**，已记录为下一杠杆）；prefill 正常 |
-| bf16 | 路由有单测+差分背书，但 LLM 实跑是 fp16（bf16 计数 = 0 是预期，不是缺陷） |
+| **自主边界** | **LLM 的全部 GEMM 面由我们算**：带 bias FC（q/k/v，cublasLt 面 local=20496/20496，SA-0095）+ **无 bias GEMM（o_proj / MLP gate·up·down / lm_head —— FLOPs 大头，cublasGemmEx 面 local=27572/27572=100%，SA-0097）**。attention flash / LayerNorm / softmax 等 = torch 原生 aten 内核，从不经替换层（范围外，W50 §7.10） |
+| 覆盖 | 四承载库 **missing=0**（1594 个官方导出全有兜底）；**T=439（27.5%）**；W=1155（含 148 名称级桩） |
+| LLM 数值 | Qwen2.5-1.5B fp16 贪心 seed=0：**token 9/10 与官方一致**（SA-0097 状态；唯一漂移 p06 step7 = 1-ulp margin close-call，全场 80 步唯一、同义级、完整归因 —— 非结构 bug；SA-0096 状态曾 10/10，本批累加序变化又翻回，机制已定性）。logits 在正式档内（max_abs 8.2e-2 < atol=1e-1；相对 ~1e-3–4e-3 = fp16 ulp 级 × 28 层累积 —— **设计内**，§7.3 不追求 bitwise；档 = `tolerance.json models.llm_greedy_inference_fp16`） |
+| LLM 性能 | ⚠️ **如实记录的回退**（SA-0097 同会话实测）：decode 比官方栈慢 **~1.67×**、prefill 慢 **~2.47×**。prefill 可归因（我们 WMMA 是「正确性优先」选型，SA-0094 §3）；decode 疑似每调用 CPU 路径成本（需 profiler 定位）。**SA-0098 = profiler 归因批**（先定位再优化，不基于推断）。自主性目标已达成，延迟是「记录不验收」项 |
+| bf16 | 路由有单测+GemmEx 直探背书（80/80 档位内含 bf16 40 跑），但 LLM 实跑是 fp16（bf16 计数 = 0 是预期，不是缺陷） |
 | 已知慢点 | m=1 ROW 中小形状比官方慢 2.3–4.4×（**不在运行时路径**，记录在案） |
 
 ---
@@ -239,12 +252,12 @@ python3 tests/differential/lib/replace_libs.py verify  --backup $BAK
 | 编译失败 | `nvcc` 在否（`/usr/local/cuda-13.0/bin/nvcc`）；`BUILD_DIR` 是否在仓库外；仓库根有无 `CMakeCache.txt`（有 = 事故，清掉） |
 | 替换后行为没变 | 确认跑的是**副本 venv** 的 python；`sha256sum` 核对 venv 里四个库 = 构建产物 |
 | 转发报错（找不到官方副本） | `OPENCUDA_REAL_LIB_DIR` 没设或指错 → 指到 `$BUILD_DIR/cuda-real` |
-| 钩子差值 = 0 | LLM 没走到本地内核 → 查替换是否生效 / 查 `reject_summary`（准入拒绝原因）/ 查模型 dtype（须 fp16） |
+| 钩子差值 = 0 | LLM 没走到本地内核 → 查替换是否生效 / 查 `reject_summary`（准入拒绝原因：Lt 侧 `opencuda_cublaslt_admit_*`、cublas 侧 `opencuda_cublas_gemmex_admit_*`）/ 查模型 dtype（须 fp16） |
 | GPU 排队 | `flock /tmp/opencuda-gpu.lock`（有 Agent 在跑时正常；纯手动跑时锁应空闲） |
 | 权重下载失败 | hf-mirror 429 → 换 ModelScope（SA-0093 先例） |
-| decode 慢得离谱 | 已知状态见 §10；若比「~8%」差一个量级 → 查 GEMV 钩子差值（=0 说明没走优化路径） |
+| decode 慢得离谱 | 已知状态见 §10（当前 ~1.67× 是**如实记录的回退**，SA-0098 profiler 批归因中）；若比该基线再差一个量级 → 查两面钩子差值（=0 说明没走本地路径）+ `reject_summary` |
 
 ---
 
-*本文档由 PM 撰写（2026-12-07），依据：SA-0093/0095/0096 实跑验证的状态 + replace_libs.py/build.sh 源码核对。*
+*本文档由 PM 撰写（2026-12-07），依据：SA-0093/0095/0096/0097 实跑验证的状态 + replace_libs.py/build.sh 源码核对；SA-0097 落盘后更新钩子脚本与状态快照。*
 *状态快照过期时以 `docs/reports/surface/` 最新批次报告为准。*
