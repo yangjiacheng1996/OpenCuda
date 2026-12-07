@@ -223,6 +223,7 @@ python3 tests/differential/lib/replace_libs.py verify  --backup $BAK
 
 | 项 | 状态 |
 | --- | --- |
+| **自主边界（诚实注记）** | **带 bias 的 FC（q/k/v）由我们算**（cublasLt local=20496/20496）；**无 bias 的 GEMM（o_proj / MLP gate·up·down / lm_head —— FLOPs 大头）当前仍经 `cublasGemmEx` W 桩转发官方** —— SA-0097 批正在关闭这个缺口（落盘后这些也由我们算）。attention flash / LayerNorm / softmax 等 = torch 原生 aten 内核，从不经替换层（范围外，W50 §7.10） |
 | 覆盖 | 四承载库 **missing=0**（1594 个官方导出全有兜底）；T=438+（27.5%）；W=1156（含 148 名称级桩） |
 | LLM 数值 | Qwen2.5-1.5B fp16 贪心 seed=0：**token 10/10 与官方一致**；logits 相对差 ~1e-3–3e-3（fp16 ulp 级 × 28 层累积 —— **设计内**，§7.3 不追求 bitwise；正式档 = `tolerance.json models.llm_greedy_inference_fp16`） |
 | LLM 性能 | decode 均值比官方栈慢 **~8%**（SA-0096 优化后；剩余差距在**非 GEMM 的转发/准入 CPU 开销**，已记录为下一杠杆）；prefill 正常 |
