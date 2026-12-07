@@ -136,6 +136,21 @@
     "libcusparseLt.so.0":  { "numeric": { "rtol": 1.0e-05, "atol": 1.0e-05 }, "symbols": {} }
   },
   "models": {
+    "integration_training_loss": {
+      "loss_sequence": { "rtol": 1.0e-04, "atol": 1.0e-06 },
+      "artifacts_index": {
+        "loss_sequence": "numeric",
+        "final_weights": "informational（record-only，不判定：自研累加顺序的累积漂移 —— SA-0074 实测 ≤25 ulp / 相对 ≤3e-6（20 步 Adam）；SA-0087 实测 max_abs 5e-3（15 步 Adam conv）。档位宽、用于抓异常而非断言精度）"
+      },
+      "numeric_rule": "abs<=atol+rtol*|reference|  （与 rules.numeric.mode 逐字一致）",
+      "note": [
+        "集成级档位（观察-1 第四次提请，2026-12-07 落盘）：SA-0074（MLP 20 步）与 SA-0087（conv 15 步）的端到端训练对照判据。",
+        "loss_sequence 档位 = 两批实际使用的判据（rtol=1e-4/atol=1e-6）：SA-0074 实测 20/20 步逐位一致（差 0.0）；SA-0087 实测 max_rel 3.04e-5（rtol 的 1/3）。",
+        "逐位一致是实测结果、不是验收标准（§7.3）；验收 = 档位内。",
+        "三方归因手法（SA-0087，可复用）：A 官方 / B 我们 / B2 我们+计算强制转发 → B2≈官方 验转发链忠实、B−B2 = 自研算法差、B2−A = 其它自研路径差。",
+        "本条目是**集成层**（整网 loss 序列）；单符号档位仍在 libraries 段、模型推理档位仍在 resnet50_imagenet1k_v1 段 —— 三层各司其职，不互相替代。"
+      ]
+    },
     "cublas_lt_gemm": {
       "exact": { "exact": true },
       "rerun_identical": { "exact": true },
