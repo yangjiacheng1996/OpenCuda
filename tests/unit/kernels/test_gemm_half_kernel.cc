@@ -722,6 +722,141 @@ TEST(GemmHalfKernel, Bf16InPlaceCEqualsD) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
+// 4b. GEMV 专用路径（SA-0096 · m==1 或 n==1 → gemv_row / gemv_col 内核）
+//
+// 两个方向都覆盖，且**每个布局组合的连续/跨步分支都要走到**：
+//   gemv_row（n==1）：a_contig = (row_a != trans_a)；x_contig = (row_b == trans_b)
+//   gemv_col（m==1）：x_contig = !(row_a && trans_a)；b_contig = (row_b == trans_b)
+// torch 真实 decode 派发（COL + transa=T + transb=N + bias）= Fp16GemvRow
+// 的形状（SA-0095 §3.1 官方 trace 实证的方向）。
+// k 取 ≤ 1000：输入 k/64 模式下部分和在 fp32 里精确（与累加顺序无关）→
+// 判据实际上是最强形式（逐位）。
+// ════════════════════════════════════════════════════════════════════════════
+
+TEST(GemmHalfKernel, Fp16GemvRowDecodeOrientation) {
+  // torch 真实 decode 派发：COL + transa=T + transb=N + bias（m=out, n=1）。
+  HalfCase item;
+  item.m = 128;
+  item.n = 1;
+  item.k = 512;
+  item.row_major = false;
+  item.trans_a = true;
+  item.use_bias = true;
+  ExpectFp16Matches(item, "fp16 / GEMV row / COL+transa=T / bias（decode 方向）");
+}
+
+TEST(GemmHalfKernel, Bf16GemvRowNoTransNoBias) {
+  HalfCase item;
+  item.m = 64;
+  item.n = 1;
+  item.k = 128;
+  item.row_major = false;
+  item.use_bias = false;
+  ExpectBf16Matches(item, "bf16 / GEMV row / COL / 无 bias");
+}
+
+TEST(GemmHalfKernel, Fp16GemvRowOddKStridedX) {
+  // ROW + n==1：A 连续（i*lda+p）、x 跨步（p*ldb）；k=1000 非 256 倍数 → 尾部。
+  HalfCase item;
+  item.m = 33;
+  item.n = 1;
+  item.k = 1000;
+  item.row_major = true;
+  item.use_bias = true;
+  ExpectFp16Matches(item, "fp16 / GEMV row / ROW / k=1000（尾部 + 跨步 x）");
+}
+
+TEST(GemmHalfKernel, Fp16GemvColRowMajorTransA) {
+  // ROW + m==1 + transa=T → x 跨步（p*lda）分支。
+  HalfCase item;
+  item.m = 1;
+  item.n = 256;
+  item.k = 512;
+  item.row_major = true;
+  item.trans_a = true;
+  item.use_bias = true;
+  ExpectFp16Matches(item, "fp16 / GEMV col / ROW+transa=T（跨步 x）/ bias");
+}
+
+TEST(GemmHalfKernel, Fp16GemvColTransB) {
+  // COL + m==1 + transb=T → B 跨步（p*ldb）分支。
+  HalfCase item;
+  item.m = 1;
+  item.n = 64;
+  item.k = 32;
+  item.row_major = false;
+  item.trans_b = true;
+  item.use_bias = true;
+  ExpectFp16Matches(item, "fp16 / GEMV col / COL+transb=T（跨步 B）/ bias");
+}
+
+TEST(GemmHalfKernel, Fp16GemvBothOne) {
+  // m==1 且 n==1 → gemv_col（grid=1 单输出）。
+  HalfCase item;
+  item.m = 1;
+  item.n = 1;
+  item.k = 17;
+  item.row_major = true;
+  item.use_bias = true;
+  ExpectFp16Matches(item, "fp16 / GEMV / 1×1×17");
+}
+
+TEST(GemmHalfKernel, Fp16GemvRowAlphaZeroDoesNotReadAOrB) {
+  // GEMV 路径也要守 BLAS「不读」约定：alpha==0 → A/B 全 NaN 不影响结果。
+  HalfCase item;
+  item.m = 16;
+  item.n = 1;
+  item.k = 32;
+  item.row_major = false;
+  item.alpha = 0.0f;
+  item.beta = 2.0f;
+  item.use_bias = true;
+  item.poison_a_b = true;
+  ExpectFp16Matches(item, "fp16 / GEMV row / alpha == 0（不读 A/B）");
+}
+
+TEST(GemmHalfKernel, Fp16GemvColBetaZeroDoesNotReadC) {
+  HalfCase item;
+  item.m = 1;
+  item.n = 16;
+  item.k = 32;
+  item.row_major = false;
+  item.alpha = 1.25f;
+  item.beta = 0.0f;
+  item.poison_c = true;
+  ExpectFp16Matches(item, "fp16 / GEMV col / beta == 0（不读 C）");
+}
+
+TEST(GemmHalfKernel, Fp16GemvRowInPlaceCEqualsD) {
+  // C == D 别名 + beta != 0：epilogue 同线程先读后写（SA-0095 实测 C==D）。
+  HalfCase item;
+  item.m = 32;
+  item.n = 1;
+  item.k = 64;
+  item.row_major = false;
+  item.alpha = 1.0f;
+  item.beta = 0.75f;
+  item.use_bias = true;
+  item.in_place = true;
+  ExpectFp16Matches(item, "fp16 / GEMV row / in-place（C == D）");
+}
+
+TEST(GemmHalfKernel, Bf16GemvColTransBoth) {
+  // transa+transb 都开（m==1）：x 连续（COL+T → p）+ B 跨步。
+  HalfCase item;
+  item.m = 1;
+  item.n = 48;
+  item.k = 32;
+  item.row_major = false;
+  item.trans_a = true;
+  item.trans_b = true;
+  item.alpha = -0.75f;
+  item.beta = 0.5f;
+  item.use_bias = true;
+  ExpectBf16Matches(item, "bf16 / GEMV col / transa+transb / bias");
+}
+
+// ════════════════════════════════════════════════════════════════════════════
 // 5. 启动器语义：无上下文 + 观测计数
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -763,6 +898,7 @@ TEST(GemmHalfKernel, LaunchCountersAdvance) {
   }
   const uint64_t half_before = opencuda::kernels::GemmHalfLaunchCount();
   const uint64_t bf16_before = opencuda::kernels::GemmBf16LaunchCount();
+  const uint64_t gemv_before = opencuda::kernels::GemmHalfGemvCount();
 
   HalfCase item;
   item.m = 16;
@@ -814,10 +950,27 @@ TEST(GemmHalfKernel, LaunchCountersAdvance) {
   EXPECT_EQ(opencuda::kernels::LaunchGemmBf16(problem), 0);
   api.stream_synchronize(nullptr);
 
+  // SA-0096：16×16×16 是 m>1 且 n>1 → WMMA 路径 → GEMV 计数**不动**。
+  const uint64_t gemv_after_wmma = opencuda::kernels::GemmHalfGemvCount();
+
+  // m==1 → GEMV 路径（fp16 + bf16 各一次）→ GEMV 计数 +2。
+  problem.m = 1;
+  problem.n = 8;
+  problem.k = 8;
+  problem.lda = 8;
+  problem.ldb = 8;
+  problem.ldc = 8;
+  problem.ldd = 8;
+  EXPECT_EQ(opencuda::kernels::LaunchGemmHalf(problem), 0);
+  EXPECT_EQ(opencuda::kernels::LaunchGemmBf16(problem), 0);
+  api.stream_synchronize(nullptr);
+
   api.mem_free_v2(d_a);
   api.mem_free_v2(d_b);
   api.mem_free_v2(d_d);
 
-  EXPECT_EQ(opencuda::kernels::GemmHalfLaunchCount(), half_before + 1);
-  EXPECT_EQ(opencuda::kernels::GemmBf16LaunchCount(), bf16_before + 1);
+  EXPECT_EQ(opencuda::kernels::GemmHalfLaunchCount(), half_before + 2);
+  EXPECT_EQ(opencuda::kernels::GemmBf16LaunchCount(), bf16_before + 2);
+  EXPECT_EQ(gemv_after_wmma, gemv_before);
+  EXPECT_EQ(opencuda::kernels::GemmHalfGemvCount(), gemv_before + 2);
 }

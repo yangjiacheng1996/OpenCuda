@@ -78,6 +78,10 @@ int LaunchGemmBf16(const GemmHalfProblem& problem);
 uint64_t GemmHalfLaunchCount();
 uint64_t GemmBf16LaunchCount();
 
+// SA-0096：GEMV 专用路径（m==1 或 n==1）的启动计数（fp16 + bf16 合计）。
+// m>1 且 n>1 的形状仍走 WMMA 路径（不计入本计数）。
+uint64_t GemmHalfGemvCount();
+
 }  // namespace kernels
 }  // namespace opencuda
 

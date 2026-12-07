@@ -90,10 +90,21 @@ const DriverApi& GetDriverApi() {
 }
 
 // ── 按上下文缓存的模块（一个模块里放 fp16 / bf16 两个函数）─────────────────
+//
+// SA-0096：同一模块里还有 GEMV 专用路径的四个入口（gemv_row/col × f16/bf16，
+// m==1 或 n==1 的 decode 小形状用 —— 见 gemm_half_kernel.cu 头部注释）。
+struct KernelFunctions {
+  CUfunction wmma_f16 = nullptr;
+  CUfunction wmma_bf16 = nullptr;
+  CUfunction gemv_row_f16 = nullptr;
+  CUfunction gemv_row_bf16 = nullptr;
+  CUfunction gemv_col_f16 = nullptr;
+  CUfunction gemv_col_bf16 = nullptr;
+};
+
 struct ModuleEntry {
   CUmodule module = nullptr;
-  CUfunction f16 = nullptr;
-  CUfunction bf16 = nullptr;
+  KernelFunctions functions;
 };
 
 std::mutex& ModuleMutex() {
@@ -117,11 +128,20 @@ std::atomic<uint64_t>& Bf16LaunchCounter() {
   return *counter;
 }
 
+// SA-0096：GEMV 专用路径的启动计数（fp16 + bf16 合计 —— 观测「decode 小形状
+// 走了专用路径」的次数；分 dtype 的计数仍看上面两个）。
+std::atomic<uint64_t>& GemvLaunchCounter() {
+  static std::atomic<uint64_t>* counter = new std::atomic<uint64_t>(0);
+  return *counter;
+}
+
 // 与内核里的分块参数一致（gemm_half_kernel.cu）。
 // ⚠️ 两边必须一致：启动器算 grid/block，内核按 tile 装载。
 constexpr unsigned int kTileM = 64;
 constexpr unsigned int kTileN = 64;
 constexpr unsigned int kBlockThreads = 128;
+// GEMV 专用路径：一个 block 一个输出（与内核的 kGemvBlockThreads 一致）。
+constexpr unsigned int kGemvBlockThreads = 256;
 
 // cuLaunchKernel 的 kernelParams 是「指向各个参数值的指针」数组；
 // 这个小工具只做「去掉 const」的地址转换（与 gemm_launcher.cc 同款）。
@@ -130,15 +150,14 @@ inline void* ParamPtr(T* value) {
   return const_cast<void*>(static_cast<const void*>(value));
 }
 
-// 取（并在必要时加载）当前上下文里的模块与两个内核函数。
+// 取（并在必要时加载）当前上下文里的模块与全部内核函数。
 CUresult ResolveKernelFunctions(const DriverApi& api, CUcontext context,
-                                CUfunction* out_f16, CUfunction* out_bf16) {
+                                KernelFunctions* out) {
   std::lock_guard<std::mutex> guard(ModuleMutex());
   auto& cache = ModuleCache();
   const auto it = cache.find(context);
   if (it != cache.end()) {
-    *out_f16 = it->second.f16;
-    *out_bf16 = it->second.bf16;
+    *out = it->second.functions;
     return CUDA_SUCCESS;
   }
 
@@ -147,24 +166,88 @@ CUresult ResolveKernelFunctions(const DriverApi& api, CUcontext context,
   if (rc != CUDA_SUCCESS) {
     return rc;
   }
-  rc = api.module_get_function(&entry.f16, entry.module, "gemm_f16_f32acc");
-  if (rc != CUDA_SUCCESS) {
-    api.module_unload(entry.module);
-    return rc;
-  }
-  rc = api.module_get_function(&entry.bf16, entry.module, "gemm_bf16_f32acc");
-  if (rc != CUDA_SUCCESS) {
-    api.module_unload(entry.module);
-    return rc;
+  // 六个入口：WMMA 两个（gemm_*）+ GEMV 四个（gemv_row/col_*，SA-0096）。
+  // 任一取不到 → 卸载模块并原样返回错误（绝不吞掉）。
+  struct {
+    const char* name;
+    CUfunction* slot;
+  } lookups[] = {
+      {"gemm_f16_f32acc", &entry.functions.wmma_f16},
+      {"gemm_bf16_f32acc", &entry.functions.wmma_bf16},
+      {"gemv_row_f16_f32acc", &entry.functions.gemv_row_f16},
+      {"gemv_row_bf16_f32acc", &entry.functions.gemv_row_bf16},
+      {"gemv_col_f16_f32acc", &entry.functions.gemv_col_f16},
+      {"gemv_col_bf16_f32acc", &entry.functions.gemv_col_bf16},
+  };
+  for (const auto& lookup : lookups) {
+    rc = api.module_get_function(lookup.slot, entry.module, lookup.name);
+    if (rc != CUDA_SUCCESS) {
+      api.module_unload(entry.module);
+      return rc;
+    }
   }
   cache.emplace(context, entry);
-  *out_f16 = entry.f16;
-  *out_bf16 = entry.bf16;
+  *out = entry.functions;
   return CUDA_SUCCESS;
 }
 
-// 组装并启动（fp16 / bf16 共用；function 由调用方选好）。
-int LaunchImpl(const DriverApi& api, CUfunction function,
+// 一次启动的目标（函数 + grid/block + 是否 GEMV 路径）。
+struct LaunchTarget {
+  CUfunction function = nullptr;
+  unsigned int grid_x = 1;
+  unsigned int grid_y = 1;
+  unsigned int block_x = kBlockThreads;
+  bool gemv = false;
+};
+
+// 按问题形状选内核（SA-0096 的分派点）：
+//
+//   m == 1        → gemv_col（输出 D(0,j)，j = 0..n-1）；
+//   n == 1        → gemv_row（输出 D(i,0)，i = 0..m-1）——
+//                   torch 真实 decode 派发的方向（SA-0095 §3.1 官方 trace）；
+//   其余（m>1 且 n>1）→ WMMA 原路径（**逐位稳定红线**：grid/tile 一字不动）。
+//
+// m == 1 且 n == 1 → gemv_col（grid = 1，单输出点积）。
+//
+// grid 与内核的两种并行模式配套（gemm_half_kernel.cu 的 GEMV 注释块）：
+//   流式矩阵 p 维连续（模式 1，block-per-output + 归约）→ grid = 输出数；
+//   流式矩阵 p 维跨步（模式 2，thread-per-output + p 循环）→ grid = ceil(输出数/256)。
+//   模式判据必须与内核逐字一致（两个翻译单元的同一类坑，GemmFlag 同款）。
+LaunchTarget SelectTarget(const KernelFunctions& functions,
+                          const GemmHalfProblem& problem, bool is_fp16) {
+  LaunchTarget target;
+  if (problem.m == 1) {
+    target.function = is_fp16 ? functions.gemv_col_f16 : functions.gemv_col_bf16;
+    // 内核 GemvColHalfBody：b_contig = (row_b == trans_b)。
+    const bool b_contig = (problem.row_major_b == problem.trans_b);
+    target.grid_x = b_contig
+                        ? static_cast<unsigned int>(problem.n)
+                        : (static_cast<unsigned int>(problem.n) +
+                           kGemvBlockThreads - 1) / kGemvBlockThreads;
+    target.block_x = kGemvBlockThreads;
+    target.gemv = true;
+  } else if (problem.n == 1) {
+    target.function = is_fp16 ? functions.gemv_row_f16 : functions.gemv_row_bf16;
+    // 内核 GemvRowHalfBody：a_contig = (row_a != trans_a)。
+    const bool a_contig = (problem.row_major_a != problem.trans_a);
+    target.grid_x = a_contig
+                        ? static_cast<unsigned int>(problem.m)
+                        : (static_cast<unsigned int>(problem.m) +
+                           kGemvBlockThreads - 1) / kGemvBlockThreads;
+    target.block_x = kGemvBlockThreads;
+    target.gemv = true;
+  } else {
+    target.function = is_fp16 ? functions.wmma_f16 : functions.wmma_bf16;
+    target.grid_x =
+        (static_cast<unsigned int>(problem.n) + kTileN - 1) / kTileN;
+    target.grid_y =
+        (static_cast<unsigned int>(problem.m) + kTileM - 1) / kTileM;
+  }
+  return target;
+}
+
+// 组装并启动（fp16 / bf16 / WMMA / GEMV 共用；target 由调用方选好）。
+int LaunchImpl(const DriverApi& api, const LaunchTarget& target,
                const GemmHalfProblem& problem) {
   // ── 组装内核参数（顺序与内核形参逐字一致）────────────────────────────────
   const void* a_ptr = problem.a;
@@ -210,14 +293,9 @@ int LaunchImpl(const DriverApi& api, CUfunction function,
       ParamPtr(&lda),    ParamPtr(&ldb),    ParamPtr(&ldc),   ParamPtr(&ldd),
       ParamPtr(&flags),  ParamPtr(&alpha),  ParamPtr(&beta)};
 
-  const unsigned int grid_x =
-      (static_cast<unsigned int>(n) + kTileN - 1) / kTileN;
-  const unsigned int grid_y =
-      (static_cast<unsigned int>(m) + kTileM - 1) / kTileM;
-
   return static_cast<int>(api.launch_kernel(
-      function, grid_x, grid_y, 1, kBlockThreads, 1, 1, 0,
-      reinterpret_cast<CUstream>(problem.stream), kernel_params, nullptr));
+      target.function, target.grid_x, target.grid_y, 1, target.block_x, 1, 1,
+      0, reinterpret_cast<CUstream>(problem.stream), kernel_params, nullptr));
 }
 
 }  // namespace
@@ -238,19 +316,22 @@ int LaunchGemmHalf(const GemmHalfProblem& problem) {
     return kGemmNoContext;   // 没有当前上下文 → 上层转发放行。
   }
 
-  CUfunction f16 = nullptr;
-  CUfunction bf16 = nullptr;
-  rc = ResolveKernelFunctions(api, context, &f16, &bf16);
+  KernelFunctions functions;
+  rc = ResolveKernelFunctions(api, context, &functions);
   if (rc != CUDA_SUCCESS) {
     return static_cast<int>(rc);
   }
 
-  const int launch_rc = LaunchImpl(api, f16, problem);
+  const LaunchTarget target = SelectTarget(functions, problem, /*is_fp16=*/true);
+  const int launch_rc = LaunchImpl(api, target, problem);
   if (launch_rc != CUDA_SUCCESS) {
     return launch_rc;
   }
 
   HalfLaunchCounter().fetch_add(1, std::memory_order_relaxed);
+  if (target.gemv) {
+    GemvLaunchCounter().fetch_add(1, std::memory_order_relaxed);
+  }
   return 0;
 }
 
@@ -269,19 +350,22 @@ int LaunchGemmBf16(const GemmHalfProblem& problem) {
     return kGemmNoContext;   // 没有当前上下文 → 上层转发放行。
   }
 
-  CUfunction f16 = nullptr;
-  CUfunction bf16 = nullptr;
-  rc = ResolveKernelFunctions(api, context, &f16, &bf16);
+  KernelFunctions functions;
+  rc = ResolveKernelFunctions(api, context, &functions);
   if (rc != CUDA_SUCCESS) {
     return static_cast<int>(rc);
   }
 
-  const int launch_rc = LaunchImpl(api, bf16, problem);
+  const LaunchTarget target = SelectTarget(functions, problem, /*is_fp16=*/false);
+  const int launch_rc = LaunchImpl(api, target, problem);
   if (launch_rc != CUDA_SUCCESS) {
     return launch_rc;
   }
 
   Bf16LaunchCounter().fetch_add(1, std::memory_order_relaxed);
+  if (target.gemv) {
+    GemvLaunchCounter().fetch_add(1, std::memory_order_relaxed);
+  }
   return 0;
 }
 
@@ -291,6 +375,10 @@ uint64_t GemmHalfLaunchCount() {
 
 uint64_t GemmBf16LaunchCount() {
   return Bf16LaunchCounter().load(std::memory_order_relaxed);
+}
+
+uint64_t GemmHalfGemvCount() {
+  return GemvLaunchCounter().load(std::memory_order_relaxed);
 }
 
 }  // namespace kernels
@@ -311,4 +399,11 @@ extern "C" uint64_t opencuda_gemm_half_launch_count(void) {
 
 extern "C" uint64_t opencuda_gemm_bf16_launch_count(void) {
   return opencuda::kernels::GemmBf16LaunchCount();
+}
+
+// SA-0096：GEMV 专用路径（m==1 或 n==1 的 decode 小形状）的启动计数
+// （fp16 + bf16 合计）。用途：端到端复跑时区分「decode 走了专用路径」
+// 与「走了 WMMA 路径」（归因数据，见 SA-0096 报告）。
+extern "C" uint64_t opencuda_gemm_half_gemv_count(void) {
+  return opencuda::kernels::GemmHalfGemvCount();
 }
