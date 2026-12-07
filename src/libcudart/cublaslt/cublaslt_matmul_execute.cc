@@ -25,9 +25,41 @@
 // ── M2 第二阶段：从「纯转发」改成「自研内核优先」──────────────────────────
 //
 // M2 阶段一：8 个符号全部转发。
-// M2 阶段二（本任务）：**只**把 cublasLtMatmul 改成「能自己算就自己算，
-// 不能算就原样转发」。fp16 / bf16 / TF32 / 批量 / epilogue / split-K
+// M2 阶段二（SA-0019）：**只**把 cublasLtMatmul 改成「能自己算就自己算，
+// 不能算就原样转发」。当时 fp16 / bf16 / TF32 / 批量 / epilogue / split-K
 // **一律走转发**。
+//
+// ── SA-0095（T-admission-integration-llm）：半精度 BIAS 路径接入 ──────────
+//
+// SA-0094 造好并差分验证了 fp16/bf16 WMMA GEMM（fp32 累加 + bias epilogue）。
+// 本批把准入扩到 **LLM FC 的真实形状组合**（只放行已验证组合，其余继续转发）：
+//
+//   EPILOGUE == CUBLASLT_EPILOGUE_BIAS 且满足全部半精度判据（见下）
+//     → LaunchGemmHalf / LaunchGemmBf16（按 D 的类型）；
+//   其余（fp32 DEFAULT 既有路径 / ROW+BIAS / 混合 dtype / 未验证转置或
+//   alpha/beta / bias 指针或类型异常 …）→ 原样转发（行为一致性红线）。
+//
+// 半精度判据的「已验证」边界（证据：SA-0094 报告 §4/§5/§9 + 本批 Phase 0
+// 探针 ~/sa0095/official_probe_results.jsonl + 官方 cublasLt trace 日志
+// ~/sa0095/cublaslt_log/ + 本批 T 面差分 ~/sa0095/t_diff/）：
+//
+//   * dtype：A/B/C/D 同一半精度类型（fp16 或 bf16）—— SA-0094 §9 覆盖清单；
+//   * 主序：全 COL —— torch 的实际派发主序（官方 trace 的 ld==rows 模式 +
+//     「ROW+BIAS 官方 rc=15」的逻辑闭合）；ROW+BIAS 官方不支持（实测），
+//     放行 = 静默行为分歧 → 严禁；
+//   * 转置：(TRANSA, TRANSB) ∈ {(N,N), (T,N)} —— torch 的真实派发是
+//     (T, N)（行主序→列主序的角色互换映射，官方 trace 实证 transa=OP_T；
+//     SA-0094 报告「torch 无转置」的说法被该证据更正）；(N,N) 由 SA-0094
+//     320 跑差分验证，(T,N) 由本批 T 面差分验证；(T,T)/(N,T) 只有单测覆盖、
+//     未差分 → 转发；
+//   * alpha/beta：== 1.0 / 0.0 —— 差分只验证过这一对（SA-0094 §4/§5 探针；
+//     torch 的 gemm_and_bias 也恰是这一对：官方 trace beta=0 + preload dump
+//     alpha=1.0）；
+//   * bias 指针：非空（官方对 NULL bias 指针的 matmul 回 INVALID_VALUE(7)，
+//     实测 —— 放行会静默分歧）；
+//   * bias 数据类型：== D 的类型，或未设置（默认 -1；头文件文档「bias 元素
+//     类型 = 输出矩阵类型」+ 实测未设置与显式同类型逐位一致）；其它值官方
+//     heuristic 直接回 INVALID_VALUE(7)（实测）→ 转发。
 //
 // ── 本地路径的准入条件（全部满足才走本地路径）────────────────────────────
 //
@@ -36,15 +68,15 @@
 //   COMPUTE_TYPE  == CUBLAS_COMPUTE_32F
 //   SCALE_TYPE    == CUDA_R_32F
 //   POINTER_MODE  == CUBLASLT_POINTER_MODE_HOST
-//   EPILOGUE      == CUBLASLT_EPILOGUE_DEFAULT
+//   EPILOGUE      == CUBLASLT_EPILOGUE_DEFAULT（fp32 路径）
+//                    或 CUBLASLT_EPILOGUE_BIAS（半精度路径，另加上述判据）
 //   TRANSA/TRANSB ∈ {CUBLAS_OP_N, CUBLAS_OP_T}
 //   TRANSC        == CUBLAS_OP_N（官方也只支持 N）
 //
 // 布局（A / B / C / D 四个）：
 //
-//   TYPE  == CUDA_R_32F
-//   ORDER ∈ {CUBLASLT_ORDER_COL, CUBLASLT_ORDER_ROW}
-//   BATCH_COUNT == 1
+//   fp32 路径：TYPE == CUDA_R_32F；ORDER ∈ {COL, ROW}；BATCH_COUNT == 1
+//   半精度路径：TYPE 同一 ∈ {R_16F, R_16BF}；ORDER 全 COL；BATCH_COUNT == 1
 //   LD ≥ 该布局在当前主序下的「行数或列数」（存储矩阵的）
 //
 // 形状（**layout 描述的是存储矩阵**，与
@@ -91,6 +123,7 @@
 #include <string>
 
 #include "forward/forward_dispatch.h"
+#include "kernels/gemm_half_launcher.h"
 #include "kernels/gemm_launcher.h"
 #include "libcudart/cublaslt/cublaslt_admit_stats.h"
 #include "opencuda/opencuda_forward_template.h"
@@ -221,6 +254,27 @@ bool ReadDescUint32(cublasLtMatmulDesc_t desc, cublasLtMatmulDescAttributes_t at
   return written == sizeof(*out);
 }
 
+// 读一个指针大小的描述符属性（BIAS_POINTER 等；SA-0095）。成功返回 true。
+// ⚠️ 只读指针值本身，绝不解引用（§7.2 红线 —— 指针指向设备内存）。
+bool ReadDescPointer(cublasLtMatmulDesc_t desc,
+                     cublasLtMatmulDescAttributes_t attr, const void** out) {
+  DescGetAttributeFn getter = ResolveDescGetter();
+  if (getter == nullptr) {
+    return false;
+  }
+  void* raw = nullptr;
+  size_t written = 0;
+  if (getter(desc, attr, &raw, sizeof(raw), &written) !=
+      CUBLAS_STATUS_SUCCESS) {
+    return false;
+  }
+  if (written != sizeof(raw)) {
+    return false;
+  }
+  *out = raw;
+  return true;
+}
+
 // 读一个 64 位的布局属性（ROWS / COLS 是 uint64_t，LD 是 int64_t）。成功返回 true。
 bool ReadLayoutInt64(cublasLtMatrixLayout_t layout,
                       cublasLtMatrixLayoutAttribute_t attr, int64_t* out) {
@@ -278,18 +332,25 @@ bool ReadLayout(cublasLtMatrixLayout_t layout, LayoutInfo* out) {
   return true;
 }
 
-// 布局的主序是否被支持、类型是否是 fp32、批次数是否是 1。
+// 布局的批次数是否是 1；check_type_order=true 时还查「类型是 fp32、主序受支持」。
 //
-// reject：失败时写入具体判据（SA-0092 · 纯观测）。判定本身一字未改 ——
-// 三个检查的先后与返回值和加 reject 之前完全一致。
-bool LayoutIsSupported(const LayoutInfo& layout, int* reject) {
-  if (layout.type != CUDA_R_32F) {
-    if (reject != nullptr) *reject = opencuda::cublaslt::kAdmitRejectLayoutType;
-    return false;
-  }
-  if (layout.order != CUBLASLT_ORDER_COL && layout.order != CUBLASLT_ORDER_ROW) {
-    if (reject != nullptr) *reject = opencuda::cublaslt::kAdmitRejectLayoutOrder;
-    return false;
+// reject：失败时写入具体判据（SA-0092 · 纯观测）。
+// ⚠️ check_type_order=true（fp32 路径，SA-0095 起）时三个检查的先后与返回值
+// 和加 reject / 加半精度路径之前完全一致 —— 判定行为零变化。半精度路径
+// （SA-0095）传 false：类型/主序改在函数尾部用新 reason 查（枚举顺序 =
+// 检查顺序、只追加），这里只保留批次检查。
+bool LayoutIsSupported(const LayoutInfo& layout, int* reject,
+                       bool check_type_order) {
+  if (check_type_order) {
+    if (layout.type != CUDA_R_32F) {
+      if (reject != nullptr) *reject = opencuda::cublaslt::kAdmitRejectLayoutType;
+      return false;
+    }
+    if (layout.order != CUBLASLT_ORDER_COL &&
+        layout.order != CUBLASLT_ORDER_ROW) {
+      if (reject != nullptr) *reject = opencuda::cublaslt::kAdmitRejectLayoutOrder;
+      return false;
+    }
   }
   if (layout.batch_count != 1) {
     if (reject != nullptr) *reject = opencuda::cublaslt::kAdmitRejectBatchCount;
@@ -297,6 +358,17 @@ bool LayoutIsSupported(const LayoutInfo& layout, int* reject) {
   }
   return true;
 }
+
+// 本地路径的产物（SA-0095）：准入通过后走哪个内核。
+//
+//   kFp32           → LaunchGemmFp32(fp32)      —— SA-0019 既有路径；
+//   kHalf / kBf16   → LaunchGemmHalf/Bf16(half) —— SA-0094 内核，按 D 的类型。
+struct LocalGemm {
+  enum Kind { kFp32, kHalf, kBf16 };
+  Kind kind = kFp32;
+  opencuda::kernels::GemmProblem fp32;
+  opencuda::kernels::GemmHalfProblem half;
+};
 
 // leading dimension 是否够用（存储矩阵的）。
 //
@@ -319,6 +391,10 @@ bool LeadingDimensionIsValid(const LayoutInfo& layout) {
 // reject：首个拒绝原因的出参（SA-0092 · 纯观测）—— 每个 return false 都先
 // 把对应原因写进去，调用方据此记 per-reason 计数。**判定本身一字未改**：
 // reject 只是「为什么拒」的旁观记录，不影响任何分支的走向。
+//
+// SA-0095：出参从 GemmProblem* 改为 LocalGemm*（fp32 / 半精度两条路径的
+// 产物）；epilogue == BIAS 时走半精度判据（新 reason 全部追加在既有 23 条
+// 检查之后执行 —— 枚举顺序 = 检查顺序、只追加）。
 bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
                           cublasLtMatmulDesc_t computeDesc, const void* alpha,
                           const void* a_ptr, cublasLtMatrixLayout_t a_desc,
@@ -326,7 +402,7 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
                           const void* beta, const void* c_ptr,
                           cublasLtMatrixLayout_t c_desc, void* d_ptr,
                           cublasLtMatrixLayout_t d_desc,
-                          opencuda::kernels::GemmProblem* problem,
+                          LocalGemm* local,
                           int* reject) {
   // 记录首个拒绝原因（与判定短路语义一致：一次调用最多一个原因）。
   auto reject_with = [reject](int reason) {
@@ -393,7 +469,13 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
   if (pointer_mode != CUBLASLT_POINTER_MODE_HOST) {
     return reject_with(opencuda::cublaslt::kAdmitRejectPointerMode);
   }
-  if (epilogue != CUBLASLT_EPILOGUE_DEFAULT) {
+  // epilogue 决定路径（SA-0095）：DEFAULT → fp32 路径（判据逐字不变）；
+  // BIAS → 半精度路径（专属判据全部排在本函数尾部、用追加的新 reason）；
+  // 其它值 → 转发（reason 与改动前一致：epilogue）。
+  const bool half_path =
+      (epilogue == static_cast<uint32_t>(CUBLASLT_EPILOGUE_BIAS));
+  if (!half_path &&
+      epilogue != static_cast<uint32_t>(CUBLASLT_EPILOGUE_DEFAULT)) {
     return reject_with(opencuda::cublaslt::kAdmitRejectEpilogue);
   }
   if (trans_a != CUBLAS_OP_N && trans_a != CUBLAS_OP_T) {
@@ -419,9 +501,12 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
   //（a→b→c→d，每个布局先查 type 再查 order 再查 batch，全部布局的
   //  type/order/batch 都过了才查 LD）—— 改成循环只为把失败判据写进
   //  reject（观测），判定行为零变化。
+  //  SA-0095：半精度路径（half_path）在这一段只查 batch —— 类型/主序的
+  //  半精度判据挪到函数尾部用新 reason 查（枚举顺序 = 检查顺序、只追加）；
+  //  fp32 路径（check_type_order=true）的求值顺序逐字不变。
   const LayoutInfo* layouts[4] = {&layout_a, &layout_b, &layout_c, &layout_d};
   for (const LayoutInfo* layout : layouts) {
-    if (!LayoutIsSupported(*layout, reject)) {
+    if (!LayoutIsSupported(*layout, reject, /*check_type_order=*/!half_path)) {
       return false;
     }
   }
@@ -482,26 +567,117 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
     return reject_with(opencuda::cublaslt::kAdmitRejectLdTooLarge);
   }
 
-  // ── 组装 ─────────────────────────────────────────────────────────────────
-  problem->a = a_ptr;
-  problem->b = b_ptr;
-  problem->c = c_ptr;
-  problem->d = d_ptr;
-  problem->m = static_cast<int>(m);
-  problem->n = static_cast<int>(n);
-  problem->k = static_cast<int>(k);
-  problem->lda = static_cast<int>(layout_a.ld);
-  problem->ldb = static_cast<int>(layout_b.ld);
-  problem->ldc = static_cast<int>(layout_c.ld);
-  problem->ldd = static_cast<int>(layout_d.ld);
-  problem->trans_a = (trans_a == CUBLAS_OP_T);
-  problem->trans_b = (trans_b == CUBLAS_OP_T);
-  problem->row_major_a = (layout_a.order == CUBLASLT_ORDER_ROW);
-  problem->row_major_b = (layout_b.order == CUBLASLT_ORDER_ROW);
-  problem->row_major_c = (layout_c.order == CUBLASLT_ORDER_ROW);
-  problem->row_major_d = (layout_d.order == CUBLASLT_ORDER_ROW);
-  problem->alpha = *static_cast<const float*>(alpha);
-  problem->beta = *static_cast<const float*>(beta);
+  // ── 半精度 BIAS 路径专属判据（SA-0095）────────────────────────────────────
+  //
+  // 全部排在既有 23 条检查之后执行 —— 新 reason 枚举值 24–30（枚举顺序 =
+  // 检查顺序、只追加契约）。每条的「已验证」边界与证据见文件头注释。
+  if (half_path) {
+    // (24) 类型：A/B/C/D 必须同一半精度类型（fp16 或 bf16）。混合类型 /
+    //      fp32+BIAS（官方支持但我们内核未验证，SA-0094 §9）→ 转发。
+    const int32_t d_type = layout_d.type;
+    if ((d_type != CUDA_R_16F && d_type != CUDA_R_16BF) ||
+        layout_a.type != d_type || layout_b.type != d_type ||
+        layout_c.type != d_type) {
+      return reject_with(opencuda::cublaslt::kAdmitRejectLayoutTypeHalf);
+    }
+    // (25) 主序：全 COL。ROW+BIAS 官方 NOT_SUPPORTED（实测 heuristic rc=15，
+    //      SA-0094 §4 + 本批 q3 复核）—— 放行 = 我们「算成功」而官方报错，
+    //      静默行为分歧 → 严禁。
+    for (const LayoutInfo* layout : layouts) {
+      if (layout->order != CUBLASLT_ORDER_COL) {
+        return reject_with(opencuda::cublaslt::kAdmitRejectLayoutOrderHalf);
+      }
+    }
+    // (26) 转置：TRANSB 必须 N；TRANSA ∈ {N, T}。差分验证面 = {(N,N),
+    //      (T,N)}：(N,N) 由 SA-0094 320 跑验证，(T,N) 由本批 T 面差分验证
+    //      （torch 的真实派发是 (T,N) —— 官方 trace 实证）。(T,T)/(N,T)
+    //      只有单测覆盖、未差分 → 转发。
+    if (trans_b != CUBLAS_OP_N ||
+        (trans_a != CUBLAS_OP_N && trans_a != CUBLAS_OP_T)) {
+      return reject_with(opencuda::cublaslt::kAdmitRejectTransHalf);
+    }
+    // (27) alpha/beta：必须 1.0 / 0.0 —— 差分只验证过这一对（SA-0094 §4/§5；
+    //      torch 的 gemm_and_bias 恰是这一对）。POINTER_MODE==HOST 已由判据
+    //      (7) 保证 → 主机侧解引用安全。
+    const float alpha_val = *static_cast<const float*>(alpha);
+    const float beta_val = *static_cast<const float*>(beta);
+    if (alpha_val != 1.0f || beta_val != 0.0f) {
+      return reject_with(opencuda::cublaslt::kAdmitRejectAlphaBetaHalf);
+    }
+    // (28/29) bias 指针：公开 getter 读（不解引用官方结构体）；读不到 →
+    //      不猜 → 转发；为空 → 转发（官方 matmul 回 INVALID_VALUE(7) 实测，
+    //      放行会静默分歧）。
+    const void* bias_ptr = nullptr;
+    if (!ReadDescPointer(computeDesc, CUBLASLT_MATMUL_DESC_BIAS_POINTER,
+                         &bias_ptr)) {
+      return reject_with(opencuda::cublaslt::kAdmitRejectBiasDescReadFailed);
+    }
+    if (bias_ptr == nullptr) {
+      return reject_with(opencuda::cublaslt::kAdmitRejectBiasPointerNull);
+    }
+    // (30) bias 数据类型：== D 的类型，或未设置（默认 -1）。头文件文档：
+    //      「bias 元素类型 = 输出矩阵类型」（default: -1）；实测（本批 q1/q2）
+    //      未设置与显式同类型**逐位一致**；其它值官方 heuristic 直接回
+    //      INVALID_VALUE(7)（q5/q6 实测）→ 转发。
+    int32_t bias_data_type = 0;
+    if (!ReadDescInt32(computeDesc, CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE,
+                       &bias_data_type)) {
+      return reject_with(opencuda::cublaslt::kAdmitRejectBiasDescReadFailed);
+    }
+    constexpr int32_t kBiasDataTypeUnset = -1;  // 头文件文档的默认值
+    if (bias_data_type != static_cast<int32_t>(d_type) &&
+        bias_data_type != kBiasDataTypeUnset) {
+      return reject_with(opencuda::cublaslt::kAdmitRejectBiasDataType);
+    }
+
+    // ── 组装（半精度路径）──────────────────────────────────────────────────
+    local->kind = (d_type == CUDA_R_16BF) ? LocalGemm::kBf16 : LocalGemm::kHalf;
+    opencuda::kernels::GemmHalfProblem& half = local->half;
+    half.a = a_ptr;
+    half.b = b_ptr;
+    half.c = c_ptr;
+    half.d = d_ptr;
+    half.m = static_cast<int>(m);
+    half.n = static_cast<int>(n);
+    half.k = static_cast<int>(k);
+    half.lda = static_cast<int>(layout_a.ld);
+    half.ldb = static_cast<int>(layout_b.ld);
+    half.ldc = static_cast<int>(layout_c.ld);
+    half.ldd = static_cast<int>(layout_d.ld);
+    half.trans_a = (trans_a == CUBLAS_OP_T);
+    half.trans_b = false;      // (26) 已保证 N
+    half.row_major_a = false;  // (25) 已保证全 COL
+    half.row_major_b = false;
+    half.row_major_c = false;
+    half.row_major_d = false;
+    half.alpha = alpha_val;
+    half.beta = beta_val;
+    half.bias = bias_ptr;
+    return true;
+  }
+
+  // ── 组装（fp32 路径 —— 与 SA-0095 改动前逐字一致）──────────────────────────
+  local->kind = LocalGemm::kFp32;
+  opencuda::kernels::GemmProblem& problem = local->fp32;
+  problem.a = a_ptr;
+  problem.b = b_ptr;
+  problem.c = c_ptr;
+  problem.d = d_ptr;
+  problem.m = static_cast<int>(m);
+  problem.n = static_cast<int>(n);
+  problem.k = static_cast<int>(k);
+  problem.lda = static_cast<int>(layout_a.ld);
+  problem.ldb = static_cast<int>(layout_b.ld);
+  problem.ldc = static_cast<int>(layout_c.ld);
+  problem.ldd = static_cast<int>(layout_d.ld);
+  problem.trans_a = (trans_a == CUBLAS_OP_T);
+  problem.trans_b = (trans_b == CUBLAS_OP_T);
+  problem.row_major_a = (layout_a.order == CUBLASLT_ORDER_ROW);
+  problem.row_major_b = (layout_b.order == CUBLASLT_ORDER_ROW);
+  problem.row_major_c = (layout_c.order == CUBLASLT_ORDER_ROW);
+  problem.row_major_d = (layout_d.order == CUBLASLT_ORDER_ROW);
+  problem.alpha = *static_cast<const float*>(alpha);
+  problem.beta = *static_cast<const float*>(beta);
   return true;
 }
 
@@ -576,22 +752,32 @@ extern "C" void opencuda_cublaslt_admit_reset_stats(void) {
 //
 // 分派顺序：
 //   1. 准入判断（描述符 / 布局 / 指针 / 形状 / dtype）→ 不满足就**转发**；
-//   2. 满足 → 调自研内核启动器；
+//   2. 满足 → 按准入产物调自研内核启动器（SA-0095：fp32 → LaunchGemmFp32；
+//      半精度 BIAS 路径 → LaunchGemmHalf / LaunchGemmBf16，按 D 的类型）；
 //   3. 启动器返回 0 → SUCCESS；返回驱动错误 → 映射成真实的 cublasStatus_t；
 //      返回「无当前上下文」→ 转发放行。
 //
 // ⚠️ 签名写在一行里（gen_forwarders.py 的自动扫描要认出它是「已实现的强定义」）。
 extern "C" cublasStatus_t cublasLtMatmul(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t computeDesc, const void* alpha, const void* A, cublasLtMatrixLayout_t Adesc, const void* B, cublasLtMatrixLayout_t Bdesc, const void* beta, const void* C, cublasLtMatrixLayout_t Cdesc, void* D, cublasLtMatrixLayout_t Ddesc, const cublasLtMatmulAlgo_t* algo, void* workspace, size_t workspaceSizeInBytes, cudaStream_t stream) {
-  opencuda::kernels::GemmProblem problem;
+  LocalGemm local;
   // SA-0092 · 纯观测：记下首个拒绝原因（判定本身零变化）。
   int reject = opencuda::cublaslt::kAdmitRejectNone;
   if (TryBuildLocalProblem(lightHandle, computeDesc, alpha, A, Adesc, B, Bdesc,
-                            beta, C, Cdesc, D, Ddesc, &problem, &reject)) {
+                            beta, C, Cdesc, D, Ddesc, &local, &reject)) {
     // 准入通过（计入分母）；之后启动成不成就绪由 gemm 的 launch 计数与
     // launch_no_context 计数回答。
     NoteAdmitLocal();
-    problem.stream = reinterpret_cast<void*>(stream);
-    const int rc = opencuda::kernels::LaunchGemmFp32(problem);
+    int rc;
+    if (local.kind == LocalGemm::kFp32) {
+      local.fp32.stream = reinterpret_cast<void*>(stream);
+      rc = opencuda::kernels::LaunchGemmFp32(local.fp32);
+    } else if (local.kind == LocalGemm::kHalf) {
+      local.half.stream = reinterpret_cast<void*>(stream);
+      rc = opencuda::kernels::LaunchGemmHalf(local.half);
+    } else {
+      local.half.stream = reinterpret_cast<void*>(stream);
+      rc = opencuda::kernels::LaunchGemmBf16(local.half);
+    }
     if (rc == 0) {
       // 本地路径要**手动打点**（转发层即探针，§6.2）。
       opencuda::forward::RecordCall("cublasLt", "cublasLtMatmul", /*forwarded=*/false);

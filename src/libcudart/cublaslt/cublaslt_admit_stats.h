@@ -79,6 +79,30 @@ enum AdmitRejectReason {
   // ── 准入**通过之后**的静默转发分支（不是准入拒绝，列进来归因才完整）──────
   kAdmitRejectLaunchNoContext,   // LaunchGemmFp32 报「无当前上下文」→ 转发
 
+  // ── 半精度 BIAS 路径专属判据（SA-0095 · T-admission-integration-llm）────────
+  //
+  // 仅当 EPILOGUE == CUBLASLT_EPILOGUE_BIAS 时检查（半精度路径）；全部排在
+  // 既有 23 条检查**之后**执行 —— 枚举顺序 = 检查顺序、数值只追加（契约不破）。
+  // 每条的「已验证」边界证据：SA-0094 报告 §4/§5/§9 + 本批 Phase 0 探针
+  // （~/sa0095/official_probe_results.jsonl）。没验证过的一律转发。
+  kAdmitRejectLayoutTypeHalf,     // 半精度路径：A/B/C/D 非同一半精度类型
+                                  //   （R_16F/R_16BF；混合或 fp32+BIAS → 转发）
+  kAdmitRejectLayoutOrderHalf,    // 半精度路径：任一布局非 COL —— ROW+BIAS 官方
+                                  //   NOT_SUPPORTED（实测 heuristic rc=15），放行
+                                  //   = 我们「算成功」而官方报错 → 静默分歧
+  kAdmitRejectTransHalf,          // 半精度路径：TRANSA/TRANSB != N（差分只验证
+                                  //   过 N；T 组合只有单测覆盖 → 保守转发）
+  kAdmitRejectAlphaBetaHalf,      // 半精度路径：alpha != 1.0f 或 beta != 0.0f
+                                  //   （差分只验证过这一对取值）
+  kAdmitRejectBiasDescReadFailed, // 半精度路径：BIAS_POINTER / BIAS_DATA_TYPE
+                                  //   属性读失败（读不到不猜 → 转发）
+  kAdmitRejectBiasPointerNull,    // 半精度路径：BIAS epilogue 但 bias 指针为空
+                                  //   （官方 matmul 回 INVALID_VALUE(7) 实测）
+  kAdmitRejectBiasDataType,       // 半精度路径：BIAS_DATA_TYPE 既不等于 D 的
+                                  //   类型、也不是默认 -1（未设置；头文件文档
+                                  //   默认 = D 类型，实测未设置与显式同类型
+                                  //   逐位一致）
+
   // 哨兵 = 原因总数（新原因加在这一行**之前**，数值只追加不改动）。
   kAdmitRejectReasonCount,
 };
@@ -110,6 +134,14 @@ inline const char* AdmitRejectReasonName(int reason) {
       "dim_too_large",
       "ld_too_large",
       "launch_no_context",
+      // SA-0095 · 半精度 BIAS 路径专属（与枚举同序追加）。
+      "layout_type_half",
+      "layout_order_half",
+      "trans_half",
+      "alpha_beta_half",
+      "bias_desc_read_failed",
+      "bias_pointer_null",
+      "bias_data_type",
   };
   if (reason < 0 || reason >= kAdmitRejectReasonCount) {
     return "unknown";
