@@ -240,6 +240,30 @@ for d in $(ls -dt "$HOME"/opencuda-build* 2>/dev/null); do
   else
     info "强实现 $T 个（<52 —— 可能是较早的构建目录，或某组还没落地）"
   fi
+  # SA-0091：零 warning 门禁 —— 产物同目录的 build.log（若存在；build.sh 自己会写）。
+  # 背景：SA-0091 查明「CMake 变量名漂移 → 压制死代码」，warning 会**静默**漏进；
+  # 门禁把「构建 0 warning」变成推送前提（14 条既有 warning 已清零，此后不许回潮）。
+  # 陈旧守卫：build.log 早于「最近一次触碰构建相关路径的提交」（CMakeLists/src/include/
+  # scripts/build.sh/tools/forward）时**不评估** —— 在途/并行 Agent 的构建通常来自更早的
+  # HEAD（例如从修复前的 CMake 构建），评估它们 = 误伤；旧日志跳过并说明（不静默）。
+  if [ -f "$d/build.log" ]; then
+    RELEVANT=$(git log -1 --format=%ct -- CMakeLists.txt src include scripts/build.sh tools/forward 2>/dev/null || true)
+    [ -n "$RELEVANT" ] || RELEVANT=0
+    LOGMT=$(stat -c %Y "$d/build.log" 2>/dev/null || echo 0)
+    if [ "$LOGMT" -lt "$RELEVANT" ]; then
+      info "build.log（$d）早于当前构建相关状态 → 不评估（陈旧/并行构建）"
+    else
+      NW=$(grep -cE ': warning:' "$d/build.log" || true)
+      if [ "${NW:-0}" -gt 0 ]; then
+        fail "构建含 $NW 条 warning（零 warning 门禁）：$d/build.log"
+        grep -aE ': warning:' "$d/build.log" | head -3 | sed 's/^/       /'
+      else
+        pass "构建 0 warning（零 warning 门禁）"
+      fi
+    fi
+  else
+    info "产物目录无 build.log（跳过零 warning 门禁）"
+  fi
   break
 done
 [ "$ART_FOUND" -eq 0 ] && info "没找到构建产物（跳过 —— 首次构建前没有产物是正常的）"
