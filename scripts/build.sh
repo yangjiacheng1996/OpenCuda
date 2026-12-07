@@ -44,6 +44,20 @@ BUILD_DIR="${BUILD_DIR:-$HOME/opencuda-build}"
 REAL_DIR="$BUILD_DIR/cuda-real"
 STAGE_DIR="$BUILD_DIR/lib"
 
+# ── 优化级别缺省（SA-0100 CONDITIONAL GO / SA-0101 前置解除，2026-12-08）────────
+# CXXFLAGS env 是 CMake 在 configure 期采纳的**唯一零改动 flag 通道**（SA-0100 §1.2 实测；
+# 本脚本 configure 不带 -DCMAKE_CXX_FLAGS → env 直达）。
+# ⚠️ **勿用 CMAKE_BUILD_TYPE=Release**（默认 -O3 -DNDEBUG ≠ -O2，且 NDEBUG 剥 assert）。
+# 评估数据（SA-0100 报告，七项矩阵全绿）：warning 0（= -O0 基线）；SA-0059
+# cudaMallocManaged 口径无漂移（O0≡O2 全组合×3）；全套件绿（809/0/7 + 69/69·684 +
+# 17/17·207）；数值同一性三重证据；FT -59.8%；decode 0.849×@128tok；体积 -31…-42%。
+# 单测 TU 的 -O1 钉死（per-target）天然不受影响。
+# ⚠️ CMake 缓存语义：旗标变化只对**干净构建目录的 configure** 生效（复用旧构建目录
+# 会保留旧旗标 —— CMake 标准行为；换级别请 rm -rf 构建目录）。
+# 覆盖：`CXXFLAGS=-O0 bash scripts/build.sh`（如做 -O0 对照实验）。
+: "${CXXFLAGS:=-O2}"
+export CXXFLAGS
+
 # ── 产物清单（承载库）────────────────────────────────────────────────────────
 #
 # ⚠️ **从承载清单读**（docs/versions/carriers.toml，共享规范，ADR-007）：
