@@ -1146,7 +1146,6 @@ TEST(RuntimeDefaultStreamVariants, Memcpy2DFromArrayPtdsNormalPath) {
   ASSERT_TRUE(ours != nullptr);
   ASSERT_TRUE(official != nullptr);
 
-  const OfficialHelpers& helpers = Official();
   const size_t array_width = 64;
   const size_t array_height = 16;
   const size_t width = 16;   // 拷贝宽度（字节）
@@ -1186,7 +1185,6 @@ TEST(RuntimeDefaultStreamVariants, Memcpy2DToArrayPtdsNormalPath) {
   ASSERT_TRUE(ours != nullptr);
   ASSERT_TRUE(official != nullptr);
 
-  const OfficialHelpers& helpers = Official();
   const size_t width = 64;
   const size_t height = 4;
   cudaArray_t array_a = MakeByteArray(width, height);
@@ -1219,7 +1217,6 @@ TEST(RuntimeDefaultStreamVariants, Memcpy2DArrayToArrayPtdsNormalPath) {
   ASSERT_TRUE(ours != nullptr);
   ASSERT_TRUE(official != nullptr);
 
-  const OfficialHelpers& helpers = Official();
   const size_t width = 64;
   const size_t height = 4;
   cudaArray_t source = MakeByteArray(width, height);
