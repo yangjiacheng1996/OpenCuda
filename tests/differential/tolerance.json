@@ -176,6 +176,42 @@
         "它的作用是：将来实现自己的 GEMM 后，能一眼看出「数值对但字节不同」。"
       ]
     },
+    "vit_b16_imagenet1k_v1": {
+      "logits": { "rtol": 1.0e-05, "atol": 1.0e-03 },
+      "features": { "rtol": 1.0e-05, "atol": 1.0e-05 },
+      "top1_class": { "exact": true },
+      "top5_prob": { "rtol": 1.0e-03, "atol": 1.0e-04 },
+
+      "artifacts_index": {
+        "logits": "numeric",
+        "features": "numeric",
+        "top1_class": "exact",
+        "top5_prob": "numeric"
+      },
+      "numeric_rule": "abs<=atol+rtol*|reference|  （与 rules.numeric.mode 逐字一致 —— 不另起一套比较规则）",
+      "official_rerun": { "rtol": 0.0, "atol": 0.0, "exact": true },
+      "official_rerun_note": "官方 ↔ 官方 复跑必须逐位一致；上面的容差只用于「官方 ↔ OpenCuda」的跨实现比较（与 resnet50 段同语义）。",
+      "derivation": {
+        "source": "tests/models/vit_b16_imagenet1k_v1.json",
+        "key": "tolerance.derivation",
+        "note": [
+          "E6 规格推导，PM 2026-12-07 抄录入 SSOT：ViT 的数值路径**全部**是 cuBLAS GEMM + cudart 调度、**不经过 cuDNN** → 参与计算的库更少，但 GEMM 累加深度更大（768→3072 MLP）。",
+          "logits：取最宽档位 rtol=1e-05（cublas/Lt 库级档）+ atol=1e-03（memcpy 符号级档），与 ResNet-50 同档。",
+          "features：CLS token（768 维）只经 encoder GEMM + LayerNorm/GELU → 库级档 1e-05/1e-05。",
+          "top5_prob：logits 绝对档经 softmax 后在 p≈0.5 处放大约 2 倍（p(1-p) 因子）→ 放宽一档。",
+          "top1_class：离散结果不设容差（对齐 rules.error_code.mode = exact 口径）。",
+          "SA-0089 实测参考量级（档位缺失期间借用 ResNet 档判定，全 PASS）：本段抄录后 ViT 升级为正式判定。"
+        ]
+      },
+      "entry_shape": {
+        "numeric": "{\"rtol\": <float>, \"atol\": <float>}  → 按 rules.numeric 的规则比较",
+        "exact": "{\"exact\": true} → 逐位/逐字符一致，不设容差（离散结果）"
+      },
+      "note": [
+        "本段由 PM 从 E6 规格 derivation 抄录（2026-12-07，SA-0089 观察-1 决策）；",
+        "run_baseline.py 自动优先采用 models.<id> 段（前向兼容约定，见 resnet50_imagenet1k_v1.note）—— 无需改 E5/E6 的任何代码。"
+      ]
+    },
     "resnet50_imagenet1k_v1": {
       "logits": { "rtol": 1.0e-05, "atol": 1.0e-03 },
       "features": { "rtol": 1.0e-05, "atol": 1.0e-05 },
