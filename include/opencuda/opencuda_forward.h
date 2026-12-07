@@ -160,6 +160,27 @@ void* ResolveSymbolInLibrary(const char* library, const char* symbol_name);
 // coverage.csv 的 calls 列因此有真实来源，而不是手填。
 void RecordCall(const std::string& library, const std::string& symbol, bool forwarded);
 
+// ── 快路径重载（SA-0099 · O2 RecordCall 快路径）─────────────────────────────
+//
+// 为什么需要两个重载：热路径上的调用方（生成的弱桩、转发模板、本地实现的
+// 打点宏）手里拿到的都是**字符串字面量**。旧签名收 `const std::string&` →
+// 每个调用点都要构造 2 个临时 string（符号名超过 SSO 的 15 字符就走堆分配）
+// → SA-0098 §4.4 实测 RecordCall 合计 0.22–0.36µs/次 × ~386k 次/prompt。
+// 新签名直接收 `const char*`：字面量调用点**零 string 构造**（重载决议：
+// 字面量 → `const char*` 是精确匹配，压过用户定义的 `const std::string&`
+// 转换），计数表按符号名 intern（见 forward_counter.cc）→ 热路径只剩
+// 「hash + 开放寻址探测 + 原子加」。
+//
+// 语义与旧重载**逐位一致**（红线 A）：
+//   * 两个重载进**同一张** interned 表（旧重载 = 新重载的 .c_str() 适配）——
+//     同一符号无论走哪个重载都累进同一个计数器，不会出现双条目；
+//   * key 仍然只是符号名（library 首建时记录，与旧表 CounterFor 同语义）；
+//   * symbol 为空串或 nullptr → no-op（旧语义：空串直接返回）。
+//
+// ⚠️ 旧签名**保留不删**：它是对外 ABI 的一部分（既有 .so 消费者 / 单测按
+// std::string 调用），且 std::string 实参的调用点只有它能接。
+void RecordCall(const char* library, const char* symbol, bool forwarded);
+
 // 读某个符号的计数。符号不存在时返回 0。
 uint64_t CallCount(const std::string& symbol);
 

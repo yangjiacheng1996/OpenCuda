@@ -14,13 +14,18 @@ cudaMemcpyAsync / cudaStreamSynchronize / __cudaLaunchKernel 等），
 `cudaGetDeviceProperties` 之类的符号而直接起不来 ——
 「框架不被单个缺失符号阻塞」这条要求就落空了。
 
-所以本脚本为**尚未被本项目实现**的官方公开符号生成**弱符号**转发桩：
+所以本脚本为**尚未被本项目实现**的官方公开符号生成**弱符号**转发桩
+（SA-0099 · O1 后的形态 —— 解析结果缓存进桩私有的 magic static，
+后续调用不再走 Resolve 链）：
 
     extern "C" __attribute__((weak)) cudaError_t cudaGetDeviceProperties(
         struct cudaDeviceProp* prop, int device) {
       using Fn = decltype(&::cudaGetDeviceProperties);
-      return opencuda::forward::ForwardCudart<Fn>(
-          "cudaGetDeviceProperties", prop, device);
+      // 首次调用走完整 Resolve 链；此后 magic static 直接命中。
+      static Fn oc_real = opencuda::forward::ResolveAs<Fn>(
+          "cudaGetDeviceProperties", "libcudart");
+      return opencuda::forward::ForwardCall(
+          "libcudart", "cudaGetDeviceProperties", oc_real, prop, device);
     }
 
 **弱符号（weak）** 是关键：后续 Agent 在 `src/libcudart/` 里写自己的
@@ -590,6 +595,20 @@ def build_forwarder(symbol: str, ret_type: str, params: Sequence,
     → ``decltype(&::cublasGemmEx)`` **二义**，编译失败（实测）。
     改成显式类型后，编译器仍会拿我们的定义去核对官方头文件的声明
     → 签名写错照样编译报错，ABI 保真有保证。
+
+    **SA-0099 · O1 指针缓存**：桩体不再每调用走 ``ForwardCudart`` /
+    ``ForwardCallInLibrary``（每调用 = 完整 Resolve 链：库标识 strcmp 循环 +
+    GetLibrary 锁+map + Resolve 锁+map，SA-0098 §4.4 实测 0.40–1.09µs/次），
+    而是把解析结果缓存进**桩私有的函数级 static**（magic static，线程安全；
+    每桩一份 static —— 缓存按桩隔离，天然不串符号）：
+
+        static Fn oc_real = opencuda::forward::ResolveAs<Fn>("sym", "lib");
+        return opencuda::forward::ForwardCall("lib", "sym", oc_real, args...);
+
+    行为零变化（红线 B）：首次调用的解析路径与旧版完全相同；解析失败
+    （nullptr）同样被缓存 —— 与转发层符号缓存的负缓存语义一致
+    （forward_library.cc），后续调用照旧拿 ForwardFailure 错误码。
+    计数语义不变（红线 A）：``ForwardCall`` 内部照旧 ``RecordCall``。
     """
     signature = build_signature(ret_type, symbol, params)
     if signature is None:
@@ -613,12 +632,14 @@ def build_forwarder(symbol: str, ret_type: str, params: Sequence,
     lines.append("// 签名取自官方公开头文件，只抄声明（净室，AGENTS.md §7.2）。")
     lines.append('extern "C" __attribute__((weak)) %s {' % signature)
     lines.append("  using Fn = %s;" % fn_type)
-    if library_id == "libcudart":
-        lines.append('  return opencuda::forward::ForwardCudart<Fn>("%s"%s);'
-                     % (symbol, (", " + arg_names) if arg_names else ""))
-    else:
-        lines.append('  return opencuda::forward::ForwardCallInLibrary<Fn>("%s", "%s"%s);'
-                     % (library_id, symbol, (", " + arg_names) if arg_names else ""))
+    # SA-0099 · O1 指针缓存：首次调用走完整 Resolve 链，此后 magic static
+    # 直接命中（线程安全初始化；负结果同样缓存 —— 与转发层符号缓存语义一致，
+    # 见 forward_library.cc 的负缓存注释）。计数照旧在 ForwardCall 内打点。
+    lines.append("  // SA-0099 · O1：指针缓存（magic static，每桩一份，线程安全）。")
+    lines.append('  static Fn oc_real = opencuda::forward::ResolveAs<Fn>("%s", "%s");'
+                 % (symbol, library_id))
+    lines.append('  return opencuda::forward::ForwardCall("%s", "%s", oc_real%s);'
+                 % (library_id, symbol, (", " + arg_names) if arg_names else ""))
     lines.append("}")
     return "\n".join(lines)
 

@@ -97,12 +97,15 @@
 //       return OPENCUDA_FORWARD_CUDA(cudaGetDevice, device);
 //     }
 //
-// 展开后大致是：
+// 展开后大致是（SA-0099 · O1 后：解析结果缓存进展开点私有的 static）：
 //
-//     using oc_fn_t = decltype(&::cudaGetDevice);
-//     oc_fn_t oc_real = opencuda::forward::ResolveAs<oc_fn_t>("cudaGetDevice");
-//     return opencuda::forward::ForwardCall("libcudart", "cudaGetDevice",
-//                                           oc_real, device);
+//     return [&]() {
+//       static auto oc_real =
+//           opencuda::forward::ResolveAs<decltype(&::cudaGetDevice)>(
+//               "cudaGetDevice", "libcudart");
+//       return opencuda::forward::ForwardCall("libcudart", "cudaGetDevice",
+//                                             oc_real, device);
+//     }();
 //
 // 为什么用宏而不是让 Agent 直接写上面三行：
 //   * 宏保证「符号名字符串」与「实际转发的函数」**不会写错**（一个写错就是
@@ -114,8 +117,34 @@
 //
 // 返回值：官方错误码原样透传。转发失败（库没准备好 / 符号不存在）时返回
 // cudaErrorSymbolNotFound(500)，**绝不**返回 cudaSuccess。
+//
+// ── SA-0099 · O1：指针缓存（magic static）──────────────────────────────────
+//
+// 旧展开是 `ForwardCudart<...>(#sym, args...)` —— **每次调用**都走完整
+// Resolve 链（库标识 strcmp 循环 + GetLibrary 锁+map + Resolve 锁+map），
+// SA-0098 §4.4 实测 0.40–1.09µs/次 × 数十万次/prompt = 回退主体。
+// 新展开把解析结果缓存进**立即调用 lambda 的函数级 static**：
+//
+//   * 每个宏展开点 = 唯一的闭包类型 = 唯一一份 static —— 同名宏在多处
+//     展开也互不串用（缓存按**展开点**隔离，不按类型 —— 不同符号可以
+//     共享同一 Fn 类型，如 _ptsz/_ptds 变体，按类型缓存会串指针）；
+//   * magic static 的线程安全初始化由编译器保证（torch 多线程会调）；
+//   * 解析失败（nullptr）同样被缓存 —— 与转发层符号缓存的**负缓存**语义
+//     一致（forward_library.cc：找不到的符号记 nullptr，不再重复 dlsym），
+//     后续调用照旧拿到 ForwardFailure 错误码，行为不变；
+//   * 指针稳定性：改名副本库加载一次、进程内不 dlclose → 解析结果终身有效。
+//
+// 为什么用立即调用 lambda（IIFE）而不是普通 static：宏展开在**表达式**位置
+// （`return MACRO(...)`），表达式里不能声明 static —— IIFE 把 static 藏进
+// lambda 体，调用点语法不变。`[&]` 捕获实参里引用的局部变量（IIFE 立即
+// 执行，引用捕获安全）。
 #define OPENCUDA_FORWARD_CUDA(sym, ...)                                         \
-  ::opencuda::forward::ForwardCudart<decltype(&::sym)>(#sym, __VA_ARGS__)
+  [&]() {                                                                       \
+    static auto oc_real =                                                       \
+        ::opencuda::forward::ResolveAs<decltype(&::sym)>(#sym, "libcudart");    \
+    return ::opencuda::forward::ForwardCall("libcudart", #sym, oc_real,         \
+                                            __VA_ARGS__);                       \
+  }()
 
 // ── 变体：**无参**函数 ───────────────────────────────────────────────────────
 //
@@ -130,28 +159,48 @@
 //
 // 放在这里而不是让每个 Agent 在自己的文件里定义 —— 那会造成**同名宏重复定义**
 //（device 组曾在两个文件里各写一份），且下一个实现无参符号的 Agent 还要再踩一次。
+//
+// SA-0099 · O1：与 OPENCUDA_FORWARD_CUDA 同款指针缓存（见那里的说明），
+// 只是没有 `__VA_ARGS__`（无参 → 无尾逗号问题）。
 #define OPENCUDA_FORWARD_CUDA_NOARG(sym)                                        \
-  ::opencuda::forward::ForwardCudart<decltype(&::sym)>(#sym)
+  [&]() {                                                                       \
+    static auto oc_real =                                                       \
+        ::opencuda::forward::ResolveAs<decltype(&::sym)>(#sym, "libcudart");    \
+    return ::opencuda::forward::ForwardCall("libcudart", #sym, oc_real);        \
+  }()
 
 // ── 变体：转发到非 libcudart 的库（cuBLAS / cuDNN 等，M2/M3 用）───────────────
 //
 //     extern "C" cublasStatus_t cublasSgemm(...) {
 //       return OPENCUDA_FORWARD_LIBRARY("cublas", cublasSgemm, ...);
 //     }
+//
+// SA-0099 · O1：与 OPENCUDA_FORWARD_CUDA 同款指针缓存（magic static 按展开点
+// 隔离；`library` 是字符串字面量实参，同一展开点恒定 → 缓存安全）。
 #define OPENCUDA_FORWARD_LIBRARY(library, sym, ...)                            \
-  ::opencuda::forward::ForwardCallInLibrary<decltype(&::sym)>(                 \
-      library, #sym, __VA_ARGS__)
+  [&]() {                                                                       \
+    static auto oc_real =                                                       \
+        ::opencuda::forward::ResolveAs<decltype(&::sym)>(#sym, library);        \
+    return ::opencuda::forward::ForwardCall(library, #sym, oc_real,             \
+                                            __VA_ARGS__);                       \
+  }()
 
 // ── 变体：需要自己拿函数指针时（要在多个地方复用同一实现）─────────────────────
 //
 //     using cudaGetDevice_t = decltype(&::cudaGetDevice);
 //     cudaGetDevice_t real = OPENCUDA_RESOLVE_CUDA(cudaGetDevice);
+//
+// ⚠️ 这个宏**不缓存**（SA-0099 · O1 只覆盖 FORWARD 三个宏）：它把裸指针交给
+// 调用方复用 —— 调用方自己决定缓存策略（存成员 / static）。需要「转发 + 缓存」
+// 一体时用 OPENCUDA_FORWARD_CUDA*。
 #define OPENCUDA_RESOLVE_CUDA(sym)                                             \
   ::opencuda::forward::ResolveAs<decltype(&::sym)>(#sym, "libcudart")
 
 // ── 本地实现路径的打点 ───────────────────────────────────────────────────────
 //
 // 计数口径见 AGENTS.md §6.2「转发层即探针」。
+// SA-0099 · O2：`#sym` 是字符串字面量 → 绑定 RecordCall 的 `const char*`
+// 快路径重载（零 string 构造），语义不变。
 #define OPENCUDA_RECORD_LOCAL(sym)                                              \
   ::opencuda::forward::RecordCall("libcudart", #sym, /*forwarded=*/false)
 
