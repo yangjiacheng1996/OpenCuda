@@ -239,7 +239,7 @@ python3 tests/differential/lib/replace_libs.py verify  --backup $BAK
 | **自主边界** | **LLM 的全部 GEMM 面由我们算**：带 bias FC（q/k/v，cublasLt 面 local=20496/20496，SA-0095）+ **无 bias GEMM（o_proj / MLP gate·up·down / lm_head —— FLOPs 大头，cublasGemmEx 面 local=27572/27572=100%，SA-0097）**。attention flash / LayerNorm / softmax 等 = torch 原生 aten 内核，从不经替换层（范围外，W50 §7.10） |
 | 覆盖 | 四承载库 **missing=0**（1594 个官方导出全有兜底）；**T=439（27.5%）**；W=1155（含 148 名称级桩） |
 | LLM 数值 | Qwen2.5-1.5B fp16 贪心 seed=0：**token 9/10 与官方一致**（SA-0097 状态；唯一漂移 p06 step7 = 1-ulp margin close-call，全场 80 步唯一、同义级、完整归因 —— 非结构 bug；SA-0096 状态曾 10/10，本批累加序变化又翻回，机制已定性）。logits 在正式档内（max_abs 8.2e-2 < atol=1e-1；相对 ~1e-3–4e-3 = fp16 ulp 级 × 28 层累积 —— **设计内**，§7.3 不追求 bitwise；档 = `tolerance.json models.llm_greedy_inference_fp16`） |
-| LLM 性能 | ⚠️ **如实记录的回退**（SA-0097 同会话实测）：decode 比官方栈慢 **~1.67×**、prefill 慢 **~2.47×**。prefill 可归因（我们 WMMA 是「正确性优先」选型，SA-0094 §3）；decode 疑似每调用 CPU 路径成本（需 profiler 定位）。**SA-0098 = profiler 归因批**（先定位再优化，不基于推断）。自主性目标已达成，延迟是「记录不验收」项 |
+| LLM 性能 | ⚠️ **如实记录的回退 + 归因已完成**（SA-0098 profiler 批）：decode 比官方栈慢 **~1.6×**、prefill **~2.1×**（同会话）。**主因 = 转发层栈基线**（RecordCall+Resolve 每调用成本 × 真实 ~386k 调用/prompt，实测 284–306ms/prompt 占 80–82%）—— **与 GEMM 本地化无关**（对照实验：全转发仍 +347ms、全本地 vs 全转发在噪声带内 → 本地化中性）；prefill = 栈基线 +18.4 + WMMA +13.5（tile 选型，SA-0094 §3 已知取舍）。**SA-0099 = 转发层优化批**（弱桩指针缓存 + RecordCall 快路径，预期收回 decode 回退 ~70–80% → 残余 ~1.1–1.2×）。自主性目标已达成，延迟是「记录不验收」项 |
 | bf16 | 路由有单测+GemmEx 直探背书（80/80 档位内含 bf16 40 跑），但 LLM 实跑是 fp16（bf16 计数 = 0 是预期，不是缺陷） |
 | 已知慢点 | m=1 ROW 中小形状比官方慢 2.3–4.4×（**不在运行时路径**，记录在案） |
 
@@ -255,7 +255,7 @@ python3 tests/differential/lib/replace_libs.py verify  --backup $BAK
 | 钩子差值 = 0 | LLM 没走到本地内核 → 查替换是否生效 / 查 `reject_summary`（准入拒绝原因：Lt 侧 `opencuda_cublaslt_admit_*`、cublas 侧 `opencuda_cublas_gemmex_admit_*`）/ 查模型 dtype（须 fp16） |
 | GPU 排队 | `flock /tmp/opencuda-gpu.lock`（有 Agent 在跑时正常；纯手动跑时锁应空闲） |
 | 权重下载失败 | hf-mirror 429 → 换 ModelScope（SA-0093 先例） |
-| decode 慢得离谱 | 已知状态见 §10（当前 ~1.67× 是**如实记录的回退**，SA-0098 profiler 批归因中）；若比该基线再差一个量级 → 查两面钩子差值（=0 说明没走本地路径）+ `reject_summary` |
+| decode 慢得离谱 | 已知状态见 §10（~1.6× = 转发层栈基线，SA-0098 归因、SA-0099 优化中）；若比该基线再差一个量级 → 查两面钩子差值（=0 说明没走本地路径）+ `reject_summary` |
 
 ---
 
