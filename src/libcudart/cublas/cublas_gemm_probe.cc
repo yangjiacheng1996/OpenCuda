@@ -29,9 +29,39 @@
 
 #include <cstdint>
 
+#include "kernels/gemm_half_launcher.h"
 #include "kernels/gemm_launcher.h"
 
 // 产物侧的观测入口：本地路径实际启动过多少次内核。
 extern "C" uint64_t opencuda_cublas_gemm_fp32_launch_count(void) {
   return opencuda::kernels::GemmFp32LaunchCount();
+}
+
+// ── SA-0097：半精度（fp16/bf16）本地路径的启动计数钩子 ────────────────────────
+//
+// cublasGemmEx 的强定义（cublas_gemm_ex.cc）把 torch 无 bias 的 fp16/bf16 GEMM
+// 准入到 LaunchGemmHalf/Bf16。这三个钩子读**本产物内**的启动器计数
+// （libcublas 链着自己的一份内核副本，carriers kernels=ON），让 LLM 复跑能归因
+// 「无 bias GEMM 真的由我们算了」的次数。
+//
+// ⚠️ 命名必须带 cublas_ 中缀（carriers.toml 的 libcublas hook_patterns =
+//    ["opencuda_cublas_*"] 已覆盖导出，无需改清单）；且**不得**与 cublasLt 侧的
+//    通用名 opencuda_gemm_half_launch_count / opencuda_gemm_bf16_launch_count /
+//    opencuda_gemm_half_gemv_count（gemm_half_launcher.cc 定义、libcublasLt 产物
+//    导出）重名 —— 两个产物的导出集两两不相交是硬约束（build.sh 体检判 FAIL）。
+//    nm 实证：libcublasLt.so.13 导出通用名，libcublas.so.13 导出 cublas_ 中缀名。
+
+// fp16 本地路径启动计数（LaunchGemmHalf，含 SA-0096 的 GEMV 专用路径）。
+extern "C" uint64_t opencuda_cublas_gemm_half_launch_count(void) {
+  return opencuda::kernels::GemmHalfLaunchCount();
+}
+
+// bf16 本地路径启动计数（LaunchGemmBf16，含 GEMV 专用路径）。
+extern "C" uint64_t opencuda_cublas_gemm_bf16_launch_count(void) {
+  return opencuda::kernels::GemmBf16LaunchCount();
+}
+
+// GEMV 专用路径（m==1 或 n==1）的启动计数（fp16+bf16 合计，SA-0096）。
+extern "C" uint64_t opencuda_cublas_gemm_half_gemv_count(void) {
+  return opencuda::kernels::GemmHalfGemvCount();
 }
