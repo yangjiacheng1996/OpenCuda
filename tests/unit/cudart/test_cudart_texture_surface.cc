@@ -431,7 +431,9 @@ TEST(TextureSurface, CreateReadbackArrayGeometries) {
     EXPECT_EQ(static_cast<int>(p.get_tex_tex(&ptex, pt)), 0);
     EXPECT_EQ(static_cast<int>(o.get_tex_tex(&otex, ot)), 0);
     EXPECT_TRUE(TexDescEq(ptex, otex));  // 跨侧逐字段（除 borderColor）
-    EXPECT_EQ(static_cast<int>(ptex.maxAnisotropy), 1u);
+    // 与左侧 static_cast<int> 同型比较（原 1u 触发 -Wsign-compare，SA-0091；
+    // 等值语义不变：int==1u 与 int==1 同真同假）。
+    EXPECT_EQ(static_cast<int>(ptex.maxAnisotropy), 1);
     p.destroy_tex(pt);
     o.destroy_tex(ot);
     (void)name;
@@ -821,8 +823,9 @@ TEST(TextureSurface, CreateErrorPaths) {
   lin_size0.res.linear.sizeInBytes = 0;  // 实测 0（收）
   cudaResourceDesc lin_ptrnull = lin_res;
   lin_ptrnull.res.linear.devPtr = nullptr;  // 实测 1
-  cudaResourceViewDesc bad_view{};
-  bad_view.format = static_cast<cudaResourceViewFormat>(0x23);
+  // （SA-0091：此处原有 `bad_view` 声明 + format 赋值两行 —— 死代码：
+  //  下方 viewfmt23 用例在循环内自建 `bv`（同值 0x23），从不读 bad_view
+  //  → -Wunused-but-set-variable。删除零语义影响。）
 
   cudaTextureDesc texd_addr4 = texd;
   texd_addr4.addressMode[0] = static_cast<cudaTextureAddressMode>(4);  // 实测 1

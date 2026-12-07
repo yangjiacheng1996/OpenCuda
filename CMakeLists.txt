@@ -685,14 +685,33 @@ if(OPENCUDA_MODE STREQUAL "ours")
   endforeach()
 
   # 生成桩里有些官方 API 已废弃：定义它们会触发 deprecation 警告，与本项目无关。
-  if(OPENCUDA_GENERATED_SOURCES)
-    set_source_files_properties(${OPENCUDA_GENERATED_SOURCES}
+  #
+  # ⚠️ SA-0091 机制查明（旧版本段为何从未生效 —— 8 条 cudaGL* 警告漏进的根因）：
+  #   上面的生成循环把生成文件追加到**按承载**的变量
+  #   `OPENCUDA_GENERATED_SOURCES_<CARRIER>`（如 `_CUDART` / `_CUBLAS` / …），
+  #   而旧版本段检查的是 `OPENCUDA_GENERATED_SOURCES` /
+  #   `OPENCUDA_GENERATED_CUDNN_SOURCES` 这类**无后缀**变量 —— 它们只在文件
+  #   开头被 set 成空串，之后**没有任何代码向其追加** → `if()` 永假 →
+  #   `set_source_files_properties` 从未执行（属性是死代码）。
+  #   修法：把所有承载的生成桩收进一个列表再统一施加属性（一次盖全四个承载，
+  #   不再依赖任何单个变量名）。
+  set(OPENCUDA_ALL_GENERATED_SOURCES "")
+  foreach(_c IN LISTS OPENCUDA_CARRIER_NAMES)
+    string(TOUPPER "${_c}" _K0)
+    list(APPEND OPENCUDA_ALL_GENERATED_SOURCES ${OPENCUDA_GENERATED_SOURCES_${_K0}})
+  endforeach()
+  if(OPENCUDA_ALL_GENERATED_SOURCES)
+    set_source_files_properties(${OPENCUDA_ALL_GENERATED_SOURCES}
       PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
   endif()
-  if(OPENCUDA_GENERATED_CUDNN_SOURCES)
-    set_source_files_properties(${OPENCUDA_GENERATED_CUDNN_SOURCES}
-      PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
-  endif()
+
+  # SA-0091：async_ptsz_peer.cc **必须**引用 CUDA 13.0 头文件中标弃用的
+  # cudaMemcpyToArrayAsync / cudaMemcpyFromArrayAsync（static_assert ABI 校验 +
+  # 取地址转发 —— 承载面含必须转发的弃用 API，SA-0043 A 组）→ deprecation
+  # 警告是伴生噪音，与生成桩同性质 → per-file 压制；实现文件本身零改动。
+  set_source_files_properties(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/memory/async_ptsz_peer.cc"
+    PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
 
   install(DIRECTORY include/opencuda DESTINATION include)
 elseif(OPENCUDA_MODE STREQUAL "official")
