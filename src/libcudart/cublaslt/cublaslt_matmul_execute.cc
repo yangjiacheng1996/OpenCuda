@@ -87,12 +87,80 @@
 #include <cuda.h>   // 只取 CUresult 枚举（不调用任何驱动函数）
 
 #include <cstdint>
+#include <mutex>
+#include <string>
 
 #include "forward/forward_dispatch.h"
 #include "kernels/gemm_launcher.h"
+#include "libcudart/cublaslt/cublaslt_admit_stats.h"
 #include "opencuda/opencuda_forward_template.h"
 
 namespace {
+
+// ── 准入拒绝的 per-reason 计数（SA-0092 · 纯观测，零行为变化）────────────────
+//
+// 动机：SA-0089 观察-4 —— 「自研 GEMM 为什么没被旗舰模型走到」只能推断为
+// 准入转发，无法定位是哪条判据拒的。这里给每条判据一个计数器：
+// **拒绝即对应计数 +1，放行不计**；准入通过另计 local_count（分母）。
+//
+// 形态与 cudnn 的 ConvStats（cudnn_backend_execute.cc）一致：堆上单例 +
+// 互斥量（避免静态析构顺序问题；多线程框架下不撕裂计数）。
+// 摘要字符串每次计数后重建（拒绝是低频事件，成本可忽略）。
+struct AdmitStats {
+  std::mutex mutex;
+  unsigned long long reject[opencuda::cublaslt::kAdmitRejectReasonCount] = {};
+  unsigned long long local = 0;  // 准入通过、进入本地启动路径的次数
+  std::string summary;           // 「name=count;...;local=N」一行摘要（缓存）
+};
+
+AdmitStats& AdmitStatsRef() {
+  static AdmitStats* stats = new AdmitStats();
+  return *stats;
+}
+
+// 重建摘要（调用方必须持锁）。
+void RebuildAdmitSummaryLocked(AdmitStats* stats) {
+  std::string out;
+  for (int reason = 0; reason < opencuda::cublaslt::kAdmitRejectReasonCount;
+       ++reason) {
+    if (reason > 0) {
+      out += ';';
+    }
+    out += opencuda::cublaslt::AdmitRejectReasonName(reason);
+    out += '=';
+    out += std::to_string(stats->reject[reason]);
+  }
+  out += ";local=";
+  out += std::to_string(stats->local);
+  stats->summary = std::move(out);
+}
+
+// 记一次准入拒绝（reason 越界则丢弃 —— 防御，正常路径不会越界）。
+// 任何异常都不许影响 cublasLtMatmul 的行为。
+void NoteAdmitReject(int reason) {
+  if (reason < 0 || reason >= opencuda::cublaslt::kAdmitRejectReasonCount) {
+    return;
+  }
+  try {
+    AdmitStats& stats = AdmitStatsRef();
+    std::lock_guard<std::mutex> lock(stats.mutex);
+    ++stats.reject[reason];
+    RebuildAdmitSummaryLocked(&stats);
+  } catch (...) {
+  }
+}
+
+// 记一次准入通过（进入本地启动路径；之后启动成不成就绪由 gemm 的
+// launch 计数与 launch_no_context 计数回答）。任何异常都不许影响行为。
+void NoteAdmitLocal() {
+  try {
+    AdmitStats& stats = AdmitStatsRef();
+    std::lock_guard<std::mutex> lock(stats.mutex);
+    ++stats.local;
+    RebuildAdmitSummaryLocked(&stats);
+  } catch (...) {
+  }
+}
 
 // 官方的两个公开 getter（**不解引用**官方的不透明结构体 —— §7.2 红线）。
 //
@@ -211,14 +279,20 @@ bool ReadLayout(cublasLtMatrixLayout_t layout, LayoutInfo* out) {
 }
 
 // 布局的主序是否被支持、类型是否是 fp32、批次数是否是 1。
-bool LayoutIsSupported(const LayoutInfo& layout) {
+//
+// reject：失败时写入具体判据（SA-0092 · 纯观测）。判定本身一字未改 ——
+// 三个检查的先后与返回值和加 reject 之前完全一致。
+bool LayoutIsSupported(const LayoutInfo& layout, int* reject) {
   if (layout.type != CUDA_R_32F) {
+    if (reject != nullptr) *reject = opencuda::cublaslt::kAdmitRejectLayoutType;
     return false;
   }
   if (layout.order != CUBLASLT_ORDER_COL && layout.order != CUBLASLT_ORDER_ROW) {
+    if (reject != nullptr) *reject = opencuda::cublaslt::kAdmitRejectLayoutOrder;
     return false;
   }
   if (layout.batch_count != 1) {
+    if (reject != nullptr) *reject = opencuda::cublaslt::kAdmitRejectBatchCount;
     return false;
   }
   return true;
@@ -241,6 +315,10 @@ bool LeadingDimensionIsValid(const LayoutInfo& layout) {
 // 准入判断 + 组装本地 GEMM 描述。
 //
 // 返回 false → **转发放行**（官方自己处理那些输入）。
+//
+// reject：首个拒绝原因的出参（SA-0092 · 纯观测）—— 每个 return false 都先
+// 把对应原因写进去，调用方据此记 per-reason 计数。**判定本身一字未改**：
+// reject 只是「为什么拒」的旁观记录，不影响任何分支的走向。
 bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
                           cublasLtMatmulDesc_t computeDesc, const void* alpha,
                           const void* a_ptr, cublasLtMatrixLayout_t a_desc,
@@ -248,20 +326,29 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
                           const void* beta, const void* c_ptr,
                           cublasLtMatrixLayout_t c_desc, void* d_ptr,
                           cublasLtMatrixLayout_t d_desc,
-                          opencuda::kernels::GemmProblem* problem) {
+                          opencuda::kernels::GemmProblem* problem,
+                          int* reject) {
+  // 记录首个拒绝原因（与判定短路语义一致：一次调用最多一个原因）。
+  auto reject_with = [reject](int reason) {
+    if (reject != nullptr) {
+      *reject = reason;
+    }
+    return false;
+  };
+
   // 官方对 NULL handle 返回 NOT_INITIALIZED(1) 且不崩 → 交给官方。
   if (lightHandle == nullptr) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectNullHandle);
   }
   // 官方在 desc / 布局为 NULL 时会段错误 → **绝不能**解引用 → 交给官方。
   if (computeDesc == nullptr || a_desc == nullptr || b_desc == nullptr ||
       c_desc == nullptr || d_desc == nullptr) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectNullDesc);
   }
   // 指针为空 → 官方自己处理（可能是段错误，也可能是错误码）。
   if (alpha == nullptr || beta == nullptr || a_ptr == nullptr || b_ptr == nullptr ||
       c_ptr == nullptr || d_ptr == nullptr) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectNullPointer);
   }
 
   // ── 描述符属性 ───────────────────────────────────────────────────────────
@@ -272,48 +359,51 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
   int32_t trans_b = 0;
   int32_t trans_c = 0;
   uint32_t epilogue = 0;
+  // 七个属性任一读不到 → 不猜 → 转发（§11.4）。读失败归为一个原因类
+  // （desc_read_failed）：「读不到」与「值不满足判据」是两件事，后者各有
+  // 专属原因（下面逐个判）。
   if (!ReadDescInt32(computeDesc, CUBLASLT_MATMUL_DESC_COMPUTE_TYPE, &compute_type)) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectDescReadFailed);
   }
   if (!ReadDescInt32(computeDesc, CUBLASLT_MATMUL_DESC_SCALE_TYPE, &scale_type)) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectDescReadFailed);
   }
   if (!ReadDescInt32(computeDesc, CUBLASLT_MATMUL_DESC_POINTER_MODE, &pointer_mode)) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectDescReadFailed);
   }
   if (!ReadDescInt32(computeDesc, CUBLASLT_MATMUL_DESC_TRANSA, &trans_a)) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectDescReadFailed);
   }
   if (!ReadDescInt32(computeDesc, CUBLASLT_MATMUL_DESC_TRANSB, &trans_b)) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectDescReadFailed);
   }
   if (!ReadDescInt32(computeDesc, CUBLASLT_MATMUL_DESC_TRANSC, &trans_c)) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectDescReadFailed);
   }
   if (!ReadDescUint32(computeDesc, CUBLASLT_MATMUL_DESC_EPILOGUE, &epilogue)) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectDescReadFailed);
   }
 
   if (compute_type != CUBLAS_COMPUTE_32F) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectComputeType);
   }
   if (scale_type != CUDA_R_32F) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectScaleType);
   }
   if (pointer_mode != CUBLASLT_POINTER_MODE_HOST) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectPointerMode);
   }
   if (epilogue != CUBLASLT_EPILOGUE_DEFAULT) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectEpilogue);
   }
   if (trans_a != CUBLAS_OP_N && trans_a != CUBLAS_OP_T) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectTransA);
   }
   if (trans_b != CUBLAS_OP_N && trans_b != CUBLAS_OP_T) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectTransB);
   }
   if (trans_c != CUBLAS_OP_N) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectTransC);
   }
 
   // ── 布局属性 ─────────────────────────────────────────────────────────────
@@ -323,15 +413,22 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
   LayoutInfo layout_d;
   if (!ReadLayout(a_desc, &layout_a) || !ReadLayout(b_desc, &layout_b) ||
       !ReadLayout(c_desc, &layout_c) || !ReadLayout(d_desc, &layout_d)) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectLayoutReadFailed);
   }
-  if (!LayoutIsSupported(layout_a) || !LayoutIsSupported(layout_b) ||
-      !LayoutIsSupported(layout_c) || !LayoutIsSupported(layout_d)) {
-    return false;
+  // ⚠️ 下面两个循环与原来的「四个 || 连写」**求值顺序完全一致**
+  //（a→b→c→d，每个布局先查 type 再查 order 再查 batch，全部布局的
+  //  type/order/batch 都过了才查 LD）—— 改成循环只为把失败判据写进
+  //  reject（观测），判定行为零变化。
+  const LayoutInfo* layouts[4] = {&layout_a, &layout_b, &layout_c, &layout_d};
+  for (const LayoutInfo* layout : layouts) {
+    if (!LayoutIsSupported(*layout, reject)) {
+      return false;
+    }
   }
-  if (!LeadingDimensionIsValid(layout_a) || !LeadingDimensionIsValid(layout_b) ||
-      !LeadingDimensionIsValid(layout_c) || !LeadingDimensionIsValid(layout_d)) {
-    return false;
+  for (const LayoutInfo* layout : layouts) {
+    if (!LeadingDimensionIsValid(*layout)) {
+      return reject_with(opencuda::cublaslt::kAdmitRejectLeadingDim);
+    }
   }
 
   // ── 形状 ─────────────────────────────────────────────────────────────────
@@ -343,34 +440,34 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
   const int64_t m = layout_d.rows;
   const int64_t n = layout_d.cols;
   if (m <= 0 || n <= 0) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectShapeMN);
   }
   int64_t k = 0;
   if (trans_a == CUBLAS_OP_N) {
     if (layout_a.rows != m) {
-      return false;
+      return reject_with(opencuda::cublaslt::kAdmitRejectShapeA);
     }
     k = layout_a.cols;
   } else {
     if (layout_a.cols != m) {
-      return false;
+      return reject_with(opencuda::cublaslt::kAdmitRejectShapeA);
     }
     k = layout_a.rows;
   }
   if (k <= 0) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectShapeK);
   }
   if (trans_b == CUBLAS_OP_N) {
     if (layout_b.rows != k || layout_b.cols != n) {
-      return false;
+      return reject_with(opencuda::cublaslt::kAdmitRejectShapeB);
     }
   } else {
     if (layout_b.rows != n || layout_b.cols != k) {
-      return false;
+      return reject_with(opencuda::cublaslt::kAdmitRejectShapeB);
     }
   }
   if (layout_c.rows != m || layout_c.cols != n) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectShapeC);
   }
 
   // ── 尺寸上限 ─────────────────────────────────────────────────────────────
@@ -378,11 +475,11 @@ bool TryBuildLocalProblem(cublasLtHandle_t lightHandle,
   // 内核参数是 int32 → 超过 INT32_MAX 就转发放行（官方自己会报错）。
   constexpr int64_t kMaxDimension = 2147483647;
   if (m > kMaxDimension || n > kMaxDimension || k > kMaxDimension) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectDimTooLarge);
   }
   if (layout_a.ld > kMaxDimension || layout_b.ld > kMaxDimension ||
       layout_c.ld > kMaxDimension || layout_d.ld > kMaxDimension) {
-    return false;
+    return reject_with(opencuda::cublaslt::kAdmitRejectLdTooLarge);
   }
 
   // ── 组装 ─────────────────────────────────────────────────────────────────
@@ -429,6 +526,52 @@ cublasStatus_t MapDriverErrorToCublasStatus(int driver_error) {
 
 }  // namespace
 
+// ── 对外观测钩子（SA-0092 · opencuda_ 前缀 → 被版本脚本导出；零行为变化）──────
+//
+// 契约与 cudnn 的观测钩子一致：**只读计数，绝不影响 cublasLtMatmul 的
+// 准入判定、转发行为与返回值**；计数是进程内累计值。
+// 用途：SA-0093（准入扩展批）要回答「旗舰模型的 FC 形状到底被哪条判据拒了」
+// —— 拒绝计数 + 摘要把这个问题从猜测变成数据（SA-0089 观察-4）。
+
+// 某个准入拒绝原因的累计次数。reason 取 cublaslt_admit_stats.h 的枚举值；
+// 越界（负数或 >= kAdmitRejectReasonCount）返回 0。
+extern "C" unsigned long long opencuda_cublaslt_admit_reject_count(int reason) {
+  if (reason < 0 || reason >= opencuda::cublaslt::kAdmitRejectReasonCount) {
+    return 0;
+  }
+  AdmitStats& stats = AdmitStatsRef();
+  std::lock_guard<std::mutex> lock(stats.mutex);
+  return stats.reject[reason];
+}
+
+// 准入**通过**（进入本地启动路径）的累计次数 —— 拒绝计数的分母。
+extern "C" unsigned long long opencuda_cublaslt_admit_local_count(void) {
+  AdmitStats& stats = AdmitStatsRef();
+  std::lock_guard<std::mutex> lock(stats.mutex);
+  return stats.local;
+}
+
+// 一行摘要（「name=count;...;name=count;local=N」，全部原因按枚举顺序）。
+// 返回内部缓冲的指针：调用方**不得**保存，也**不得**跨线程使用 ——
+// 它是观测用途，下一次计数会覆盖它（与 cudnn 的 last_reason 同契约）。
+extern "C" const char* opencuda_cublaslt_admit_reject_summary(void) {
+  AdmitStats& stats = AdmitStatsRef();
+  std::lock_guard<std::mutex> lock(stats.mutex);
+  return stats.summary.c_str();
+}
+
+// 清空全部准入计数与摘要（单测/差分每个用例开始前调用，保证互不干扰）。
+extern "C" void opencuda_cublaslt_admit_reset_stats(void) {
+  AdmitStats& stats = AdmitStatsRef();
+  std::lock_guard<std::mutex> lock(stats.mutex);
+  for (int reason = 0; reason < opencuda::cublaslt::kAdmitRejectReasonCount;
+       ++reason) {
+    stats.reject[reason] = 0;
+  }
+  stats.local = 0;
+  stats.summary.clear();
+}
+
 // 执行一次矩阵乘：D = alpha * op(A) * op(B) + beta * C。
 //
 // 分派顺序：
@@ -440,8 +583,13 @@ cublasStatus_t MapDriverErrorToCublasStatus(int driver_error) {
 // ⚠️ 签名写在一行里（gen_forwarders.py 的自动扫描要认出它是「已实现的强定义」）。
 extern "C" cublasStatus_t cublasLtMatmul(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t computeDesc, const void* alpha, const void* A, cublasLtMatrixLayout_t Adesc, const void* B, cublasLtMatrixLayout_t Bdesc, const void* beta, const void* C, cublasLtMatrixLayout_t Cdesc, void* D, cublasLtMatrixLayout_t Ddesc, const cublasLtMatmulAlgo_t* algo, void* workspace, size_t workspaceSizeInBytes, cudaStream_t stream) {
   opencuda::kernels::GemmProblem problem;
+  // SA-0092 · 纯观测：记下首个拒绝原因（判定本身零变化）。
+  int reject = opencuda::cublaslt::kAdmitRejectNone;
   if (TryBuildLocalProblem(lightHandle, computeDesc, alpha, A, Adesc, B, Bdesc,
-                            beta, C, Cdesc, D, Ddesc, &problem)) {
+                            beta, C, Cdesc, D, Ddesc, &problem, &reject)) {
+    // 准入通过（计入分母）；之后启动成不成就绪由 gemm 的 launch 计数与
+    // launch_no_context 计数回答。
+    NoteAdmitLocal();
     problem.stream = reinterpret_cast<void*>(stream);
     const int rc = opencuda::kernels::LaunchGemmFp32(problem);
     if (rc == 0) {
@@ -454,7 +602,11 @@ extern "C" cublasStatus_t cublasLtMatmul(cublasLtHandle_t lightHandle, cublasLtM
       opencuda::forward::RecordCall("cublasLt", "cublasLtMatmul", /*forwarded=*/false);
       return MapDriverErrorToCublasStatus(rc);
     }
-    // 没有当前上下文 → 转发放行。
+    // 没有当前上下文 → 转发放行。这不是准入拒绝（准入已过），但同为
+    // 「没走本地路径」的静默分支 → 单独计数，归因才完整（SA-0092）。
+    NoteAdmitReject(opencuda::cublaslt::kAdmitRejectLaunchNoContext);
+  } else if (reject != opencuda::cublaslt::kAdmitRejectNone) {
+    NoteAdmitReject(reject);
   }
   return OPENCUDA_FORWARD_LIBRARY("cublasLt", cublasLtMatmul, lightHandle, computeDesc, alpha, A, Adesc, B, Bdesc, beta, C, Cdesc, D, Ddesc, algo, workspace, workspaceSizeInBytes, stream);
 }

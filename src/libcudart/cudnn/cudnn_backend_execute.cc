@@ -277,6 +277,9 @@ extern "C" const char* opencuda_cudnn_conv_last_shape(void) {
 //    「拿到的是 legacy 默认流」是**另一件事**，见下一个钩子 ——
 //    两者混在一起 PM 就无法判断我们的流处理对不对。
 //    正常情况下这个数应当是 **0**。
+//
+// ⚠️ **不随 opencuda_cudnn_conv_reset_stats 清零**（进程级累计值；
+//    单用例读数用前后差值 —— 见 reset 钩子处的覆盖范围说明，SA-0092）。
 extern "C" unsigned long long opencuda_cudnn_conv_stream_fallback_count(void) {
   return opencuda::cudnn::ConvStreamFallbackCount();
 }
@@ -285,11 +288,38 @@ extern "C" unsigned long long opencuda_cudnn_conv_stream_fallback_count(void) {
 //
 // 正常情况下这个数 = 卷积次数（handle 就在默认流上）→ **不**同步，
 // 与官方 Execute 的异步语义一致。
+//
+// ⚠️ **不随 opencuda_cudnn_conv_reset_stats 清零**（进程级累计值；
+//    单用例读数用前后差值 —— 见 reset 钩子处的覆盖范围说明，SA-0092）。
 extern "C" unsigned long long opencuda_cudnn_conv_stream_default_count(void) {
   return opencuda::cudnn::ConvStreamDefaultCount();
 }
 
 // 清空自算统计（单测/差分每个用例开始前调用，保证互不干扰）。
+//
+// ⚠️ **覆盖范围是精确的，不是「全部计数器」**（SA-0092 定死，防误读 ——
+//    SA-0089 观察-2 的教训：reset 后直读不在覆盖内的计数器，会把进程级
+//    累计值误读成单用例计数）：
+//
+//    本钩子**清零**（ConvStats 一族，随每次 Execute 更新）：
+//      own / forward / fail / last_reason / last_shape
+//
+//    本钩子**刻意不清**（各有自己的归属，进程内累计值）：
+//      * stream_default / stream_fallback —— 流处理的健康度信号
+//        （fallback 正常应为 0，是**进程级**不变量；按用例清零会丢掉
+//        「整个进程有没有走过兜底」这个答案）。没有 reset 钩子，
+//        读法 = 前后差值（SA-0089 §6.1 注¹ 同款）。
+//      * pointer_captured / pointer_refused / table_size —— 指针表族的
+//        抄表记账（cudnnBackendSetAttribute 更新）；表清空另有
+//        opencuda_cudnn_pointer_table_clear（它也只清表条目、不清计数）。
+//      * rebuild_ok / rebuild_fail / last_summary —— 重建统计，
+//        由**另一个钩子** opencuda_cudnn_reset_rebuild_stats 负责。
+//
+//    为什么不扩成「全量清零」（任务书的 A 选项）：① 本批红线是「只加观测、
+//    行为零变化」，改既有钩子的语义就是改行为；② docs/cudnn-profile.md H.4
+//    已把本钩子契约写成「清零上面这些计数与摘要」（= 上面五个）；
+//    ③ 既有读取方（SA-0089 的集成协议）依赖「stream/pointer 是进程级累计、
+//    用差值派生每推理速率」的语义。详见 docs/reports/surface/SA-0092.md。
 extern "C" void opencuda_cudnn_conv_reset_stats(void) {
   ConvStats& stats = ConvStatsRef();
   std::lock_guard<std::mutex> lock(stats.mutex);
