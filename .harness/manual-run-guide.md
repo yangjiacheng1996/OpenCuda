@@ -31,6 +31,11 @@ prompt、同一 seed**，各存一份 JSON → 第 9 步纯文件比较（不再
 
 ## 1. 前置条件（逐项核对）
 
+> ⚠️ **在哪里执行**：**WSL 的 Ubuntu-24.04 · lucy 用户 · bash**（开始菜单「Ubuntu-24.04」
+> 或 `wsl -d Ubuntu-24.04`）。**不是** Windows cmd / git bash —— 全部工具链（nvcc/gcc/venv/
+> python/GPU）都在 WSL 侧。**全程用同一个终端窗口**（export 的变量跨步骤复用；关窗口 = 丢）。
+> 进去后第一句：`cd /mnt/d/workspace/github/OpenCuda`；`whoami` 应为 `lucy`。
+
 | 项 | 要求 | 核对命令 |
 | --- | --- | --- |
 | 系统 | WSL2 · **Ubuntu-24.04** | `wsl -l -v` |
