@@ -198,6 +198,16 @@ python3 tests/differential/lib/replace_libs.py --allow-root "$SITE" replace \
   --backup $BAK --source-dir $BUILD_DIR/lib
 ```
 
+**实测输出（2026-12-08 · lucy@localhost · 人类手动验证存档）**：
+
+```text
+[replace] 已替换 /home/lucy/opencuda-venv-manual/lib/python3.12/site-packages/nvidia/cu13/lib/libcudart.so.13  sha256=936e49e2f31ca7d0…
+[replace] 已替换 /home/lucy/opencuda-venv-manual/lib/python3.12/site-packages/nvidia/cu13/lib/libcublas.so.13  sha256=31411c8063a06e59…
+[replace] 已替换 /home/lucy/opencuda-venv-manual/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13  sha256=374e3fd9057621ae…
+[replace] 已替换 /home/lucy/opencuda-venv-manual/lib/python3.12/site-packages/nvidia/cudnn/lib/libcudnn.so.9  sha256=eaa90c47f20b9a81…
+[replace] 共替换 4 个库
+```
+
 **机制**：按 soname 匹配 → 原子拷贝 → 逐个 sha256 事后校验。**期望**：`共替换 4 个库`。
 
 ---
