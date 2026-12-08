@@ -779,20 +779,26 @@ TEST(CublasGemmExAdmit, ResetStatsZeroesAllCounters) {
 
 // ════════════════════════════════════════════════════════════════════════════
 // 19. 枚举契约：名字与顺序（只追加不改动 —— 与 cublaslt_admit_stats.h 同款契约）
+//     ⚠ SA-0105 追加了 4 个家族原因（batch_count/stride/device_array/
+//       group_shape，加在 launch_no_context 之后、哨兵之前）—— 前 13 个的
+//       数值与名字**一字未动**（只追加契约成立）；本用例同步钉到 17。
 // ════════════════════════════════════════════════════════════════════════════
 
 TEST(CublasGemmExAdmit, ReasonEnumLayoutIsStable) {
-  static const char* const kNames[13] = {
+  static const char* const kNames[17] = {
       "null_handle",      "null_pointer",   "type",
       "compute_type",     "algo",           "trans_a",
       "trans_b",          "shape_mnk",      "pointer_mode",
       "alpha_beta",       "leading_dim",    "dim_too_large",
       "launch_no_context",
+      // SA-0105 追加（只追加不改动）。
+      "batch_count",      "stride",         "device_array",
+      "group_shape",
   };
-  for (int i = 0; i < 13; ++i) {
+  for (int i = 0; i < 17; ++i) {
     EXPECT_STR_EQ(opencuda::cublas::GemmExRejectReasonName(i), kNames[i]);
   }
-  EXPECT_EQ(kReasonCount, 13);
+  EXPECT_EQ(kReasonCount, 17);
   EXPECT_STR_EQ(opencuda::cublas::GemmExRejectReasonName(-1), "unknown");
-  EXPECT_STR_EQ(opencuda::cublas::GemmExRejectReasonName(13), "unknown");
+  EXPECT_STR_EQ(opencuda::cublas::GemmExRejectReasonName(17), "unknown");
 }

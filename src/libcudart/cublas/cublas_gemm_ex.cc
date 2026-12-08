@@ -78,6 +78,11 @@
 #include "libcudart/cublas/cublas_gemm_ex_admit_stats.h"
 #include "opencuda/opencuda_forward_template.h"
 
+// SA-0105：计数体上移到 stats 头文件（家族符号共享同一套计数器）——
+// 本文件的观测钩子继续用短名。
+using opencuda::cublas::GemmExAdmitStats;
+using opencuda::cublas::GemmExAdmitStatsRef;
+
 namespace {
 
 // ── 兜底转发的函数指针类型（**显式 typedef**，避开 decltype(&::cublasGemmEx)
@@ -121,61 +126,15 @@ cublasStatus_t MapDriverErrorToCublasStatus(int driver_error) {
 //
 // 形态与 cudnn 的 ConvStats / cublasLt 的 AdmitStats 一致：堆上单例 + 互斥量
 // （避免静态析构顺序问题；多线程框架下不撕裂计数）。摘要字符串每次计数后重建。
-struct GemmExAdmitStats {
-  std::mutex mutex;
-  unsigned long long reject[opencuda::cublas::kGemmExRejectReasonCount] = {};
-  unsigned long long local = 0;  // 准入通过、进入本地启动路径的次数
-  std::string summary;           // 「name=count;...;local=N」一行摘要（缓存）
-};
-
-GemmExAdmitStats& GemmExAdmitStatsRef() {
-  static GemmExAdmitStats* stats = new GemmExAdmitStats();
-  return *stats;
-}
-
-// 重建摘要（调用方必须持锁）。
-void RebuildGemmExSummaryLocked(GemmExAdmitStats* stats) {
-  std::string out;
-  for (int reason = 0; reason < opencuda::cublas::kGemmExRejectReasonCount;
-       ++reason) {
-    if (reason > 0) {
-      out += ';';
-    }
-    out += opencuda::cublas::GemmExRejectReasonName(reason);
-    out += '=';
-    out += std::to_string(stats->reject[reason]);
-  }
-  out += ";local=";
-  out += std::to_string(stats->local);
-  stats->summary = std::move(out);
-}
-
-// 记一次准入拒绝（reason 越界则丢弃 —— 防御，正常路径不会越界）。
-// 任何异常都不许影响 cublasGemmEx 的行为。
+//
+// ⚠ SA-0105：计数**体**（结构体 + Note*/Ref*）已上移到
+//   cublas_gemm_ex_admit_stats.h（13 个批量/泛型家族符号要记进同一套计数器）。
+//   本文件保留同名薄包装，调用点一字未动。
 void NoteAdmitReject(int reason) {
-  if (reason < 0 || reason >= opencuda::cublas::kGemmExRejectReasonCount) {
-    return;
-  }
-  try {
-    GemmExAdmitStats& stats = GemmExAdmitStatsRef();
-    std::lock_guard<std::mutex> lock(stats.mutex);
-    ++stats.reject[reason];
-    RebuildGemmExSummaryLocked(&stats);
-  } catch (...) {
-  }
+  opencuda::cublas::NoteGemmExAdmitReject(reason);
 }
 
-// 记一次准入通过（进入本地启动路径；之后启动成不成就绪由 gemm launch 计数与
-// launch_no_context 计数回答）。任何异常都不许影响行为。
-void NoteAdmitLocal() {
-  try {
-    GemmExAdmitStats& stats = GemmExAdmitStatsRef();
-    std::lock_guard<std::mutex> lock(stats.mutex);
-    ++stats.local;
-    RebuildGemmExSummaryLocked(&stats);
-  } catch (...) {
-  }
-}
+void NoteAdmitLocal() { opencuda::cublas::NoteGemmExAdmitLocal(); }
 
 // 准入判断 + 组装本地半精度 GEMM 描述。
 //
