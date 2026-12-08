@@ -84,9 +84,20 @@ OPENCUDA_REAL_LIB_DIR=$BUILD_DIR/cuda-real $BUILD_DIR/opencuda_unit_tests
 
 ```bash
 cp -a /home/lucy/opencuda-venv-diff $HOME/opencuda-venv-manual
-$HOME/opencuda-venv-manual/bin/pip install "transformers==4.57.6" \
+$HOME/opencuda-venv-manual/bin/python -m pip install "transformers==4.57.6" \
     -i https://pypi.tuna.tsinghua.edu.cn/simple
+# 装完立即验证（必须打印版本号，否则停下来）：
+$HOME/opencuda-venv-manual/bin/python -c "import transformers, torch; \
+print('transformers', transformers.__version__, '| torch', torch.__version__)"
 ```
+
+⚠️ **必须用 `bin/python -m pip`，绝不能用 `~/opencuda-venv-manual/bin/pip`**：
+`cp -a` 复制出来的 venv，`bin/pip` 的 shebang **仍指向旧 venv 的 python**
+（`#!/home/lucy/opencuda-venv-diff/bin/python3`）→ 直接跑 `bin/pip` 会把包装进
+**参考 venv（opencuda-venv-diff，那个永不安装的）**，而 manual venv 里什么都没有。
+**真实事故（2026-12-08）**：本指南旧版写了 `bin/pip` → 15 个包（transformers+依赖闭包）
+装进了 venv-diff。`bin/python -m pip` 由 python 自己解析 venv（凭 pyvenv.cfg），
+是唯一正确形态。
 
 （transformers 4.57.6 = 实跑验证过的版本；pip 走国内镜像源。）
 
@@ -265,6 +276,7 @@ $HOME/opencuda-venv-manual/bin/python ~/llm_diff.py \
 | 转发报错（找不到官方副本） | `OPENCUDA_REAL_LIB_DIR` 没设/指错 → `$BUILD_DIR/cuda-real` |
 | 钩子 Δ 全 0 / 全 None | 替换没生效（查 sha256）/ 模型不是 fp16 / 跑的是相位 A（官方栈无钩子属预期） |
 | 模型下载失败 | hf-mirror 429 → 换 ModelScope（§4.2） |
+| `ModuleNotFoundError: No module named 'transformers'` | 你用了 `bin/pip`（复制的 venv shebang 坏 —— §4.1 警告）→ 改用 `bin/python -m pip install`；并检查参考 venv 是否被误装（`ls /home/lucy/opencuda-venv-diff/lib/python3.12/site-packages/ \| grep -i transformers`）→ 报告 PM |
 | GPU 被占 | `nvidia-smi` 看有无其它进程；有 Agent 批次在跑时等它结束 |
 | decode 慢得离谱 | §11 是正常基线；再差一个量级 → 查钩子 Δ（=0 说明没走本地路径）+ 报告 PM |
 
