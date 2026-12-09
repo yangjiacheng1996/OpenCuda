@@ -521,17 +521,17 @@ cublas,libcublas.so.13,cublasCmatinvBatched,W,3,0,0,,DoD #5：爬坡队列（类
 cublas,libcublas.so.13,cublasCopyEx,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasCopyEx_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasCreate_v2,T,1,1,2,SA-0015,强定义+转发体（SA-0014/M2 历史形态，e3982b6·2026-12-02；行为一致性设计；binding=T + coverage=forwarded 配对 = 旧 doctrine；d_d 只管增量）；另见 SA-0072（cublasCreate_v2 壳先例）
-cublas,libcublas.so.13,cublasCrot,W,3,0,0,,
-cublas,libcublas.so.13,cublasCrot_v2,W,3,0,0,,
-cublas,libcublas.so.13,cublasCrot_v2_64,W,3,0,0,,
-cublas,libcublas.so.13,cublasCrotg,W,3,0,0,,
-cublas,libcublas.so.13,cublasCrotg_v2,W,3,0,0,,
+cublas,libcublas.so.13,cublasCrot,T,1,0,0,,real —— v1 恒本地（无 handle/指针模式）：rot 内核三套算术结构探针 400/400 逐位钉死（SA-0113 §3.4/§6）
+cublas,libcublas.so.13,cublasCrot_v2,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasCrot_v2_64,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasCrotg,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：复数 rotg 舍入链候选未收敛（数学结构已钉死：c=|a|/‖·‖、s=c·conj(b/a)、r=(a/|a|)·‖·‖、仅 a 覆写；rotg3_C/Z 探针证据在案）
+cublas,libcublas.so.13,cublasCrotg_v2,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：复数 rotg 舍入链候选未收敛（数学结构已钉死：c=|a|/‖·‖、s=c·conj(b/a)、r=(a/|a|)·‖·‖、仅 a 覆写；rotg3_C/Z 探针证据在案）
 cublas,libcublas.so.13,cublasCscal,T,1,0,0,,
 cublas,libcublas.so.13,cublasCscal_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasCscal_v2_64,T,1,0,0,,
-cublas,libcublas.so.13,cublasCsrot,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasCsrot_v2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasCsrot_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
+cublas,libcublas.so.13,cublasCsrot,T,1,0,0,,real —— v1 恒本地（无 handle/指针模式）：rot 内核三套算术结构探针 400/400 逐位钉死（SA-0113 §3.4/§6）
+cublas,libcublas.so.13,cublasCsrot_v2,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasCsrot_v2_64,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
 cublas,libcublas.so.13,cublasCsscal,T,1,0,0,,
 cublas,libcublas.so.13,cublasCsscal_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasCsscal_v2_64,T,1,0,0,,
@@ -640,16 +640,16 @@ cublas,libcublas.so.13,cublasDotEx,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 
 cublas,libcublas.so.13,cublasDotEx_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasDotcEx,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasDotcEx_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasDrot,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrot_v2,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrot_v2_64,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrotg,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrotg_v2,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrotm,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrotm_v2,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrotm_v2_64,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrotmg,W,3,0,0,,
-cublas,libcublas.so.13,cublasDrotmg_v2,W,3,0,0,,
+cublas,libcublas.so.13,cublasDrot,T,1,0,0,,real —— v1 恒本地（无 handle/指针模式）：rot 内核三套算术结构探针 400/400 逐位钉死（SA-0113 §3.4/§6）
+cublas,libcublas.so.13,cublasDrot_v2,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasDrot_v2_64,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasDrotg,T,1,0,0,,real —— v1 恒主机：rotg 标量公式（探针钉死混合模型 + 不收缩 FMA volatile 屏障 + 788 点判别，SA-0113 §3.2/§3.3）
+cublas,libcublas.so.13,cublasDrotg_v2,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasDrotm,T,1,0,0,,"强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：退化角 trunc quirk（1.875→1.0）+ flag 域 {2,3,-3,NaN} 未建模；非退化 param（flag=-1/0/1）与文档逐位吻合（rotm6 探针）"
+cublas,libcublas.so.13,cublasDrotm_v2,T,1,0,0,,"强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：退化角 trunc quirk（1.875→1.0）+ flag 域 {2,3,-3,NaN} 未建模；非退化 param（flag=-1/0/1）与文档逐位吻合（rotm6 探针）"
+cublas,libcublas.so.13,cublasDrotm_v2_64,T,1,0,0,,"强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：退化角 trunc quirk（1.875→1.0）+ flag 域 {2,3,-3,NaN} 未建模；非退化 param（flag=-1/0/1）与文档逐位吻合（rotm6 探针）"
+cublas,libcublas.so.13,cublasDrotmg,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：d1/d2=inf 挂起官方（120s timeout 实证 = 官方 bug）；d1'/d2'/x1' 覆写公式未推导
+cublas,libcublas.so.13,cublasDrotmg_v2,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：d1/d2=inf 挂起官方（120s timeout 实证 = 官方 bug）；d1'/d2'/x1' 覆写公式未推导
 cublas,libcublas.so.13,cublasDsbmv,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasDsbmv_v2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasDsbmv_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
@@ -806,12 +806,12 @@ cublas,libcublas.so.13,cublasIzamin_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (
 cublas,libcublas.so.13,cublasLoggerConfigure,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0082；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
 cublas,libcublas.so.13,cublasNrm2Ex,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasNrm2Ex_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasRotEx,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasRotEx_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasRotgEx,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasRotmEx,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasRotmEx_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasRotmgEx,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
+cublas,libcublas.so.13,cublasRotEx,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用；RotEx 同构六组合本地（其余组合转发，官方 rc=15）
+cublas,libcublas.so.13,cublasRotEx_64,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用；RotEx 同构六组合本地（其余组合转发，官方 rc=15）
+cublas,libcublas.so.13,cublasRotgEx,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：官方输出为不可建模垃圾值（rc=0 但非 rotg 语义，ex 探针实证）
+cublas,libcublas.so.13,cublasRotmEx,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：同 rotm/rotmg 族（quirk/挂起未建模）；Ex 输出未逐位对照 typed → 转发
+cublas,libcublas.so.13,cublasRotmEx_64,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：同 rotm/rotmg 族（quirk/挂起未建模）；Ex 输出未逐位对照 typed → 转发
+cublas,libcublas.so.13,cublasRotmgEx,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：同 rotm/rotmg 族（quirk/挂起未建模）；Ex 输出未逐位对照 typed → 转发
 cublas,libcublas.so.13,cublasSasum,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasSasum_v2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasSasum_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
@@ -896,16 +896,16 @@ cublas,libcublas.so.13,cublasSmatinvBatched,W,3,0,0,,DoD #5：爬坡队列（类
 cublas,libcublas.so.13,cublasSnrm2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasSnrm2_v2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasSnrm2_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasSrot,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrot_v2,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrot_v2_64,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrotg,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrotg_v2,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrotm,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrotm_v2,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrotm_v2_64,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrotmg,W,3,0,0,,
-cublas,libcublas.so.13,cublasSrotmg_v2,W,3,0,0,,
+cublas,libcublas.so.13,cublasSrot,T,1,0,0,,real —— v1 恒本地（无 handle/指针模式）：rot 内核三套算术结构探针 400/400 逐位钉死（SA-0113 §3.4/§6）
+cublas,libcublas.so.13,cublasSrot_v2,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasSrot_v2_64,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasSrotg,T,1,0,0,,real —— v1 恒主机：rotg 标量公式（探针钉死混合模型 + 不收缩 FMA volatile 屏障 + 788 点判别，SA-0113 §3.2/§3.3）
+cublas,libcublas.so.13,cublasSrotg_v2,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasSrotm,T,1,0,0,,"强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：退化角 trunc quirk（1.875→1.0）+ flag 域 {2,3,-3,NaN} 未建模；非退化 param（flag=-1/0/1）与文档逐位吻合（rotm6 探针）"
+cublas,libcublas.so.13,cublasSrotm_v2,T,1,0,0,,"强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：退化角 trunc quirk（1.875→1.0）+ flag 域 {2,3,-3,NaN} 未建模；非退化 param（flag=-1/0/1）与文档逐位吻合（rotm6 探针）"
+cublas,libcublas.so.13,cublasSrotm_v2_64,T,1,0,0,,"强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：退化角 trunc quirk（1.875→1.0）+ flag 域 {2,3,-3,NaN} 未建模；非退化 param（flag=-1/0/1）与文档逐位吻合（rotm6 探针）"
+cublas,libcublas.so.13,cublasSrotmg,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：d1/d2=inf 挂起官方（120s timeout 实证 = 官方 bug）；d1'/d2'/x1' 覆写公式未推导
+cublas,libcublas.so.13,cublasSrotmg_v2,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：d1/d2=inf 挂起官方（120s timeout 实证 = 官方 bug）；d1'/d2'/x1' 覆写公式未推导
 cublas,libcublas.so.13,cublasSsbmv,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasSsbmv_v2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasSsbmv_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
@@ -1050,9 +1050,9 @@ cublas,libcublas.so.13,cublasZdotc_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (i
 cublas,libcublas.so.13,cublasZdotu,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasZdotu_v2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasZdotu_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasZdrot,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasZdrot_v2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasZdrot_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
+cublas,libcublas.so.13,cublasZdrot,T,1,0,0,,real —— v1 恒本地（无 handle/指针模式）：rot 内核三套算术结构探针 400/400 逐位钉死（SA-0113 §3.4/§6）
+cublas,libcublas.so.13,cublasZdrot_v2,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasZdrot_v2_64,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
 cublas,libcublas.so.13,cublasZdscal,T,1,0,0,,
 cublas,libcublas.so.13,cublasZdscal_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasZdscal_v2_64,T,1,0,0,,
@@ -1121,11 +1121,11 @@ cublas,libcublas.so.13,cublasZhpr2_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (i
 cublas,libcublas.so.13,cublasZhpr_v2,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasZhpr_v2_64,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
 cublas,libcublas.so.13,cublasZmatinvBatched,W,3,0,0,,DoD #5：爬坡队列（类 (iii) = 需新内核/专门实现；人类指令 2026-12-09「继续提高覆盖率」覆盖 triage 降尾建议；批次序 trivial 先 —— 在途：rot 族（SA-0113），下一：dot/nrm2/amax 归约；全计划 = SA-0103 §5）
-cublas,libcublas.so.13,cublasZrot,W,3,0,0,,
-cublas,libcublas.so.13,cublasZrot_v2,W,3,0,0,,
-cublas,libcublas.so.13,cublasZrot_v2_64,W,3,0,0,,
-cublas,libcublas.so.13,cublasZrotg,W,3,0,0,,
-cublas,libcublas.so.13,cublasZrotg_v2,W,3,0,0,,
+cublas,libcublas.so.13,cublasZrot,T,1,0,0,,real —— v1 恒本地（无 handle/指针模式）：rot 内核三套算术结构探针 400/400 逐位钉死（SA-0113 §3.4/§6）
+cublas,libcublas.so.13,cublasZrot_v2,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasZrot_v2_64,T,1,0,0,,real+DEVICE 转发 —— HOST 指针模式 = 本地内核/公式逐位（探针钉死）；DEVICE 模式 = 转发官方（官方 HOST/DEVICE 舍入差 ±1 LSB，device kernel 舍入净室不可复刻，SA-0113 §3 发现#1）；设备内核保留备用
+cublas,libcublas.so.13,cublasZrotg,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：复数 rotg 舍入链候选未收敛（数学结构已钉死：c=|a|/‖·‖、s=c·conj(b/a)、r=(a/|a|)·‖·‖、仅 a 覆写；rotg3_C/Z 探针证据在案）
+cublas,libcublas.so.13,cublasZrotg_v2,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0113 §3.6/§7；不计入计算进展，d_d 标注；再爬坡待立项）：复数 rotg 舍入链候选未收敛（数学结构已钉死：c=|a|/‖·‖、s=c·conj(b/a)、r=(a/|a|)·‖·‖、仅 a 覆写；rotg3_C/Z 探针证据在案）
 cublas,libcublas.so.13,cublasZscal,T,1,0,0,,
 cublas,libcublas.so.13,cublasZscal_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasZscal_v2_64,T,1,0,0,,
