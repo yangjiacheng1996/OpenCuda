@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "forward/forward_dispatch.h"
+#include "libcudart/cublas/cublas_typed_gemm_3m.h"
 #include "libcudart/cublas/cublas_typed_gemm_common.h"
 #include "opencuda/opencuda_forward_template.h"
 
@@ -76,7 +77,6 @@ using opencuda::cublas::typedgemm::TypedGemmDesc;
 using opencuda::cublas::NoteTypedGemmLocal;
 using opencuda::cublas::NoteTypedGemmReject;
 using opencuda::cublas::kTypedGemmFamC;
-using opencuda::cublas::typedgemm::kR3mEp;
 using opencuda::cublas::typedgemm::kRDeviceArray;
 using opencuda::cublas::typedgemm::kRNullPointer;
 using opencuda::cublas::typedgemm::kRShapeMnk;
@@ -529,7 +529,14 @@ extern "C" cublasStatus_t cublasCgemmEx_64(cublasHandle_t handle, cublasOperatio
 
 // 10/17 · cublasCgemm3m。
 extern "C" cublasStatus_t cublasCgemm3m(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex* alpha, const cuComplex* A, int lda, const cuComplex* B, int ldb, const cuComplex* beta, cuComplex* C, int ldc) {
-  NoteTypedGemmReject(kR3mEp);
+  bool done = false;
+  cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+  opencuda::cublas::typedgemm3m::RunCgemm3mV2(
+      handle, transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc,
+      "cublasCgemm3m", &done, &status);
+  if (done) {
+    return status;
+  }
   return opencuda::forward::ForwardCallInLibrary<Cgemm3mFn>(
       "cublas", "cublasCgemm3m", handle, transa, transb, m, n, k, alpha, A, lda, B,
       ldb, beta, C, ldc);
@@ -537,7 +544,14 @@ extern "C" cublasStatus_t cublasCgemm3m(cublasHandle_t handle, cublasOperation_t
 
 // 11/17 · cublasCgemm3m_64。
 extern "C" cublasStatus_t cublasCgemm3m_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex* alpha, const cuComplex* A, int64_t lda, const cuComplex* B, int64_t ldb, const cuComplex* beta, cuComplex* C, int64_t ldc) {
-  NoteTypedGemmReject(kR3mEp);
+  bool done = false;
+  cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+  opencuda::cublas::typedgemm3m::RunCgemm3mV2(
+      handle, transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc,
+      "cublasCgemm3m_64", &done, &status);
+  if (done) {
+    return status;
+  }
   return opencuda::forward::ForwardCallInLibrary<Cgemm3m64Fn>(
       "cublas", "cublasCgemm3m_64", handle, transa, transb, m, n, k, alpha, A, lda,
       B, ldb, beta, C, ldc);
@@ -545,14 +559,34 @@ extern "C" cublasStatus_t cublasCgemm3m_64(cublasHandle_t handle, cublasOperatio
 
 // 12/17 + 13/17 · cublasCgemm3mBatched / cublasCgemm3mBatched_64。
 extern "C" cublasStatus_t cublasCgemm3mBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex* alpha, const cuComplex* const Aarray[], int lda, const cuComplex* const Barray[], int ldb, const cuComplex* beta, cuComplex* const Carray[], int ldc, int batchCount) {
-  NoteTypedGemmReject(kR3mEp);
+  bool done = false;
+  cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+  opencuda::cublas::typedgemm3m::RunCgemm3mBatchedImpl(
+      handle, transa, transb, m, n, k, alpha,
+      reinterpret_cast<const void*>(Aarray), lda,
+      reinterpret_cast<const void*>(Barray), ldb, beta,
+      reinterpret_cast<const void*>(Carray), ldc, batchCount,
+      "cublasCgemm3mBatched", &done, &status);
+  if (done) {
+    return status;
+  }
   return opencuda::forward::ForwardCallInLibrary<Cgemm3mBatchedFn>(
       "cublas", "cublasCgemm3mBatched", handle, transa, transb, m, n, k, alpha, Aarray,
       lda, Barray, ldb, beta, Carray, ldc, batchCount);
 }
 
 extern "C" cublasStatus_t cublasCgemm3mBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex* alpha, const cuComplex* const Aarray[], int64_t lda, const cuComplex* const Barray[], int64_t ldb, const cuComplex* beta, cuComplex* const Carray[], int64_t ldc, int64_t batchCount) {
-  NoteTypedGemmReject(kR3mEp);
+  bool done = false;
+  cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+  opencuda::cublas::typedgemm3m::RunCgemm3mBatchedImpl(
+      handle, transa, transb, m, n, k, alpha,
+      reinterpret_cast<const void*>(Aarray), lda,
+      reinterpret_cast<const void*>(Barray), ldb, beta,
+      reinterpret_cast<const void*>(Carray), ldc, batchCount,
+      "cublasCgemm3mBatched_64", &done, &status);
+  if (done) {
+    return status;
+  }
   return opencuda::forward::ForwardCallInLibrary<Cgemm3mBatched64Fn>(
       "cublas", "cublasCgemm3mBatched_64", handle, transa, transb, m, n, k, alpha,
       Aarray, lda, Barray, ldb, beta, Carray, ldc, batchCount);
@@ -560,14 +594,30 @@ extern "C" cublasStatus_t cublasCgemm3mBatched_64(cublasHandle_t handle, cublasO
 
 // 14/17 + 15/17 · cublasCgemm3mStridedBatched / cublasCgemm3mStridedBatched_64。
 extern "C" cublasStatus_t cublasCgemm3mStridedBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex* alpha, const cuComplex* A, int lda, long long strideA, const cuComplex* B, int ldb, long long strideB, const cuComplex* beta, cuComplex* C, int ldc, long long strideC, int batchCount) {
-  NoteTypedGemmReject(kR3mEp);
+  bool done = false;
+  cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+  opencuda::cublas::typedgemm3m::RunCgemm3mStridedImpl(
+      handle, transa, transb, m, n, k, alpha, A, lda, strideA, B, ldb, strideB,
+      beta, C, ldc, strideC, batchCount, "cublasCgemm3mStridedBatched", &done,
+      &status);
+  if (done) {
+    return status;
+  }
   return opencuda::forward::ForwardCallInLibrary<Cgemm3mStridedFn>(
       "cublas", "cublasCgemm3mStridedBatched", handle, transa, transb, m, n, k, alpha,
       A, lda, strideA, B, ldb, strideB, beta, C, ldc, strideC, batchCount);
 }
 
 extern "C" cublasStatus_t cublasCgemm3mStridedBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex* alpha, const cuComplex* A, int64_t lda, long long strideA, const cuComplex* B, int64_t ldb, long long strideB, const cuComplex* beta, cuComplex* C, int64_t ldc, long long strideC, int64_t batchCount) {
-  NoteTypedGemmReject(kR3mEp);
+  bool done = false;
+  cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+  opencuda::cublas::typedgemm3m::RunCgemm3mStridedImpl(
+      handle, transa, transb, m, n, k, alpha, A, lda, strideA, B, ldb, strideB,
+      beta, C, ldc, strideC, batchCount, "cublasCgemm3mStridedBatched_64", &done,
+      &status);
+  if (done) {
+    return status;
+  }
   return opencuda::forward::ForwardCallInLibrary<Cgemm3mStrided64Fn>(
       "cublas", "cublasCgemm3mStridedBatched_64", handle, transa, transb, m, n, k,
       alpha, A, lda, strideA, B, ldb, strideB, beta, C, ldc, strideC, batchCount);
@@ -575,14 +625,28 @@ extern "C" cublasStatus_t cublasCgemm3mStridedBatched_64(cublasHandle_t handle, 
 
 // 16/17 + 17/17 · cublasCgemm3mEx / cublasCgemm3mEx_64。
 extern "C" cublasStatus_t cublasCgemm3mEx(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex* alpha, const void* A, cudaDataType Atype, int lda, const void* B, cudaDataType Btype, int ldb, const cuComplex* beta, void* C, cudaDataType Ctype, int ldc) {
-  NoteTypedGemmReject(kR3mEp);
+  bool done = false;
+  cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+  opencuda::cublas::typedgemm3m::RunCgemm3mExImpl(
+      handle, transa, transb, m, n, k, alpha, A, Atype, lda, B, Btype, ldb, beta,
+      C, Ctype, ldc, "cublasCgemm3mEx", &done, &status);
+  if (done) {
+    return status;
+  }
   return opencuda::forward::ForwardCallInLibrary<Cgemm3mExFn>(
       "cublas", "cublasCgemm3mEx", handle, transa, transb, m, n, k, alpha, A, Atype,
       lda, B, Btype, ldb, beta, C, Ctype, ldc);
 }
 
 extern "C" cublasStatus_t cublasCgemm3mEx_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex* alpha, const void* A, cudaDataType Atype, int64_t lda, const void* B, cudaDataType Btype, int64_t ldb, const cuComplex* beta, void* C, cudaDataType Ctype, int64_t ldc) {
-  NoteTypedGemmReject(kR3mEp);
+  bool done = false;
+  cublasStatus_t status = CUBLAS_STATUS_SUCCESS;
+  opencuda::cublas::typedgemm3m::RunCgemm3mExImpl(
+      handle, transa, transb, m, n, k, alpha, A, Atype, lda, B, Btype, ldb, beta,
+      C, Ctype, ldc, "cublasCgemm3mEx_64", &done, &status);
+  if (done) {
+    return status;
+  }
   return opencuda::forward::ForwardCallInLibrary<Cgemm3mEx64Fn>(
       "cublas", "cublasCgemm3mEx_64", handle, transa, transb, m, n, k, alpha, A,
       Atype, lda, B, Btype, ldb, beta, C, Ctype, ldc);

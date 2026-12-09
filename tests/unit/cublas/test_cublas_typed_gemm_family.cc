@@ -2624,8 +2624,8 @@ TEST(CublasTypedGemmC, CgemmBatchedLocal) {
   OfficialDestroy()(handle);
 }
 
-// ── Cgemm3m：EP 转发（3m_ep 计数；local/launch 不动；rc 与官方一致）────────────
-TEST(CublasTypedGemmC, Cgemm3mIsEpForward) {
+// ── Cgemm3m：本地（SA-0116 接线后：local 计数 Δ + C≡k 精确 + 与官方逐位 + 跨运行自洽）──
+TEST(CublasTypedGemmC, Cgemm3mRoutesLocalAfterWiring) {
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);
   if (handle == nullptr) SKIP_TEST(reason);
@@ -2633,7 +2633,6 @@ TEST(CublasTypedGemmC, Cgemm3mIsEpForward) {
   Cgemm3mFnT ours = ProductCgemm3m();
   auto c_local = ProductCLocal();
   auto c3m_local = ProductC3mLocal();
-  auto launch = ProductCplx32Launch();
   auto reject = ProductRejectCount();
   if (ours == nullptr || official == nullptr) {
     OfficialDestroy()(handle);
@@ -2645,36 +2644,63 @@ TEST(CublasTypedGemmC, Cgemm3mIsEpForward) {
   std::vector<cuComplex> a(m * k, cuComplex{1.0f, 0.0f});
   std::vector<cuComplex> b(k * n, cuComplex{1.0f, 0.0f});
   std::vector<cuComplex> c0(m * n, cuComplex{0.0f, 0.0f});
-  DeviceBuffer ba, bb, bc;
-  if (!UploadC32(a, &ba) || !UploadC32(b, &bb) || !UploadC32(c0, &bc)) {
+  DeviceBuffer ba, bb, bc_off, bc_our, bc_our2;
+  if (!UploadC32(a, &ba) || !UploadC32(b, &bb) || !UploadC32(c0, &bc_off) ||
+      !UploadC32(c0, &bc_our) || !UploadC32(c0, &bc_our2)) {
     OfficialDestroy()(handle);
     SKIP_TEST("设备分配/上传失败");
   }
 
+  // 官方参照（独立 C 缓冲）。
   const cublasStatus_t rc_off =
       official(handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha,
                reinterpret_cast<const cuComplex*>(ba.ptr), m,
                reinterpret_cast<const cuComplex*>(bb.ptr), k, &beta,
-               reinterpret_cast<cuComplex*>(bc.ptr), m);
+               reinterpret_cast<cuComplex*>(bc_off.ptr), m);
   SyncHandleStream(handle);
+
   const unsigned long long lb = c_local();
   const unsigned long long l3 = c3m_local();
-  const uint64_t nb = launch();
   const unsigned long long rb = reject(RejectReason::kTypedGemmReject3mEp);
   const cublasStatus_t rc_our =
       ours(handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha,
            reinterpret_cast<const cuComplex*>(ba.ptr), m,
            reinterpret_cast<const cuComplex*>(bb.ptr), k, &beta,
-           reinterpret_cast<cuComplex*>(bc.ptr), m);
+           reinterpret_cast<cuComplex*>(bc_our.ptr), m);
+  SyncHandleStream(handle);
+  // 本地路由（第一遍调用后）：恰好一次 local；3m_ep 不动（接线后合法调用不再计 EP）。
+  EXPECT_EQ(c_local() - lb, 1ULL);
+  EXPECT_EQ(c3m_local() - l3, 1ULL);
+  EXPECT_EQ(reject(RejectReason::kTypedGemmReject3mEp) - rb, 0ULL);
+  // 跨运行自洽（第二遍，独立缓冲）。
+  const cublasStatus_t rc_our2 =
+      ours(handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha,
+           reinterpret_cast<const cuComplex*>(ba.ptr), m,
+           reinterpret_cast<const cuComplex*>(bb.ptr), k, &beta,
+           reinterpret_cast<cuComplex*>(bc_our2.ptr), m);
   SyncHandleStream(handle);
 
-  EXPECT_EQ(static_cast<int>(rc_our), static_cast<int>(rc_off));
-  EXPECT_EQ(c_local() - lb, 0ULL);
-  EXPECT_EQ(c3m_local() - l3, 0ULL);
-  EXPECT_EQ(launch() - nb, 0ULL);
-  EXPECT_EQ(reject(RejectReason::kTypedGemmReject3mEp) - rb, 1ULL);
+  EXPECT_EQ(static_cast<int>(rc_off), static_cast<int>(CUBLAS_STATUS_SUCCESS));
+  EXPECT_EQ(static_cast<int>(rc_our), static_cast<int>(CUBLAS_STATUS_SUCCESS));
+  EXPECT_EQ(static_cast<int>(rc_our2), static_cast<int>(CUBLAS_STATUS_SUCCESS));
 
-  FreeDevice(&ba); FreeDevice(&bb); FreeDevice(&bc);
+  // 数值：C≡k 精确（A/B 全 (1,0)、alpha=(1,0)、beta=(0,0) → C[i][j]=(k,0)）；
+  // 与官方逐位一致；跨运行逐位一致。
+  std::vector<cuComplex> raw_off(bc_off.bytes / 8), raw_our(bc_our.bytes / 8),
+      raw_our2(bc_our2.bytes / 8);
+  ASSERT_TRUE(DownloadC32(bc_off, &raw_off));
+  ASSERT_TRUE(DownloadC32(bc_our, &raw_our));
+  ASSERT_TRUE(DownloadC32(bc_our2, &raw_our2));
+  int bad = 0;
+  for (int i = 0; i < m * n; ++i) {
+    if (raw_our[i].x != static_cast<float>(k) || raw_our[i].y != 0.0f) ++bad;
+  }
+  EXPECT_EQ(bad, 0);
+  EXPECT_EQ(std::memcmp(raw_our.data(), raw_off.data(), raw_our.size() * 8), 0);
+  EXPECT_EQ(std::memcmp(raw_our.data(), raw_our2.data(), raw_our.size() * 8), 0);
+
+  FreeDevice(&ba); FreeDevice(&bb); FreeDevice(&bc_off);
+  FreeDevice(&bc_our); FreeDevice(&bc_our2);
   OfficialDestroy()(handle);
 }
 
@@ -2828,8 +2854,8 @@ TEST(CublasTypedGemmZ, ZgemmBatchedLocal) {
   OfficialDestroy()(handle);
 }
 
-// ── Zgemm3m：EP 转发（3m_ep 计数）──────────────────────────────────────────────
-TEST(CublasTypedGemmZ, Zgemm3mIsEpForward) {
+// ── Zgemm3m：本地（SA-0116 接线后：local 计数 Δ + C≡k 精确 + 与官方逐位 + 跨运行自洽）──
+TEST(CublasTypedGemmZ, Zgemm3mRoutesLocalAfterWiring) {
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);
   if (handle == nullptr) SKIP_TEST(reason);
@@ -2837,7 +2863,6 @@ TEST(CublasTypedGemmZ, Zgemm3mIsEpForward) {
   Zgemm3mFnT ours = ProductZgemm3m();
   auto z_local = ProductZLocal();
   auto z3m_local = ProductZ3mLocal();
-  auto launch = ProductZcplx64Launch();
   auto reject = ProductRejectCount();
   if (ours == nullptr || official == nullptr) {
     OfficialDestroy()(handle);
@@ -2849,35 +2874,61 @@ TEST(CublasTypedGemmZ, Zgemm3mIsEpForward) {
   std::vector<cuDoubleComplex> a(m * k, cuDoubleComplex{1.0, 0.0});
   std::vector<cuDoubleComplex> b(k * n, cuDoubleComplex{1.0, 0.0});
   std::vector<cuDoubleComplex> c0(m * n, cuDoubleComplex{0.0, 0.0});
-  DeviceBuffer ba, bb, bc;
-  if (!UploadC64(a, &ba) || !UploadC64(b, &bb) || !UploadC64(c0, &bc)) {
+  DeviceBuffer ba, bb, bc_off, bc_our, bc_our2;
+  if (!UploadC64(a, &ba) || !UploadC64(b, &bb) || !UploadC64(c0, &bc_off) ||
+      !UploadC64(c0, &bc_our) || !UploadC64(c0, &bc_our2)) {
     OfficialDestroy()(handle);
     SKIP_TEST("设备分配/上传失败");
   }
 
+  // 官方参照（独立 C 缓冲）。
   const cublasStatus_t rc_off =
       official(handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha,
                reinterpret_cast<const cuDoubleComplex*>(ba.ptr), m,
                reinterpret_cast<const cuDoubleComplex*>(bb.ptr), k, &beta,
-               reinterpret_cast<cuDoubleComplex*>(bc.ptr), m);
+               reinterpret_cast<cuDoubleComplex*>(bc_off.ptr), m);
   SyncHandleStream(handle);
+
   const unsigned long long lb = z_local();
   const unsigned long long l3 = z3m_local();
-  const uint64_t nb = launch();
   const unsigned long long rb = reject(RejectReason::kTypedGemmReject3mEp);
   const cublasStatus_t rc_our =
       ours(handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha,
            reinterpret_cast<const cuDoubleComplex*>(ba.ptr), m,
            reinterpret_cast<const cuDoubleComplex*>(bb.ptr), k, &beta,
-           reinterpret_cast<cuDoubleComplex*>(bc.ptr), m);
+           reinterpret_cast<cuDoubleComplex*>(bc_our.ptr), m);
+  SyncHandleStream(handle);
+  // 本地路由（第一遍调用后）：恰好一次 local；3m_ep 不动。
+  EXPECT_EQ(z_local() - lb, 1ULL);
+  EXPECT_EQ(z3m_local() - l3, 1ULL);
+  EXPECT_EQ(reject(RejectReason::kTypedGemmReject3mEp) - rb, 0ULL);
+  // 跨运行自洽（第二遍，独立缓冲）。
+  const cublasStatus_t rc_our2 =
+      ours(handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha,
+           reinterpret_cast<const cuDoubleComplex*>(ba.ptr), m,
+           reinterpret_cast<const cuDoubleComplex*>(bb.ptr), k, &beta,
+           reinterpret_cast<cuDoubleComplex*>(bc_our2.ptr), m);
   SyncHandleStream(handle);
 
-  EXPECT_EQ(static_cast<int>(rc_our), static_cast<int>(rc_off));
-  EXPECT_EQ(z_local() - lb, 0ULL);
-  EXPECT_EQ(z3m_local() - l3, 0ULL);
-  EXPECT_EQ(launch() - nb, 0ULL);
-  EXPECT_EQ(reject(RejectReason::kTypedGemmReject3mEp) - rb, 1ULL);
+  EXPECT_EQ(static_cast<int>(rc_off), static_cast<int>(CUBLAS_STATUS_SUCCESS));
+  EXPECT_EQ(static_cast<int>(rc_our), static_cast<int>(CUBLAS_STATUS_SUCCESS));
+  EXPECT_EQ(static_cast<int>(rc_our2), static_cast<int>(CUBLAS_STATUS_SUCCESS));
 
-  FreeDevice(&ba); FreeDevice(&bb); FreeDevice(&bc);
+  // 数值：C≡k 精确（fp64）；与官方逐位一致；跨运行逐位一致。
+  std::vector<cuDoubleComplex> raw_off(bc_off.bytes / 16),
+      raw_our(bc_our.bytes / 16), raw_our2(bc_our2.bytes / 16);
+  ASSERT_TRUE(DownloadC64(bc_off, &raw_off));
+  ASSERT_TRUE(DownloadC64(bc_our, &raw_our));
+  ASSERT_TRUE(DownloadC64(bc_our2, &raw_our2));
+  int bad = 0;
+  for (int i = 0; i < m * n; ++i) {
+    if (raw_our[i].x != static_cast<double>(k) || raw_our[i].y != 0.0) ++bad;
+  }
+  EXPECT_EQ(bad, 0);
+  EXPECT_EQ(std::memcmp(raw_our.data(), raw_off.data(), raw_our.size() * 16), 0);
+  EXPECT_EQ(std::memcmp(raw_our.data(), raw_our2.data(), raw_our.size() * 16), 0);
+
+  FreeDevice(&ba); FreeDevice(&bb); FreeDevice(&bc_off);
+  FreeDevice(&bc_our); FreeDevice(&bc_our2);
   OfficialDestroy()(handle);
 }

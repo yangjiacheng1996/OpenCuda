@@ -116,6 +116,14 @@ enum TypedGemmRejectReason {
   //   与风险」的主动裁决。报告见 docs/reports/surface/SA-0115.md。
   kTypedGemmReject3mEp,
 
+  // ── SA-0116 追加（只追加不改动 —— 与枚举同序）───────────────────────────────
+  //   3m 本地化的**缓冲分配失败**出口（红线 F）：9 块临时设备缓冲（cuMemAllocAsync）
+  //   任一失败 / 尺寸溢出 → 释放已分配的（同 stream）→ **转发放行**（此时一个内核都
+  //   还没启动，转发安全；官方自己在设备上处理）。⚠ 与 kTypedGemmRejectDeviceArray
+  //   的注释（SA-0115 预留给「3m 缓冲分配失败」）相比，SA-0116 起 3m 的缓冲失败
+  //   单独计这个原因（归因更清楚）；device_array 仍只计「设备指针数组读不回」等。
+  kTypedGemmReject3mBufFail,
+
   // 哨兵 = 原因总数（新原因加在这一行**之前**，数值只追加不改动）。
   kTypedGemmRejectReasonCount,
 };
@@ -142,6 +150,8 @@ inline const char* TypedGemmRejectReasonName(int reason) {
       "driver_launch",
       // SA-0115 层 ③ 追加（只追加不改动 —— 与枚举同序）。
       "3m_ep",
+      // SA-0116 追加（只追加不改动 —— 与枚举同序）。
+      "3m_buf_fail",
   };
   if (reason < 0 || reason >= kTypedGemmRejectReasonCount) {
     return "unknown";
