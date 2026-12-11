@@ -178,6 +178,14 @@ const char* const kShellSymbols[] = {
 
 constexpr char kCudnnSoname[] = "libcudnn.so.9";
 
+// SA-0123：「产物或官方改名副本未就绪」的统一 SKIP 文案 —— 旧文案
+// （「产物或官方改名副本未就绪」）没写补救路径。两条补救路径：
+//   ① 先跑 tools/forward/prepare_real_libs.py 生成改名副本；
+//   ② 或 export OPENCUDA_REAL_LIB_DIR=<含改名副本的目录>。
+const char* const kNotReadySkipReason =
+    "产物或官方改名副本未就绪（补救：① 先跑 tools/forward/prepare_real_libs.py "
+    "准备改名副本；② 或 export OPENCUDA_REAL_LIB_DIR=<含改名副本的目录>）";
+
 // ════════════════════════════════════════════════════════════════════════════
 // 产物侧 / 官方侧加载（test_cudnn_observed_forward.cc 同款）
 // ════════════════════════════════════════════════════════════════════════════
@@ -796,7 +804,7 @@ TEST(CudnnObservedOpsBehavior, PoolingDescriptorRoundTripViaOfficialGetter) {
   const ProductApi product = LoadProduct();
   const OfficialApi official = LoadOfficial();
   if (!product.Ready() || !official.Ready()) {
-    SKIP_TEST("产物或官方改名副本未就绪");
+    SKIP_TEST(kNotReadySkipReason);
   }
 
   // 两个描述符（隔离性）。
@@ -887,6 +895,13 @@ std::vector<int> PoolingOutputDims(const std::vector<int>& x_dims,
 
 void RunPoolingNumerics(const ProductApi& product, const OfficialApi& official,
                         const PoolCase& item) {
+  // SA-0123：防御线（**不得只靠它** —— wrapper TEST 的 guard 才是主防线）。
+  // 若将来有人删掉 wrapper 的 guard，这里把「空指针 core dump」变成可见 FAIL
+  // （EXPECT_TRUE(false)），而不是静默跳过或崩溃。正常路径永不触发。
+  if (!product.Ready() || !official.Ready()) {
+    EXPECT_TRUE(false);
+    return;
+  }
   Tolerance tolerance;
   if (!LoadCudnnTolerance(&tolerance)) {
     SKIP_TEST("读不到 tolerance.json 的 libcudnn.so.9 档位（不另写一份容差）");
@@ -1036,6 +1051,15 @@ void RunPoolingNumerics(const ProductApi& product, const OfficialApi& official,
 }
 
 TEST(CudnnObservedOpsBehavior, PoolingForwardNumericsMatchOfficial) {
+  // SA-0123：wrapper 层 guard —— 必须放循环之前。SKIP_TEST 是 return 型宏：
+  // guard 放进 RunPoolingNumerics helper 只能 return 出 helper，下面的循环会
+  // 带着空指针继续下一轮 → 缺改名副本时 core dump（PM 复现铁证，SA-0123 任务书
+  // §一）。guard 未触发（env 齐备）时执行与修复前完全一致（同断言、同计数）。
+  const ProductApi product = LoadProduct();
+  const OfficialApi official = LoadOfficial();
+  if (!product.Ready() || !official.Ready()) {
+    SKIP_TEST(kNotReadySkipReason);
+  }
   const std::vector<PoolCase> cases = {
       // 观测形状族：ResNet 系 7×7 max（window 3 / stride 2）。
       {"max_7x7", {1, 2, 7, 7}, {3, 3}, {0, 0}, {2, 2}, kPoolMax,
@@ -1058,7 +1082,7 @@ TEST(CudnnObservedOpsBehavior, PoolingForwardNumericsMatchOfficial) {
        kNanPropagate, 44, true},
   };
   for (const PoolCase& item : cases) {
-    RunPoolingNumerics(LoadProduct(), LoadOfficial(), item);
+    RunPoolingNumerics(product, official, item);
   }
 }
 
@@ -1078,6 +1102,13 @@ struct BnCase {
 
 void RunBnNumerics(const ProductApi& product, const OfficialApi& official,
                    const BnCase& item) {
+  // SA-0123：防御线（**不得只靠它** —— wrapper TEST 的 guard 才是主防线）。
+  // 与 RunPoolingNumerics 同款：若将来 wrapper 的 guard 被删，这里把
+  // 「空指针 core dump」变成可见 FAIL。正常路径永不触发。
+  if (!product.Ready() || !official.Ready()) {
+    EXPECT_TRUE(false);
+    return;
+  }
   Tolerance tolerance;
   if (!LoadCudnnTolerance(&tolerance)) {
     SKIP_TEST("读不到 tolerance.json 的 libcudnn.so.9 档位");
@@ -1231,6 +1262,15 @@ void RunBnNumerics(const ProductApi& product, const OfficialApi& official,
 }
 
 TEST(CudnnObservedOpsBehavior, BnInferenceNumericsMatchOfficial) {
+  // SA-0123：wrapper 层 guard —— 与 PoolingForwardNumericsMatchOfficial 同病灶
+  // （PM 复现铁证：缺改名副本时本用例同样 core dump，registry 只点名 pooling、
+  // BN 是同病灶漏记）。guard 必须放循环之前（SKIP_TEST 是 return 型宏，放
+  // RunBnNumerics helper 里挡不住循环下一轮的空指针）。
+  const ProductApi product = LoadProduct();
+  const OfficialApi official = LoadOfficial();
+  if (!product.Ready() || !official.Ready()) {
+    SKIP_TEST(kNotReadySkipReason);
+  }
   // ResNet-50 真实形状族（coverage.csv observed shapes；N=1 单图推理）。
   const std::vector<BnCase> cases = {
       {"spatial_64_112", 1, 64, 112, 112, false, 101},
@@ -1242,7 +1282,7 @@ TEST(CudnnObservedOpsBehavior, BnInferenceNumericsMatchOfficial) {
       {"spatial_8_32_28", 8, 32, 28, 28, false, 107},
   };
   for (const BnCase& item : cases) {
-    RunBnNumerics(LoadProduct(), LoadOfficial(), item);
+    RunBnNumerics(product, official, item);
   }
 }
 
@@ -1262,7 +1302,7 @@ TEST(CudnnObservedOpsBehavior, BnInferenceRoutingMatrix) {
   const ProductApi product = LoadProduct();
   const OfficialApi official = LoadOfficial();
   if (!product.Ready() || !official.Ready()) {
-    SKIP_TEST("产物或官方改名副本未就绪");
+    SKIP_TEST(kNotReadySkipReason);
   }
   if (!EnsureCurrentContext()) {
     SKIP_TEST("建不出 CUDA 上下文（当前环境没有可用 GPU？）");
@@ -1547,7 +1587,7 @@ TEST(CudnnObservedOpsBehavior, PoolingForwardRoutingMatrix) {
   const ProductApi product = LoadProduct();
   const OfficialApi official = LoadOfficial();
   if (!product.Ready() || !official.Ready()) {
-    SKIP_TEST("产物或官方改名副本未就绪");
+    SKIP_TEST(kNotReadySkipReason);
   }
   if (!EnsureCurrentContext()) {
     SKIP_TEST("建不出 CUDA 上下文（当前环境没有可用 GPU？）");

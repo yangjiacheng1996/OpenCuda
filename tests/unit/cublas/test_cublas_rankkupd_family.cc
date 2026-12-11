@@ -155,6 +155,17 @@ bool ResolveRuHooks(RuHooks* hooks, std::string* err) {
     *err = "产物 libcublas.so.13 未就绪";
     return false;
   }
+  // SA-0123（PM 裁决 A，2026-12-11）：缺官方改名副本时，本文件经
+  // NewOfficialHandle/OffSym 取到的官方函数指针为 null，未判空即调用 →
+  // core dump（场景 A 全量在 GerTolerance 处 SIGSEGV）。照
+  // test_cublas_gemm_batched_family.cc:464 GpuPrerequisites 既有模式补官方
+  // 符号判空（OffCreate/OffDestroy 双判，同时覆盖 line 496 的 OffDestroy()(h)
+  // 隐患）；err 文案与 cudnn 侧 kNotReadySkipReason 一致（含两条补救路径）。
+  if (OffCreate() == nullptr || OffDestroy() == nullptr) {
+    *err = "cuBLAS 的改名副本未准备（补救：① 先跑 tools/forward/prepare_real_libs.py "
+           "准备改名副本；② 或 export OPENCUDA_REAL_LIB_DIR=<含改名副本的目录>）";
+    return false;
+  }
   hooks->reject = reinterpret_cast<CountFn>(dlsym(h, "opencuda_cublas_rankkupd_reject_count"));
   hooks->local = reinterpret_cast<TotalFn>(dlsym(h, "opencuda_cublas_rankkupd_local_count"));
   hooks->ger = reinterpret_cast<TotalFn>(dlsym(h, "opencuda_cublas_rankkupd_ger_local_count"));
