@@ -549,7 +549,8 @@ cublasHandle_t PrepareCommon(std::string* reason) {
 TEST(CublasSgemm, SupportedShapesMatchOfficialBitwise) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);
@@ -581,7 +582,8 @@ TEST(CublasSgemm, SupportedShapesMatchOfficialBitwise) {
 TEST(CublasSgemm, AllTransposeCombinationsMatchOfficialBitwise) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);
@@ -614,7 +616,8 @@ TEST(CublasSgemm, AllTransposeCombinationsMatchOfficialBitwise) {
 TEST(CublasSgemm, AlphaZeroMatchesOfficialBitwise) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);
@@ -643,7 +646,8 @@ TEST(CublasSgemm, AlphaZeroMatchesOfficialBitwise) {
 TEST(CublasSgemm, BetaZeroMatchesOfficialBitwise) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);
@@ -672,7 +676,8 @@ TEST(CublasSgemm, BetaZeroMatchesOfficialBitwise) {
 TEST(CublasSgemm, InPlaceMatchesOfficialBitwise) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);
@@ -701,7 +706,8 @@ TEST(CublasSgemm, InPlaceMatchesOfficialBitwise) {
 TEST(CublasSgemm, NonAlignedLeadingDimensionsMatchOfficialBitwise) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);
@@ -737,7 +743,8 @@ TEST(CublasSgemm, NonAlignedLeadingDimensionsMatchOfficialBitwise) {
 TEST(CublasSgemm, DevicePointerModeIsForwardedToOfficial) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   std::string reason;
   cublasHandle_t handle = PrepareCommon(&reason);

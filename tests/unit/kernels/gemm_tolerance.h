@@ -24,6 +24,8 @@
 #include <cstdlib>
 #include <string>
 
+#include "test_tolerance_path.h"  // SA-0127：tolerance.json 路径三级解析（hermetic 兜底）
+
 namespace opencuda {
 namespace kernel_test {
 
@@ -36,12 +38,23 @@ struct Tolerance {
 // 从 tests/differential/tolerance.json 读 models.cublas_lt_gemm.fp32 档位。
 //
 // 返回 false → 读不到 / 解析失败（调用方应跳过测试，不要用兜底数字）。
+//
+// SA-0127：路径解析收敛到 ResolveToleranceJsonPath —— env OPENCUDA_TOLERANCE_JSON
+// 覆盖 → 烘焙 OPENCUDA_REPO_ROOT → 构建目录副本（每次构建刷新）。烘焙树死了不再
+// 假 SKIP；全失败时解析轨迹打 stderr 并写入 LastToleranceResolveTrace()（SKIP
+// 调用点拼接它 —— 「理由要能指路」）。**签名不变**（并行批依赖）。
 inline bool LoadFp32Tolerance(Tolerance* out) {
-  const std::string path =
-      std::string(OPENCUDA_REPO_ROOT) + "/tests/differential/tolerance.json";
+  std::string trace;
+  const std::string path = ::opencuda::test::ResolveToleranceJsonPath(&trace);
+  if (path.empty()) {
+    std::fprintf(stderr, "    [tol] %s\n", trace.c_str());
+    return false;
+  }
   std::FILE* file = std::fopen(path.c_str(), "rb");
   if (file == nullptr) {
-    std::fprintf(stderr, "    [tol] 读不到 %s\n", path.c_str());
+    std::fprintf(stderr,
+                 "    [tol] 打不开 %s（解析器确认其存在 —— 查权限/竞态）\n",
+                 path.c_str());
     return false;
   }
   std::string text;

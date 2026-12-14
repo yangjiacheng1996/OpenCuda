@@ -15,18 +15,29 @@
 #include <string>
 
 #include "kernels/gemm_tolerance.h"   // Tolerance 结构体
+#include "test_tolerance_path.h"      // SA-0127：tolerance.json 路径三级解析（hermetic 兜底）
 
 namespace opencuda {
 namespace kernel_test {
 
 // 从 tolerance.json 的 models.cublas_lt_gemm 段读指定 dtype 档位（"fp16"/"bf16"）。
 // 返回 false → 读不到 / 解析失败（调用方应跳过测试）。
+//
+// SA-0127：路径解析与 gemm_tolerance.h 同款收敛到 ResolveToleranceJsonPath
+// （env 覆盖 → 烘焙 REPO_ROOT → 构建目录副本）；烘焙树死了不再假 SKIP。
+// **签名不变**（并行批依赖）。
 inline bool LoadHalfTolerance(const char* dtype_key, Tolerance* out) {
-  const std::string path =
-      std::string(OPENCUDA_REPO_ROOT) + "/tests/differential/tolerance.json";
+  std::string trace;
+  const std::string path = ::opencuda::test::ResolveToleranceJsonPath(&trace);
+  if (path.empty()) {
+    std::fprintf(stderr, "    [tol] %s\n", trace.c_str());
+    return false;
+  }
   std::FILE* file = std::fopen(path.c_str(), "rb");
   if (file == nullptr) {
-    std::fprintf(stderr, "    [tol] 读不到 %s\n", path.c_str());
+    std::fprintf(stderr,
+                 "    [tol] 打不开 %s（解析器确认其存在 —— 查权限/竞态）\n",
+                 path.c_str());
     return false;
   }
   std::string text;

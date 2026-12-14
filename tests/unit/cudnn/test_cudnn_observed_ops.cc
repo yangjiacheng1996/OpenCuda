@@ -67,6 +67,7 @@
 #include "forward/forward_manifest.h"
 #include "kernels/cuda_driver_test_support.h"
 #include "test_framework.h"
+#include "test_tolerance_path.h"  // SA-0127：tolerance.json 路径三级解析（hermetic 兜底）
 
 namespace {
 
@@ -438,12 +439,23 @@ struct Tolerance {
 
 // 读 libraries."libcudnn.so.9".numeric（红线 A：既有档能套 —— 本批 fp32 全套上；
 // fp16 不适用：官方 legacy BN 拒绝 HALF，pooling HALF 走转发，见交付说明）。
+//
+// SA-0127：路径解析收敛到 ResolveToleranceJsonPath —— env OPENCUDA_TOLERANCE_JSON
+// 覆盖 → 烘焙 OPENCUDA_REPO_ROOT → 构建目录副本（每次构建刷新）。烘焙树死了不再
+// 假 SKIP（本文件的数值用例曾在 SA-0123 因此 masked 崩溃病灶）；全失败时解析轨迹
+// 打 stderr 并写入 LastToleranceResolveTrace()（SKIP 调用点拼接）。**签名不变**。
 bool LoadCudnnTolerance(Tolerance* out) {
-  const std::string path =
-      std::string(OPENCUDA_REPO_ROOT) + "/tests/differential/tolerance.json";
+  std::string trace;
+  const std::string path = ::opencuda::test::ResolveToleranceJsonPath(&trace);
+  if (path.empty()) {
+    std::fprintf(stderr, "    [tol] %s\n", trace.c_str());
+    return false;
+  }
   std::FILE* file = std::fopen(path.c_str(), "rb");
   if (file == nullptr) {
-    std::fprintf(stderr, "    [tol] 读不到 %s\n", path.c_str());
+    std::fprintf(stderr,
+                 "    [tol] 打不开 %s（解析器确认其存在 —— 查权限/竞态）\n",
+                 path.c_str());
     return false;
   }
   std::string text;
@@ -904,7 +916,8 @@ void RunPoolingNumerics(const ProductApi& product, const OfficialApi& official,
   }
   Tolerance tolerance;
   if (!LoadCudnnTolerance(&tolerance)) {
-    SKIP_TEST("读不到 tolerance.json 的 libcudnn.so.9 档位（不另写一份容差）");
+    SKIP_TEST(std::string("读不到 tolerance.json 的 libcudnn.so.9 档位（不另写一份容差）") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   if (!EnsureCurrentContext()) {
     SKIP_TEST("建不出 CUDA 上下文（当前环境没有可用 GPU？）");
@@ -1111,7 +1124,8 @@ void RunBnNumerics(const ProductApi& product, const OfficialApi& official,
   }
   Tolerance tolerance;
   if (!LoadCudnnTolerance(&tolerance)) {
-    SKIP_TEST("读不到 tolerance.json 的 libcudnn.so.9 档位");
+    SKIP_TEST(std::string("读不到 tolerance.json 的 libcudnn.so.9 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   if (!EnsureCurrentContext()) {
     SKIP_TEST("建不出 CUDA 上下文（当前环境没有可用 GPU？）");

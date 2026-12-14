@@ -39,6 +39,7 @@
 
 #include "libcudart/cudnn/cudnn_graph_rebuild.h"
 #include "test_framework.h"
+#include "test_tolerance_path.h"  // SA-0127：仓内资产路径三级解析（hermetic 兜底）
 
 #ifndef OPENCUDA_REPO_ROOT
 #error "OPENCUDA_REPO_ROOT 未定义（CMakeLists.txt 的单测目标应提供它）"
@@ -303,15 +304,28 @@ std::string BuildPlanJson(const ProfileConv& conv) {
   return out;
 }
 
-const char* kProfilePath =
-    OPENCUDA_REPO_ROOT "/docs/cudnn_profile/raw/resnet50-pytorch.cudnnprofile.json";
+// 画像文件的仓内相对路径。
+const char* const kProfileRepoRelPath =
+    "docs/cudnn_profile/raw/resnet50-pytorch.cudnnprofile.json";
+
+// SA-0127：画像文件路径三级解析（env OPENCUDA_REPO_ROOT → 烘焙 → 构建目录镜像
+// 快照副本，CMakeLists 的 opencuda_test_asset_copies 每次构建刷新）。烘焙树死了
+// 不再假 SKIP「画像文件不存在」—— 与 tolerance.json 同款病灶、同款修法。
+std::string ResolveProfilePath(std::string* trace) {
+  return ::opencuda::test::ResolveRepoAssetPath(kProfileRepoRelPath, trace);
+}
 
 }  // namespace
 
 TEST(CudnnGraphRebuildProfile, RebuildMatchesRecordedSetValues) {
+  std::string trace;
+  const std::string profile_path = ResolveProfilePath(&trace);
+  if (profile_path.empty()) {
+    SKIP_TEST("画像文件不存在：" + trace);
+  }
   std::string text;
-  if (!ReadWholeFile(kProfilePath, &text)) {
-    SKIP_TEST(std::string("画像文件不存在：") + kProfilePath);
+  if (!ReadWholeFile(profile_path, &text)) {
+    SKIP_TEST(std::string("读不到画像文件: ") + profile_path);
   }
 
   JsonValue root;
@@ -379,9 +393,14 @@ TEST(CudnnGraphRebuildProfile, RebuildMatchesRecordedSetValues) {
 TEST(CudnnGraphRebuildProfile, AgreesWithCapturedPlanJson) {
   // 跨来源一致性：画像 Set 值（经合成 JSON 重建）必须与真实捕获的 plan JSON
   // 的解析结果一致 —— 两条独立证据链必须指向同一组参数。
+  std::string trace;
+  const std::string profile_path = ResolveProfilePath(&trace);
+  if (profile_path.empty()) {
+    SKIP_TEST("画像文件不存在：" + trace);
+  }
   std::string text;
-  if (!ReadWholeFile(kProfilePath, &text)) {
-    SKIP_TEST(std::string("画像文件不存在：") + kProfilePath);
+  if (!ReadWholeFile(profile_path, &text)) {
+    SKIP_TEST(std::string("读不到画像文件: ") + profile_path);
   }
   JsonValue root;
   std::string error;

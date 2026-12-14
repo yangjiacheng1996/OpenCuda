@@ -410,7 +410,8 @@ void ExpectHalfMatches(const HalfCase& item, const char* what,
                        bool (*load_tolerance)(Tolerance*)) {
   Tolerance tolerance;
   if (!load_tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tolerance.json 的对应档位（不另写一份容差）");
+    SKIP_TEST(std::string("读不到 tolerance.json 的对应档位（不另写一份容差）") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   if (!EnsureCurrentContext()) {
     SKIP_TEST("建不出 CUDA 上下文（当前环境没有可用 GPU？）");

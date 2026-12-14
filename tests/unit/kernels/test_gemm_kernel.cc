@@ -237,7 +237,8 @@ int CompareWithReference(const std::vector<float>& actual,
 void ExpectMatchesReference(const GemmCase& item, const char* what) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位（不另写一份容差）");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位（不另写一份容差）") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   if (!EnsureCurrentContext()) {
     SKIP_TEST("建不出 CUDA 上下文（当前环境没有可用 GPU？）");
@@ -502,7 +503,8 @@ TEST(GemmKernel, InPlaceCEqualsDColumnMajor) {
 TEST(GemmKernel, AggregateSumStaysWithinFp32Tolerance) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   if (!EnsureCurrentContext()) {
     SKIP_TEST("建不出 CUDA 上下文（当前环境没有可用 GPU？）");

@@ -454,7 +454,8 @@ int CompareBuffers(const std::vector<float>& actual, const std::vector<float>& e
 TEST(CublasLtMatmul, SupportedFp32ConfigUsesLocalKernel) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   if (ProductHandle() == nullptr) {
     SKIP_TEST("找不到（或 dlopen 失败）本项目的产物 libcublasLt.so.13");
@@ -637,7 +638,8 @@ TEST(CublasLtMatmul, UnsupportedComputeTypeIsForwardedToOfficial) {
 TEST(CublasLtMatmul, UnsupportedEpilogueIsForwardedToOfficial) {
   Tolerance tolerance;
   if (!LoadFp32Tolerance(&tolerance)) {
-    SKIP_TEST("读不到 tests/differential/tolerance.json 的 fp32 档位");
+    SKIP_TEST(std::string("读不到 tests/differential/tolerance.json 的 fp32 档位") +
+              ::opencuda::test::LastToleranceResolveTrace());
   }
   if (ProductHandle() == nullptr) {
     SKIP_TEST("找不到（或 dlopen 失败）本项目的产物 libcublasLt.so.13");

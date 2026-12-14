@@ -59,6 +59,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <cuda_runtime_api.h>
 
@@ -67,6 +68,7 @@
 #include "forward/forward_manifest.h"
 #include "opencuda/opencuda_forward.h"
 #include "test_framework.h"
+#include "test_tolerance_path.h"  // SA-0127：仓内资产路径三级解析（hermetic 兜底）
 
 namespace {
 
@@ -168,15 +170,6 @@ bool SameFile(const std::string& a, const std::string& b) {
 
 // 一个「哨兵」int：用来证明出参**真的被写过**（而不是保持调用前的值）。
 constexpr int kSentinel = -0x5A5A;
-
-// 仓库根目录（CMake 在编译单元测试时用 OPENCUDA_REPO_ROOT 定义）。
-std::string RepoRoot() {
-#ifdef OPENCUDA_REPO_ROOT
-  return std::string(OPENCUDA_REPO_ROOT);
-#else
-  return std::string();
-#endif
-}
 
 // 读一个文本文件（失败返回 false）。
 bool ReadTextFile(const std::string& path, std::string* out) {
@@ -935,11 +928,9 @@ TEST(CudartDevice, DeviceResetChildProbe) {
 //    所以下面还断言每个符号**恰好**匹配一次：多出来的匹配说明注释里
 //    混进了伪签名（会让某个**没有**实现的符号被误判，产物里就缺它）。
 TEST(CudartDevice, GeneratorAutoScanRecognizesAllGroupSymbolsAsStrongDefinitions) {
-  const std::string root = RepoRoot();
-  if (root.empty()) {
-    SKIP_TEST("OPENCUDA_REPO_ROOT 未定义，无法定位源文件");
-  }
-
+  // SA-0127：三级解析（env OPENCUDA_REPO_ROOT → 烘焙 → 构建目录源码快照副本）——
+  // 烘焙树死了不再假 SKIP（CMakeLists 的 opencuda_test_asset_copies 每次构建刷新
+  // 这 5 个文件的镜像快照；解析器见 test_tolerance_path.h）。
   const char* const kSourceFiles[] = {
       "src/libcudart/device/device_query.cc",
       "src/libcudart/device/device_control.cc",
@@ -949,16 +940,29 @@ TEST(CudartDevice, GeneratorAutoScanRecognizesAllGroupSymbolsAsStrongDefinitions
   };
   constexpr size_t kSourceFileCount = sizeof(kSourceFiles) / sizeof(kSourceFiles[0]);
 
+  // ⚠️ 维护契约：这里增删文件时，同步 CMakeLists.txt opencuda_test_asset_copies
+  //   的源码快照 copy 行 —— 否则 hermetic 兜底找不到新资产。
+  std::vector<std::string> source_paths;
+  source_paths.reserve(kSourceFileCount);
+  for (size_t i = 0; i < kSourceFileCount; ++i) {
+    std::string trace;
+    const std::string path =
+        ::opencuda::test::ResolveRepoAssetPath(kSourceFiles[i], &trace);
+    if (path.empty()) {
+      SKIP_TEST(std::string("读不到源文件 ") + kSourceFiles[i] + "：" + trace);
+    }
+    source_paths.push_back(path);
+  }
+
   // 与 tools/forward/gen_forwarders.py 的 define_re 等价（逐行应用）。
   const std::regex define_re(
       R"(^\s*(?:extern\s+"C"\s+)?(?:[A-Za-z_][\w:<>,\s\*&]*?)\s+([A-Za-z_]\w*)\s*\([^;{]*\)\s*\{)");
 
   std::map<std::string, int> hits;
   for (size_t i = 0; i < kSourceFileCount; ++i) {
-    const std::string path = root + "/" + kSourceFiles[i];
     std::string text;
-    if (!ReadTextFile(path, &text)) {
-      SKIP_TEST(std::string("读不到源文件: ") + path);
+    if (!ReadTextFile(source_paths[i], &text)) {
+      SKIP_TEST(std::string("读不到源文件: ") + source_paths[i]);
     }
 
     std::istringstream lines(text);

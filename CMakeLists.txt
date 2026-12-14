@@ -740,6 +740,65 @@ if(OPENCUDA_BUILD_TESTS AND OPENCUDA_MODE STREQUAL "ours")
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/*.cc")
   list(SORT OPENCUDA_UNIT_SOURCES)
 
+  # ── SA-0127 · 单测 hermetic 资产副本（每次构建刷新）──────────────────────────
+  #
+  # 根治的病灶：CMakeLists 把 OPENCUDA_REPO_ROOT（configure 时的源码树）烘焙进
+  # 测试二进制，测试用它定位仓内资产（tolerance.json / cudnn 画像 / 生成器自动
+  # 扫描用例的源码快照）。**构建时的源码树若被删/改名**（常见：agent 的
+  # ~/saNNNN-clean scratch 树批次结束后被清理），依赖这些资产的用例全部**假 SKIP** ——
+  # 不失败、但静默失去覆盖，且会 masked 崩溃类病灶（SA-0123 两次实证）。
+  #
+  # 修法：资产复制进构建目录（与测试二进制同目录 → <executable_dir> 兜底），
+  # 解析走 tests/unit/test_tolerance_path.h 的三级链（env 覆盖 → 烘焙 REPO_ROOT
+  # → 构建目录副本）。烘焙树死后测试照样跑。
+  #
+  # ⚠️ 为什么是 add_custom_target（每次构建都跑）而不是 configure-time file(COPY)：
+  #   tolerance.json 后续批次会加档位（如 bf16 LLM 档）→ configure-time 副本会
+  #   陈旧；custom target 每次构建执行 + copy_if_different → 副本恒与源文件同步，
+  #   未变时是 no-op（开销可忽略）。
+  #
+  # 副本布局（两种，解析器各自认领 —— 见 test_tolerance_path.h）：
+  #   * tolerance.json → 构建目录根**平铺**（ResolveToleranceJsonPath 以
+  #     <executable_dir>/tolerance.json 为 hermetic 兜底）；
+  #   * 画像 JSON / 源码快照 → 构建目录下**按仓内相对布局镜像**
+  #     （ResolveRepoAssetPath 以 <executable_dir>/<仓内相对路径> 为兜底）。
+  #
+  # ⚠️ 维护契约：tests/unit 新增仓内资产依赖时，在这里加对应 copy 行并走共享
+  #   解析器；源码快照清单与 test_cudart_device.cc 的 kSourceFiles 保持同步。
+  add_custom_target(opencuda_test_asset_copies ALL
+    # tolerance.json（平铺 —— ResolveToleranceJsonPath 的 hermetic 兜底点）
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential/tolerance.json"
+            "${CMAKE_CURRENT_BINARY_DIR}/tolerance.json"
+    # 镜像布局的目录骨架（画像 + 源码快照）
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+            "${CMAKE_CURRENT_BINARY_DIR}/docs/cudnn_profile/raw"
+            "${CMAKE_CURRENT_BINARY_DIR}/src/libcudart/device"
+            "${CMAKE_CURRENT_BINARY_DIR}/src/libcudart/error"
+    # cudnn 画像 JSON（test_cudnn_graph_rebuild_profile.cc 的证据链）
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/docs/cudnn_profile/raw/resnet50-pytorch.cudnnprofile.json"
+            "${CMAKE_CURRENT_BINARY_DIR}/docs/cudnn_profile/raw/resnet50-pytorch.cudnnprofile.json"
+    # 源码快照（test_cudart_device.cc 生成器自动扫描用例；5 个文件与它的
+    # kSourceFiles 一一对应 —— 增删那边必须同步这里）
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/device/device_query.cc"
+            "${CMAKE_CURRENT_BINARY_DIR}/src/libcudart/device/device_query.cc"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/device/device_control.cc"
+            "${CMAKE_CURRENT_BINARY_DIR}/src/libcudart/device/device_control.cc"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/device/device_env_query.cc"
+            "${CMAKE_CURRENT_BINARY_DIR}/src/libcudart/device/device_env_query.cc"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/error/error_state.cc"
+            "${CMAKE_CURRENT_BINARY_DIR}/src/libcudart/error/error_state.cc"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/libcudart/error/error_description.cc"
+            "${CMAKE_CURRENT_BINARY_DIR}/src/libcudart/error/error_description.cc"
+    COMMENT "SA-0127 · 刷新单测 hermetic 资产副本（tolerance.json + 画像 + 源码快照）"
+    VERBATIM)
+
   add_executable(opencuda_unit_tests
     $<TARGET_OBJECTS:opencuda_core>
     ${OPENCUDA_UNIT_SOURCES}
@@ -755,6 +814,10 @@ if(OPENCUDA_BUILD_TESTS AND OPENCUDA_MODE STREQUAL "ours")
     "${OPENCUDA_CUDA_INCLUDE_DIR}")
   target_compile_definitions(opencuda_unit_tests PRIVATE
     OPENCUDA_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+
+  # SA-0127：hermetic 资产副本先于测试二进制就绪（副本刷新见上方 custom target；
+  # 测试跑在构建完成之后，这里钉死顺序只是为了单独构建测试目标时也成立）。
+  add_dependencies(opencuda_unit_tests opencuda_test_asset_copies)
 
   # -O1：官方 `cudaMallocManaged` 的成败取决于**调用方**二进制的优化级别
   # （-O0→1、-O1→0、-O2→1，SA-0059 实测 3/3 确定性）→ 单测必须 -O1，
