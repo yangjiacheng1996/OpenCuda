@@ -55,6 +55,7 @@
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -451,6 +452,40 @@ void ExpectWithin(const char* what, const std::vector<double>& a,
   }
 }
 
+// ── 非确定感知判据辅助（SA-0146 follow-up；PM 验收 flaky 修复）───────────────
+//
+// 背景：官方 gg_bwd（reduction 累加次序）与 sf_bwd dx（散射累加）**非确定**
+// —— 同输入两次官方直调可差 1-ulp 级（PM 复跑 ×5：gg_bwd mismatch 3↔6、
+// max_abs 4.77e-07↔3.81e-06 跨 run 变化 = 非确定铁证）。对非确定函数做
+// bitwise（rtol=atol=0）断言必 racy。
+//
+// 判据（方案 A，非确定感知）：
+//   band    = 官方 ×K 次直调的两两 max_abs 最大值（实测非确定带）；
+//   floor   = kTerms · ulp(max|o1|)（首性原理最坏次序噪声上界：kTerms 个
+//             项、每项舍入 ≤ ulp(部分和)/2 → 总噪声 ≤ kTerms·ulp/2；取
+//             kTerms·ulp 为 2× 保守。覆盖 band=0 —— 非确定没在 K 次里显现）；
+//   threshold = max(band, floor)；断言 |W 桩 − o1| ≤ threshold（逐元素）。
+// 判别力：接线 bug（转错目标/垃圾指针/错符号）差 O(1) 量级 >> threshold
+// （~1e-5..1e-4）→ 仍然抓得住。
+
+// fp32 的 |v| 处 ulp：2^(floor(log2|v|) − 23)。
+double F32Ulp(double v) {
+  const double a = std::fabs(v);
+  if (a == 0.0) return 0.0;
+  return std::ldexp(1.0, (int)std::floor(std::log2(a)) - 23);
+}
+
+// 两向量最大绝对差（尺寸取 min）。
+double MaxAbsDiff(const std::vector<double>& a, const std::vector<double>& b) {
+  double m = 0.0;
+  const size_t n = std::min(a.size(), b.size());
+  for (size_t i = 0; i < n; ++i) {
+    const double d = std::fabs(a[i] - b[i]);
+    if (d > m) m = d;
+  }
+  return m;
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 // CPU 参照（double 域；独立交叉验证 —— 双独立互证的一翼；SA-0146 探针钉死的
 // 语义：align_corners=true 逆变换 + floor + 零填充 + 逐通道）
@@ -663,8 +698,8 @@ TEST(CudnnStfSfFwdNumerics, VsOfficialAndRef) {
 // probe3 c1–c6 钉死），stDesc 无 getter → 门不可验证 → 本地路径无法保证
 // 错误透传（会伪造成功）→ 维持 W（详见 cudnn_stf_sampler.cc 文件头 +
 // SA-0146.md §bwd-出口）。本测试：
-//   ① W 桩转发与官方直调一致（dx 用 fp32 容差 —— 官方 dx 自身非确定；
-//      dgrid 字节级）；
+//   ① W 桩转发与官方直调一致（dx 用 fp32 容差 —— 官方 dx 非确定；dgrid 用
+//      非确定感知带判据 —— 官方 ×3 测带 + floor，不假设确定）；
 //   ② stf 的 sf_bwd 钩子**恒 0**（W 桩不经过准入计数）。
 // WEAK binding 断言在 CudnnStfBinding；本测试需改名副本 → 场景 B。
 // ════════════════════════════════════════════════════════════════════════════
@@ -674,10 +709,11 @@ TEST(CudnnStfBwdWiring, WeakStubForwardIsBitwiseOfficial) {
   if (!product.Ready() || !official.Ready() || official.handle == nullptr)
     SKIP_TEST(kNotReadySkipReason);
   if (!opencuda::kernel_test::EnsureCurrentContext()) SKIP_TEST("no GPU");
-  // ⚠️ 官方 bwd 的 dx 自身**非确定**（内部散射累加的次序噪声 —— 同输入两次
-  // 官方调用实测 2/120 元素 1-ulp 差；dgrid 确定逐位一致）→ dx 用 fp32 容差
-  // 档比较（W 桩即官方代码路径，差异只能来自官方自身非确定性），dgrid 保持
-  // 字节级。
+  // ⚠️ 官方 bwd 的 dx **非确定**（内部散射累加的次序噪声 —— 同输入两次
+  // 官方调用实测 2/120 元素 1-ulp 差）→ dx 用 fp32 容差档比较。dgrid 的
+  // 确定性**不再假设**（gg_bwd 事故教训：单次观察 ≠ 确定）→ 同方案 A
+  // 非确定感知判据（官方 ×3 测带 + floor）。W 桩即官方代码路径，偏差只能
+  // 来自官方自身非确定性。
   opencuda::kernel_test::Tolerance tol{};
   if (!LoadConvTolerance("fp32", &tol))
     SKIP_TEST("tolerance.json 缺 cudnn_conv fp32 档");
@@ -711,13 +747,21 @@ TEST(CudnnStfBwdWiring, WeakStubForwardIsBitwiseOfficial) {
   ASSERT_TRUE(UploadDevice(gridb.data(), gridb.size() * 4, &GRID, &err));
   const float alpha = 0.5f, beta = 0.25f, alphaD = 2.0f, betaD = 0.5f;
 
-  // 产物侧（W 桩 → 转发层 → 官方）vs 官方侧（直调）—— 独立缓冲（纪律⑩）。
+  // 产物侧（W 桩 → 转发层 → 官方）vs 官方侧 —— 独立缓冲（纪律⑩）。
+  // dx：官方非确定（散射累加次序 —— 坑 P3：同输入两次官方调用 2/120 元素
+  //     1-ulp 差）→ fp32 容差档比较。
+  // dgrid：**不假设确定**（gg_bwd 事故教训：「dgrid 确定」曾基于单次观察，
+  //     可能侥幸）→ 同方案 A 非确定感知：官方 ×3 测带 + floor。
   product.reset();
-  DeviceBuf DXP, DGP, DXO, DGO;
+  DeviceBuf DXP, DGP, DXO, DGO, DXO2, DXO3, DGO2, DGO3;
   ASSERT_TRUE(UploadDevice(dxoldb.data(), dxoldb.size() * 4, &DXP, &err));
   ASSERT_TRUE(UploadDevice(dgoldb.data(), dgoldb.size() * 4, &DGP, &err));
   ASSERT_TRUE(UploadDevice(dxoldb.data(), dxoldb.size() * 4, &DXO, &err));
+  ASSERT_TRUE(UploadDevice(dxoldb.data(), dxoldb.size() * 4, &DXO2, &err));
+  ASSERT_TRUE(UploadDevice(dxoldb.data(), dxoldb.size() * 4, &DXO3, &err));
   ASSERT_TRUE(UploadDevice(dgoldb.data(), dgoldb.size() * 4, &DGO, &err));
+  ASSERT_TRUE(UploadDevice(dgoldb.data(), dgoldb.size() * 4, &DGO2, &err));
+  ASSERT_TRUE(UploadDevice(dgoldb.data(), dgoldb.size() * 4, &DGO3, &err));
   const int rc_p = product.sf_bwd(official.handle, st.d, &alpha, xd.d,
                                   XB.ptr, &beta, dxd.d, DXP.ptr, &alphaD,
                                   yd.d, DYB.ptr, GRID.ptr, &betaD, DGP.ptr);
@@ -728,16 +772,50 @@ TEST(CudnnStfBwdWiring, WeakStubForwardIsBitwiseOfficial) {
                                    yd.d, DYB.ptr, GRID.ptr, &betaD, DGO.ptr);
   SyncDefault();
   ASSERT_EQ(rc_o, kOcSuccess);
+  // 官方 ×2 追加直调（测 dgrid 非确定带）。⚠️ dx/dgrid 都是 in/out（β/βD
+  // blend 读旧值）→ o2/o3 必须用**独立** dx 缓冲（DXO2/DXO3）—— 复用 DXO
+  // 会让 o2 的 dx_old = o1 的结果 → 系统性偏差（本修复前的 bug：max_abs
+  // 1.1、120/120 恒定 mismatch）。
+  const int rc_o2 = official.sf_bwd(official.handle, st.d, &alpha, xd.d,
+                                    XB.ptr, &beta, dxd.d, DXO2.ptr, &alphaD,
+                                    yd.d, DYB.ptr, GRID.ptr, &betaD, DGO2.ptr);
+  SyncDefault();
+  const int rc_o3 = official.sf_bwd(official.handle, st.d, &alpha, xd.d,
+                                    XB.ptr, &beta, dxd.d, DXO3.ptr, &alphaD,
+                                    yd.d, DYB.ptr, GRID.ptr, &betaD, DGO3.ptr);
+  SyncDefault();
+  ASSERT_EQ(rc_o2, kOcSuccess);
+  ASSERT_EQ(rc_o3, kOcSuccess);
   std::vector<float> dxp(TotalX), dgp(TotalG);
-  std::vector<float> dxo(TotalX), dgo(TotalG);
+  std::vector<float> dxo(TotalX), dgo(TotalG), dgo2(TotalG), dgo3(TotalG);
   ASSERT_TRUE(DownloadDevice(DXP, dxp.data(), &err));
   ASSERT_TRUE(DownloadDevice(DGP, dgp.data(), &err));
   ASSERT_TRUE(DownloadDevice(DXO, dxo.data(), &err));
   ASSERT_TRUE(DownloadDevice(DGO, dgo.data(), &err));
+  ASSERT_TRUE(DownloadDevice(DGO2, dgo2.data(), &err));
+  ASSERT_TRUE(DownloadDevice(DGO3, dgo3.data(), &err));
   ExpectWithin("sf_bwd W-stub dx vs official (fp32 tol)", FromF32(dxp),
                FromF32(dxo), tol.rtol, tol.atol);
-  ExpectWithin("sf_bwd W-stub dgrid vs official (bitwise)", FromF32(dgp),
-               FromF32(dgo), 0.0, 0.0);
+  {
+    const std::vector<double> dgpD = FromF32(dgp);
+    const std::vector<double> dgoD = FromF32(dgo);
+    const std::vector<double> dgo2D = FromF32(dgo2);
+    const std::vector<double> dgo3D = FromF32(dgo3);
+    const double band = std::max(
+        {MaxAbsDiff(dgoD, dgo2D), MaxAbsDiff(dgoD, dgo3D),
+         MaxAbsDiff(dgo2D, dgo3D)});
+    double max_abs_o1 = 0.0;
+    for (double v : dgoD) max_abs_o1 = std::max(max_abs_o1, std::fabs(v));
+    // kTerms = 4·C：dgrid 每输出元素已知归约 = C 通道；×4 余量覆盖官方内部
+    // 结构未知（首性原理上界的保守放大 —— 与 gg_bwd 的 H·W 同量级纪律）。
+    const int kTerms = 4 * C;
+    const double floor_nd = (double)kTerms * F32Ulp(max_abs_o1);
+    const double threshold = std::max(band, floor_nd);
+    std::printf("    [band] sf_bwd dgrid band=%.3e floor=%.3e (kTerms=%d) threshold=%.3e\n",
+                band, floor_nd, kTerms, threshold);
+    ExpectWithin("sf_bwd W-stub dgrid vs official (nondet band)", dgpD, dgoD,
+                 0.0, threshold);
+  }
 
   // ② sf_bwd 钩子恒 0（W 桩不经过准入计数）。
   EXPECT_EQ(product.sf_bwd_h.local(), (unsigned long long)0);
@@ -914,23 +992,55 @@ TEST(CudnnStfEpWiring, WeakStubForwardIsBitwiseOfficial) {
   for (float v : gp) if (v == -1234.5f) ++sentinel_left;
   EXPECT_EQ(sentinel_left, (size_t)0);
 
-  // ② gg_bwd：W 桩 vs 官方直调。
+  // ② gg_bwd：W 桩 vs 官方直调 —— **非确定感知判据**（方案 A）。
+  //    ⚠️ 官方 gg_bwd 非确定（reduction 累加次序噪声 —— PM 验收复跑 ×5：
+  //    mismatch 3↔6、max_abs 4.77e-07↔3.81e-06 跨 run 变化 = 铁证）→
+  //    bitwise 断言必 racy（本节修复的 bug；与 sf_bwd dx 同型 —— 坑 P3 漏网
+  //    同类）。判据见文件上方「非确定感知判据辅助」注释：
+  //    官方 ×3 测带 band = 两两 max_abs 最大；floor = kTerms·ulp(max|o1|)，
+  //    kTerms = H·W（gg_bwd 每输出元素的累加项数；首性原理最坏次序噪声
+  //    上界的 2× 保守）；threshold = max(band, floor)；断言 W 桩 ≤ threshold。
+  //    接线 bug 差 O(1) >> threshold（~1e-4）→ 判别力保留。
   product.reset();
-  DeviceBuf DTP, DTO;
+  DeviceBuf DTP, DTO1, DTO2, DTO3;
   std::vector<float> dtsent(12, -777.0f);
   ASSERT_TRUE(UploadDevice(dtsent.data(), dtsent.size() * 4, &DTP, &err));
-  ASSERT_TRUE(UploadDevice(dtsent.data(), dtsent.size() * 4, &DTO, &err));
+  ASSERT_TRUE(UploadDevice(dtsent.data(), dtsent.size() * 4, &DTO1, &err));
+  ASSERT_TRUE(UploadDevice(dtsent.data(), dtsent.size() * 4, &DTO2, &err));
+  ASSERT_TRUE(UploadDevice(dtsent.data(), dtsent.size() * 4, &DTO3, &err));
   const int rc_pb = product.gg_bwd(official.handle, st.d, DGRID.ptr, DTP.ptr);
   SyncDefault();
   ASSERT_EQ(rc_pb, kOcSuccess);
-  const int rc_ob = official.gg_bwd(official.handle, st.d, DGRID.ptr, DTO.ptr);
+  const int rc_o1 = official.gg_bwd(official.handle, st.d, DGRID.ptr, DTO1.ptr);
   SyncDefault();
-  ASSERT_EQ(rc_ob, kOcSuccess);
-  std::vector<float> dtp(12), dto(12);
+  const int rc_o2 = official.gg_bwd(official.handle, st.d, DGRID.ptr, DTO2.ptr);
+  SyncDefault();
+  const int rc_o3 = official.gg_bwd(official.handle, st.d, DGRID.ptr, DTO3.ptr);
+  SyncDefault();
+  ASSERT_EQ(rc_o1, kOcSuccess);
+  ASSERT_EQ(rc_o2, kOcSuccess);
+  ASSERT_EQ(rc_o3, kOcSuccess);
+  std::vector<float> dtp(12), dto1(12), dto2(12), dto3(12);
   ASSERT_TRUE(DownloadDevice(DTP, dtp.data(), &err));
-  ASSERT_TRUE(DownloadDevice(DTO, dto.data(), &err));
-  ExpectWithin("gg_bwd W-stub vs official (bitwise)", FromF32(dtp),
-               FromF32(dto), 0.0, 0.0);
+  ASSERT_TRUE(DownloadDevice(DTO1, dto1.data(), &err));
+  ASSERT_TRUE(DownloadDevice(DTO2, dto2.data(), &err));
+  ASSERT_TRUE(DownloadDevice(DTO3, dto3.data(), &err));
+  const std::vector<double> dtpD = FromF32(dtp);
+  const std::vector<double> dto1D = FromF32(dto1);
+  const std::vector<double> dto2D = FromF32(dto2);
+  const std::vector<double> dto3D = FromF32(dto3);
+  const double band = std::max(
+      {MaxAbsDiff(dto1D, dto2D), MaxAbsDiff(dto1D, dto3D),
+       MaxAbsDiff(dto2D, dto3D)});
+  double max_abs_o1 = 0.0;
+  for (double v : dto1D) max_abs_o1 = std::max(max_abs_o1, std::fabs(v));
+  const int kTerms = H * W;  // gg_bwd 每输出元素累加项数（H·W 个空间位置）
+  const double floor_nd = (double)kTerms * F32Ulp(max_abs_o1);
+  const double threshold = std::max(band, floor_nd);
+  std::printf("    [band] gg_bwd band=%.3e floor=%.3e (kTerms=%d) threshold=%.3e\n",
+              band, floor_nd, kTerms, threshold);
+  ExpectWithin("gg_bwd W-stub vs official (nondet band)", dtpD, dto1D, 0.0,
+               threshold);
 
   // ③ stf 的 gg 钩子恒 0（W 桩不经过准入计数）。
   EXPECT_EQ(product.gg_fwd_h.local(), (unsigned long long)0);
