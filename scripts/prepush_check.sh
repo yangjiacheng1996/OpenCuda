@@ -307,6 +307,26 @@ else
 fi
 
 # ════════════════════════════════════════════════════════════════════════════
+# ⑧ 名称级桩 roster 完整性（P1 教训 2026-12-16：重写 notes 丢标记 → 静默丢桩）
+# ════════════════════════════════════════════════════════════════════════════
+# 背景：gen_forwarders 名称级桩名单 = full_surface.csv 的 binding=W 且 notes
+# 含「名称级转发桩」标记的行（名单持久化）。PM 三次重写 W 符号 notes 丢弃该
+# 标记 → 干净构建 roster 静默缩小 13 个 → Qwen3.5 的 cusolver 需要
+# cublasSetEnvironmentMode → dlopen 失败（P1）。生成器 docstring 警告过漂移。
+# 守卫比对当前 roster vs 基线快照。宽容：main 分支无 callgraph 数据/守卫文件
+# → 跳过（info，不阻塞 main 推送）。
+step "⑧ 名称级桩 roster 完整性"
+if [ -n "$PYBIN" ] && [ -f "$ROOT/tools/forward/check_namestub_roster.py" ] && [ -f "$ROOT/docs/callgraph/namestub_roster.baseline" ]; then
+  if "$PYBIN" "$ROOT/tools/forward/check_namestub_roster.py"; then
+    pass "名称级桩 roster 与基线一致"
+  else
+    fail "名称级桩 roster 变化（疑似重写 notes 丢「名称级转发桩」标记 —— 见守卫输出；合法变更则 python3 tools/forward/check_namestub_roster.py --update 重建基线）"
+  fi
+else
+  info "守卫文件不存在（main 分支无 callgraph 数据）或无 python —— 跳过本项"
+fi
+
+# ════════════════════════════════════════════════════════════════════════════
 echo
 echo "================================================================"
 if [ "$FAIL" -eq 0 ]; then
