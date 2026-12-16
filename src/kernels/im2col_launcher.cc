@@ -129,9 +129,12 @@ const DriverApi& GetDriverApi() {
 // ── 按上下文缓存的模块 ─────────────────────────────────────────────────────
 //
 // 模块与上下文绑定 → 换上下文必须重新加载。
+// SA-0138：同一个 PTX 模块里现在有**两个**内核入口（im2col_kernel = 既有
+// fp32-2D；im2col_nd_kernel = 新准入面的 N 维版）→ 一起解析、一起缓存。
 struct ModuleEntry {
   CUmodule module = nullptr;
   CUfunction function = nullptr;
+  CUfunction nd_function = nullptr;
 };
 
 std::mutex& ModuleMutex() {
@@ -151,6 +154,12 @@ std::atomic<uint64_t>& LaunchCounter() {
   return *counter;
 }
 
+// SA-0138：N 维内核的启动计数（与上面**分开** —— 两者服务不同准入面）。
+std::atomic<uint64_t>& NdLaunchCounter() {
+  static std::atomic<uint64_t>* counter = new std::atomic<uint64_t>(0);
+  return *counter;
+}
+
 // cuLaunchKernel 的 kernelParams 是「**指向各个参数值的指针**数组」。
 //
 // 参数变量的类型必须与内核形参**逐字一致**（驱动按形参类型读那几个字节），
@@ -161,14 +170,17 @@ inline void* ParamPtr(T* value) {
   return const_cast<void*>(static_cast<const void*>(value));
 }
 
-// 取（并在必要时加载）当前上下文里的内核函数。
-CUresult ResolveKernelFunction(const DriverApi& api, CUcontext context,
-                                CUfunction* out_function) {
+// 取（并在必要时加载）当前上下文里的内核函数（两个入口一起解析 ——
+// 同一模块加载一次；任一取不到都卸载并原样返回错误，绝不吞掉）。
+CUresult ResolveKernelFunctions(const DriverApi& api, CUcontext context,
+                                 CUfunction* out_function,
+                                 CUfunction* out_nd_function) {
   std::lock_guard<std::mutex> guard(ModuleMutex());
   auto& cache = ModuleCache();
   const auto it = cache.find(context);
   if (it != cache.end()) {
     *out_function = it->second.function;
+    *out_nd_function = it->second.nd_function;
     return CUDA_SUCCESS;
   }
 
@@ -182,8 +194,15 @@ CUresult ResolveKernelFunction(const DriverApi& api, CUcontext context,
     api.module_unload(entry.module);
     return rc;
   }
+  // SA-0138：同模块的第二个入口（N 维内核）。
+  rc = api.module_get_function(&entry.nd_function, entry.module, "im2col_nd_kernel");
+  if (rc != CUDA_SUCCESS) {
+    api.module_unload(entry.module);
+    return rc;
+  }
   cache.emplace(context, entry);
   *out_function = entry.function;
+  *out_nd_function = entry.nd_function;
   return CUDA_SUCCESS;
 }
 
@@ -377,7 +396,8 @@ int LaunchIm2Col(const Im2ColProblem& problem, void* stream) {
   }
 
   CUfunction function = nullptr;
-  rc = ResolveKernelFunction(api, context, &function);
+  CUfunction nd_function = nullptr;
+  rc = ResolveKernelFunctions(api, context, &function, &nd_function);
   if (rc != CUDA_SUCCESS) {
     return static_cast<int>(rc);
   }
@@ -440,6 +460,128 @@ int LaunchIm2Col(const Im2ColProblem& problem, void* stream) {
 
 uint64_t Im2ColLaunchCount() {
   return LaunchCounter().load(std::memory_order_relaxed);
+}
+
+// ── SA-0138 · N 维 im2col 启动器（2D/3D × fp32/fp16/bf16）───────────────────
+//
+// 机制与 LaunchIm2Col 完全同款（同一模块、同一缓冲区缓存、同一错误语义）；
+// 差异只有：内核入口 = im2col_nd_kernel、参数表多 spatial_dims/element_size/
+// 深度维、total 按 N 维公式算。校验失败 → CUDA_ERROR_INVALID_VALUE（与
+// LaunchIm2Col 同款：参数非法是调用方 bug，原样报出不吞掉）。
+int LaunchIm2ColNd(const Im2ColNdProblem& problem, void* stream) {
+  const DriverApi& api = GetDriverApi();
+  if (!api.ok) {
+    return CUDA_ERROR_NOT_INITIALIZED;
+  }
+
+  // ── 参数校验（不猜：非法组合一律响亮拒绝）────────────────────────────────
+  if (problem.x == nullptr || problem.col == nullptr) {
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  if (problem.spatial_dims != 2 && problem.spatial_dims != 3) {
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  if (problem.element_size != 2 && problem.element_size != 4) {
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  if (problem.c_count <= 0 || problem.h_size <= 0 || problem.w_size <= 0 ||
+      problem.r_size <= 0 || problem.s_size <= 0 || problem.p_size <= 0 ||
+      problem.q_size <= 0 || problem.stride_h <= 0 || problem.stride_w <= 0 ||
+      problem.dilation_h <= 0 || problem.dilation_w <= 0) {
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  if (problem.spatial_dims == 3 &&
+      (problem.d_size <= 0 || problem.t_size <= 0 || problem.pd_size <= 0 ||
+       problem.stride_d <= 0 || problem.dilation_d <= 0)) {
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+
+  CUcontext context = nullptr;
+  CUresult rc = api.ctx_get_current(&context);
+  if (rc != CUDA_SUCCESS) {
+    return static_cast<int>(rc);
+  }
+  if (context == nullptr) {
+    return kIm2ColNoContext;
+  }
+
+  CUfunction function = nullptr;
+  CUfunction nd_function = nullptr;
+  rc = ResolveKernelFunctions(api, context, &function, &nd_function);
+  if (rc != CUDA_SUCCESS) {
+    return static_cast<int>(rc);
+  }
+
+  // ── total = J * PQ（与内核的分解公式逐字一致；64 位防溢出）───────────────
+  const long long j_per_c = problem.spatial_dims == 3
+                                ? static_cast<long long>(problem.t_size) * problem.r_size *
+                                      problem.s_size
+                                : static_cast<long long>(problem.r_size) * problem.s_size;
+  const long long pq_per = problem.spatial_dims == 3
+                               ? static_cast<long long>(problem.pd_size) * problem.p_size *
+                                     problem.q_size
+                               : static_cast<long long>(problem.p_size) * problem.q_size;
+  const long long total =
+      static_cast<long long>(problem.c_count) * j_per_c * pq_per;
+  if (total <= 0) {
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+
+  // ── 组装内核参数（顺序与 im2col_nd_kernel 形参逐字一致）──────────────────
+  const void* x_ptr = problem.x;
+  void* col_ptr = problem.col;
+  int spatial_dims = problem.spatial_dims;
+  int element_size = problem.element_size;
+  int c_count = problem.c_count;
+  int d_size = problem.d_size;
+  int h_size = problem.h_size;
+  int w_size = problem.w_size;
+  int t_size = problem.t_size;
+  int r_size = problem.r_size;
+  int s_size = problem.s_size;
+  int pd_size = problem.pd_size;
+  int p_size = problem.p_size;
+  int q_size = problem.q_size;
+  int stride_d = problem.stride_d;
+  int stride_h = problem.stride_h;
+  int stride_w = problem.stride_w;
+  int pad_d = problem.pad_d;
+  int pad_h = problem.pad_h;
+  int pad_w = problem.pad_w;
+  int dilation_d = problem.dilation_d;
+  int dilation_h = problem.dilation_h;
+  int dilation_w = problem.dilation_w;
+  int batch_index = problem.batch_index;
+  const long long total_param = total;
+
+  void* kernel_params[] = {
+      ParamPtr(&x_ptr),       ParamPtr(&col_ptr),     ParamPtr(&spatial_dims),
+      ParamPtr(&element_size), ParamPtr(&c_count),    ParamPtr(&d_size),
+      ParamPtr(&h_size),      ParamPtr(&w_size),      ParamPtr(&t_size),
+      ParamPtr(&r_size),      ParamPtr(&s_size),      ParamPtr(&pd_size),
+      ParamPtr(&p_size),      ParamPtr(&q_size),      ParamPtr(&stride_d),
+      ParamPtr(&stride_h),    ParamPtr(&stride_w),    ParamPtr(&pad_d),
+      ParamPtr(&pad_h),       ParamPtr(&pad_w),       ParamPtr(&dilation_d),
+      ParamPtr(&dilation_h),  ParamPtr(&dilation_w),  ParamPtr(&batch_index),
+      ParamPtr(&total_param)};
+
+  constexpr unsigned int kBlockX = 256;
+  const unsigned int grid_x =
+      static_cast<unsigned int>((total_param + kBlockX - 1) / kBlockX);
+
+  rc = api.launch_kernel(nd_function, grid_x, 1, 1, kBlockX, 1, 1, 0,
+                         reinterpret_cast<CUstream>(stream), kernel_params,
+                         nullptr);
+  if (rc != CUDA_SUCCESS) {
+    return static_cast<int>(rc);
+  }
+
+  NdLaunchCounter().fetch_add(1, std::memory_order_relaxed);
+  return 0;
+}
+
+uint64_t Im2ColNdLaunchCount() {
+  return NdLaunchCounter().load(std::memory_order_relaxed);
 }
 
 }  // namespace kernels

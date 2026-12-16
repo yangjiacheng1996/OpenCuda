@@ -48,39 +48,101 @@ namespace cudnn {
 // 一、卷积规划（我们自己的结构体，**不引用**任何官方不透明类型）
 // ════════════════════════════════════════════════════════════════════════════
 
+// dtype → 元素字节数（0 = 不受支持；准入门在 MakeConvPlan，这里是纯查询）。
+// ⚠️ 声明在 ConvPlan **之前**：element_size() 的成员体要用它（名字查找）。
+inline int64_t ConvElementSize(DataType dtype) {
+  switch (dtype) {
+    case DataType::kFloat:
+      return 4;
+    case DataType::kHalf:
+    case DataType::kBfloat16:
+      return 2;
+    default:
+      return 0;
+  }
+}
+
+// dtype → 摘要用的稳定名字（观测字符串；新增名字 = 新增观测面，不改旧名字）。
+inline const char* ConvDataTypeName(DataType dtype) {
+  switch (dtype) {
+    case DataType::kFloat:
+      return "fp32";
+    case DataType::kHalf:
+      return "fp16";
+    case DataType::kBfloat16:
+      return "bf16";
+    default:
+      return "unknown";
+  }
+}
+
 // 一次卷积的完整几何 + 设备地址。
 //
 // 布局约定（**全部是行主序 / 连续**——这是受支持子集的第 7 条）：
-//   X: [batch][c][h][w]        （NCHW）
-//   W: [k][c][r][s]            （KCRS）
-//   Y: [batch][k][p][q]        （NKPQ）
+//   2D：X: [batch][c][h][w]（NCHW）· W: [k][c][r][s]（KCRS）· Y: [batch][k][p][q]（NKPQ）
+//   3D：X: [batch][c][d][h][w]（NCDHW）· W: [k][c][t][r][s]（KCDTTRS）
+//       · Y: [batch][k][pd][p][q]（NKPDPQ）
 //
 // ⚠️ **设备指针的成员名带 `_ptr` 后缀**（x_ptr / w_ptr / y_ptr）：
 //    任务书 §4.1 给的骨架里 `w` 同时是「输入宽度（int64）」与「权重指针
 //    （const float*）」—— **C++ 里这是重定义，编译不过**。
 //    这里只改**成员名**，数学定义（下标、尺寸公式、GEMM 的 m/n/k 与主序）
 //    **一字未改**。
+//
+// ⚠️ **SA-0138（own-conv 准入面扩展）对本结构体的改动纪律**：
+//    新增字段全部带「2D+fp32 中性缺省」→ 既有 fp32+2D 路径的每一个派生值
+//    （j()/pq()/col_bytes()/摘要字符串）**逐字不变**；指针成员从 float*
+//    放宽为 void*（元素类型由 dtype 决定），fp32 路径的指针算术按字节偏移
+//    显式计算（与旧的 float* 算术逐字节等价）。
 struct ConvPlan {
-  int64_t batch = 0, c = 0, h = 0, w = 0;  // X: NCHW
-  int64_t k = 0, r = 0, s = 0;            // W: KCRS
-  int64_t p = 0, q = 0;                   // Y: NKPQ
+  int64_t batch = 0, c = 0, h = 0, w = 0;  // X: NCHW（3D 时 h/w = 高/宽）
+  int64_t k = 0, r = 0, s = 0;            // W: KCRS（3D 时 r/s = 高/宽 kernel）
+  int64_t p = 0, q = 0;                   // Y: NKPQ（3D 时 p/q = 高/宽输出）
   int64_t stride_h = 1, stride_w = 1;
   int64_t pad_h = 0, pad_w = 0;
   int64_t dilation_h = 1, dilation_w = 1;
+
+  // ── SA-0138 新增：3D 几何 + dtype（2D+fp32 全部取中性缺省）───────────────
+  //
+  // spatial_dims：2 或 3（MakeConvPlan 的准入门；1D 仍拒绝——无真实负载）。
+  // d/t/pd：X 深 / W kernel 深 / Y 输出深。**t 的缺省是 1 而不是 0**——
+  //   这样 j() = c*t*r*s 在 2D 下退化为 c*1*r*s = c*r*s（与 SA-0029 逐字一致），
+  //   2D/3D 共用同一个公式而不需要分支。
+  // stride_d/pad_d/dilation_d：深度方向的步长/填充/膨胀（2D 下内核不读）。
+  // dtype：X/W/Y 共同的元素类型（MakeConvPlan 判据要求三者一致）。
+  int64_t spatial_dims = 2;
+  int64_t d = 0;   // X: [batch][c][d][h][w] 的 d（仅 3D 有意义）
+  int64_t t = 1;   // W: [k][c][t][r][s] 的 t（2D 中性值 1）
+  int64_t pd = 0;  // Y: [batch][k][pd][p][q] 的 pd（仅 3D 有意义）
+  int64_t stride_d = 1, pad_d = 0, dilation_d = 1;
+  DataType dtype = DataType::kFloat;
+
   float alpha = 1.0f, beta = 0.0f;
-  const float* x_ptr = nullptr;  // 设备地址（来自指针表）
-  const float* w_ptr = nullptr;
-  float* y_ptr = nullptr;
+  // 设备地址（来自指针表）。**元素类型由 dtype 决定**（fp32→4 字节 /
+  // fp16·bf16→2 字节）；执行侧（cudnn_conv_exec.cc）按 dtype 转型后使用。
+  const void* x_ptr = nullptr;
+  const void* w_ptr = nullptr;
+  void* y_ptr = nullptr;
 
-  // im2col 矩阵形状：J = C*R*S（列数），PQ = P*Q（行数）。**每个 batch 一份**。
-  int64_t j() const { return c * r * s; }
-  int64_t pq() const { return p * q; }
+  // 元素字节数（fp32→4；fp16/bf16→2；其它→0 = 不支持）。
+  int64_t element_size() const { return ConvElementSize(dtype); }
 
-  int64_t x_elements() const { return batch * c * h * w; }
-  int64_t w_elements() const { return k * c * r * s; }
-  int64_t y_elements() const { return batch * k * p * q; }
+  // im2col 矩阵形状：J = C*T*R*S（列数；2D 时 t=1 → C*R*S），
+  // PQ = PD*P*Q（行数；2D 时 pd 不参与 → P*Q）。**每个 batch 一份**。
+  int64_t j() const { return c * t * r * s; }
+  int64_t pq() const { return spatial_dims == 3 ? pd * p * q : p * q; }
+
+  int64_t x_elements() const {
+    return spatial_dims == 3 ? batch * c * d * h * w : batch * c * h * w;
+  }
+  int64_t w_elements() const {
+    return spatial_dims == 3 ? k * c * t * r * s : k * c * r * s;
+  }
+  int64_t y_elements() const {
+    return spatial_dims == 3 ? batch * k * pd * p * q : batch * k * p * q;
+  }
   // col 缓冲区需要的字节数（每个 batch 一份）。
-  int64_t col_bytes() const { return j() * pq() * static_cast<int64_t>(sizeof(float)); }
+  int64_t col_bytes() const { return j() * pq() * element_size(); }
 };
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -217,6 +279,82 @@ inline bool Im2ColSourceIndex(const ConvPlan& plan, int64_t j, int64_t pq_index,
 }
 
 // ════════════════════════════════════════════════════════════════════════════
+// 二 b、3D 几何公式（SA-0138 · conv3d 准入；与 im2col_nd_kernel 逐字一致）
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 2D 的公式**一字未动**（上面那一节）；这一节只加 3D 的平行公式。
+// 排布约定与 2D 同构（字典序 = GEMM 的 K 维累加顺序 = 直接卷积顺序）：
+//   j  = (c*T + t)*R*S + r*S + s      （J = C*T*R*S 列；c 外层 → s 内层）
+//   pq = (pd*PH + ph)*PW + pw         （PQ = PD*PH*PW 行）
+// 源坐标：id = pd*stride_d + t*dilation_d - pad_d（h/w 同理）。
+
+// 3D：im2col 的列下标 → (c, t, r, s)。
+inline bool SplitIm2ColColumn3D(int64_t j, int64_t t_size, int64_t r_size, int64_t s_size,
+                                 int64_t* c, int64_t* t, int64_t* r, int64_t* s) {
+  if (c == nullptr || t == nullptr || r == nullptr || s == nullptr) {
+    return false;
+  }
+  if (t_size <= 0 || r_size <= 0 || s_size <= 0 || j < 0) {
+    return false;
+  }
+  const int64_t trs = t_size * r_size * s_size;
+  *c = j / trs;
+  const int64_t rest = j - (*c) * trs;
+  const int64_t rs = r_size * s_size;
+  *t = rest / rs;
+  const int64_t rest2 = rest - (*t) * rs;
+  *r = rest2 / s_size;
+  *s = rest2 - (*r) * s_size;
+  return true;
+}
+
+// 3D：im2col 的行下标 → (pd, ph, pw)。
+inline bool SplitIm2ColRow3D(int64_t pq_index, int64_t pd_size, int64_t p_size,
+                              int64_t q_size, int64_t* pd, int64_t* ph, int64_t* pw) {
+  if (pd == nullptr || ph == nullptr || pw == nullptr) {
+    return false;
+  }
+  if (pd_size <= 0 || p_size <= 0 || q_size <= 0 || pq_index < 0) {
+    return false;
+  }
+  const int64_t hw = p_size * q_size;
+  *pd = pq_index / hw;
+  const int64_t rest = pq_index - (*pd) * hw;
+  *ph = rest / q_size;
+  *pw = rest - (*ph) * q_size;
+  return true;
+}
+
+// 3D：X 里的线性下标（行主序 [N][C][D][H][W]）。
+//
+// ⚠️ 与 im2col_nd_kernel 里的算法逐字一致：(((batch*C + c)*D + d)*H + h)*W + w
+inline int64_t XFlatIndex3D(const ConvPlan& plan, int64_t batch, int64_t c, int64_t d,
+                             int64_t h, int64_t w) {
+  return (((batch * plan.c + c) * plan.d + d) * plan.h + h) * plan.w + w;
+}
+
+// 3D：im2col 的**源下标计算**（纯函数；内核与单测共用同一套公式）。
+//
+//   源坐标：id = pd*stride_d + t*dilation_d - pad_d（h/w 与 2D 同构）
+//   越界（任一维落在 X 之外）→ 该元素为 0（padding 的实现）。
+//
+// 返回 true 表示源在 X 之内；false 表示越界（col 的该元素 = 0）。
+inline bool Im2ColSourceIndex3D(const ConvPlan& plan, int64_t c, int64_t t, int64_t r,
+                                 int64_t s, int64_t pd, int64_t ph, int64_t pw,
+                                 int64_t* out_d, int64_t* out_h, int64_t* out_w) {
+  if (out_d == nullptr || out_h == nullptr || out_w == nullptr) {
+    return false;
+  }
+  const int64_t id = pd * plan.stride_d + t * plan.dilation_d - plan.pad_d;
+  const int64_t ih = ph * plan.stride_h + r * plan.dilation_h - plan.pad_h;
+  const int64_t iw = pw * plan.stride_w + s * plan.dilation_w - plan.pad_w;
+  *out_d = id;
+  *out_h = ih;
+  *out_w = iw;
+  return id >= 0 && id < plan.d && ih >= 0 && ih < plan.h && iw >= 0 && iw < plan.w;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
 // 三、受支持子集的判据 + 规划生成
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -241,6 +379,15 @@ inline std::string Group(int64_t group) {
 inline std::string Dilation(int64_t h, int64_t w) {
   return "dilation=" + std::to_string(h) + "," + std::to_string(w);
 }
+// SA-0138 新增（3D 准入门；2D 的 Dilation() 一字未动）：
+// dilation 向量长度与 spatial_dims 不符 / 3D 下存在非 1 分量。
+inline std::string DilationCount(int64_t count) {
+  return "dilation_count=" + std::to_string(count);
+}
+inline std::string Dilation3(int64_t d, int64_t h, int64_t w) {
+  return "dilation=" + std::to_string(d) + "," + std::to_string(h) + "," +
+         std::to_string(w);
+}
 inline std::string SpatialDims(int64_t dims) {
   return "spatial_dims=" + std::to_string(dims);
 }
@@ -263,6 +410,10 @@ inline const char* kPointerNull = "ptr_null";
 inline const char* kEmptyDims = "empty_dims";
 // beta != 0 → 不自己算（官方转发；理由见 MakeConvPlan 里的「4b」）。
 inline const char* kBetaUnsupported = "beta_unsupported";
+// SA-0138：X/W/Y 的 dtype 不一致（混合精度卷积不在受支持子集 → 转发）。
+// ⚠️ 与 dtype_<role>=<n> 的分工：后者 = 「某个张量的 dtype 根本不支持」；
+//    本理由 = 「三个 dtype 都各自支持，但彼此不一致」。
+inline const char* kDtypeMixed = "dtype_mixed";
 
 }  // namespace conv_reason
 
@@ -294,17 +445,21 @@ inline bool TensorIsContiguous(const std::vector<int64_t>& dim,
 // **返回 false = 这次不自己算**（调用方必须原样转发官方）。
 // `why`（可为空）会被填成一句可读的原因，供观测钩子使用。
 //
-// 判据（任务书 §三，逐条）：
+// 判据（任务书 §三，逐条；SA-0138 的扩展以 ★ 标注 —— **只增不减**）：
 //   1. 图重建成功且恰好一个卷积算子；
 //   2. 没有其它算子（pointwise 等）—— 融合留给 S3；
 //   3. mode == CROSS_CORRELATION；
 //   4. group == 1（**不用「C 与 K 的整除关系」去猜 group**）；
-//   5. dilation == {1,1}；
-//   6. 三个张量都是 fp32；
-//   7. 三个张量都是 4 维；
-//   8. 三个张量的内存都连续；
-//   9. 输出尺寸与官方公式一致；
-//  10. 指针表可用，且 X/W/Y 的 uid 都能查到。
+//   4b. beta == 0；
+//   5. ★ spatial_dims ∈ {2,3}（原只收 2）且 dilation 全 1、个数与 spatial_dims 一致；
+//   5c. ★ pad/post_padding/filter_stride 长度 == spatial_dims（原只收 2）；
+//   6. compute_type == fp32（**SA-0138 未放宽**：bf16/fp16 张量的官方语义
+//      就是 fp32 累加；mathPrec 非 fp32 的图宁可转发）；
+//   7. ★ 三个张量 dtype ∈ {fp32, fp16, bf16} 且**三者一致**（原只收 fp32）；
+//   8. ★ 三个张量维数 == 4（2D）或 5（3D）（原只收 4）；
+//   9. 三个张量的内存都连续；
+//  10. ★ 输出尺寸与官方公式一致（3D 加查深度维；原只查 H/W）；
+//  11. 指针表可用，且 X/W/Y 的 uid 都能查到。
 inline bool MakeConvPlan(const RebuiltGraph& graph, ConvPlan* plan, std::string* why) {
   auto fail = [why](const std::string& reason) {
     if (why != nullptr) {
@@ -361,30 +516,78 @@ inline bool MakeConvPlan(const RebuiltGraph& graph, ConvPlan* plan, std::string*
     return fail(conv_reason::kBetaUnsupported);
   }
 
-  // ── 5. dilation == {1,1} ─────────────────────────────────────────────────
-  if (op.conv.dilation.size() != 2 || op.conv.dilation[0] != 1 ||
-      op.conv.dilation[1] != 1) {
-    const int64_t dh = op.conv.dilation.size() > 0 ? op.conv.dilation[0] : -1;
-    const int64_t dw = op.conv.dilation.size() > 1 ? op.conv.dilation[1] : -1;
-    return fail(conv_reason::Dilation(dh, dw));
-  }
-
-  // ── 空间维必须是 2（2D 卷积）─────────────────────────────────────────────
-  if (op.conv.spatial_dims != 2 || op.conv.pre_padding.size() != 2 ||
-      op.conv.post_padding.size() != 2 || op.conv.filter_stride.size() != 2) {
+  // ── 5. spatial_dims ∈ {2,3} + dilation 全 1（个数与 spatial_dims 一致）──
+  //
+  // SA-0138（own-conv 准入面扩展）：**2D 分支与 SA-0029 逐字一致**（原因字符串
+  // 也不变）；3D 是新增准入面 —— dilation 个数必须与 spatial_dims 一致且全 1
+  // （与 2D 的「dilation == {1,1}」同一条款，只是维数不同）。
+  // 1D 仍然拒绝：无真实负载（MinerU/Qwen 都是 2D/3D），宁可转发不猜。
+  if (op.conv.spatial_dims != 2 && op.conv.spatial_dims != 3) {
     return fail(conv_reason::SpatialDims(op.conv.spatial_dims));
   }
+  if (op.conv.spatial_dims == 2) {
+    if (op.conv.dilation.size() != 2 || op.conv.dilation[0] != 1 ||
+        op.conv.dilation[1] != 1) {
+      const int64_t dh = op.conv.dilation.size() > 0 ? op.conv.dilation[0] : -1;
+      const int64_t dw = op.conv.dilation.size() > 1 ? op.conv.dilation[1] : -1;
+      return fail(conv_reason::Dilation(dh, dw));
+    }
+  } else {
+    if (static_cast<int64_t>(op.conv.dilation.size()) != 3) {
+      return fail(
+          conv_reason::DilationCount(static_cast<int64_t>(op.conv.dilation.size())));
+    }
+    if (op.conv.dilation[0] != 1 || op.conv.dilation[1] != 1 ||
+        op.conv.dilation[2] != 1) {
+      return fail(conv_reason::Dilation3(op.conv.dilation[0], op.conv.dilation[1],
+                                          op.conv.dilation[2]));
+    }
+  }
 
-  // ── 计算类型必须是 fp32 ──────────────────────────────────────────────────
+  // ── 空间维数与数组长度（SA-0138：2 或 3；原只收 2）───────────────────────
+  //
+  // 2D 分支的条件与 SA-0029 逐字等价（原因字符串也不变）；3D 要求三个数组
+  // 长度都是 3。重建侧（cudnn_graph_rebuild.h）已保证 pad/stride/dilation
+  // 三者等长（L821），这里再查一次是**防御**（MakeConvPlan 不依赖上游不变量）。
+  if (op.conv.spatial_dims == 2) {
+    if (op.conv.pre_padding.size() != 2 || op.conv.post_padding.size() != 2 ||
+        op.conv.filter_stride.size() != 2) {
+      return fail(conv_reason::SpatialDims(op.conv.spatial_dims));
+    }
+  } else {
+    if (op.conv.pre_padding.size() != 3 || op.conv.post_padding.size() != 3 ||
+        op.conv.filter_stride.size() != 3) {
+      return fail(conv_reason::SpatialDims(op.conv.spatial_dims));
+    }
+  }
+
+  // ── 计算类型必须是 fp32（SA-0138：**维持严格，一字未放宽**）──────────────
   //
   // 官方可能用 TF32 的引擎（PyTorch 默认 allow_tf32=True）→ 官方结果与我们
   // 的精确 fp32 天然差 ~1e-3。这是**官方精度低于我们**导致的差异，不是缺陷；
   // 容差由 PM 按「官方 vs 官方」的抖动实测确定。
+  //
+  // ⚠️ SA-0138 的 dtype 扩展（fp16/bf16 张量）**不动这道门**：
+  //    bf16/fp16 卷积的官方语义 = 张量是 2 字节、**累加是 fp32**
+  //    （mathPrec=CUDNN_DATA_FLOAT，PyTorch/MinerU 实测如此——见 SA-0138 报告
+  //    的探针证据）。我们的 WMMA/GEMM 内核累加恰好就是 fp32 → 语义一致。
+  //    若某图的 mathPrec 真是 HALF/BFLOAT16（低精度累加）→ 我们的 fp32 累加
+  //    **无法忠实复现那个语义** → 宁可转发（「宁可转发，不要差不多对」）。
   if (op.conv.compute_type != DataType::kFloat) {
     return fail(conv_reason::ComputeType(static_cast<int>(op.conv.compute_type)));
   }
 
-  // ── 6/7/8. 三个张量：fp32 · 4 维 · 连续 ─────────────────────────────────
+  // ── 6/7/8. 三个张量：dtype ∈ {fp32,fp16,bf16} 且一致 · 维数随空间维 · 连续 ──
+  //
+  // SA-0138 的两处扩展（都是**只增不减**）：
+  //   * dtype 准入面：fp32 → {fp32, fp16, bf16}（compute_type 仍是 fp32 ——
+  //     即「2 字节张量 + fp32 累加」，与官方 bf16/fp16 卷积同语义）；
+  //   * 维数：2D → 4（NCHW）；3D → 5（NCDHW）。
+  // ⚠️ **混合 dtype 不在受支持子集**（X/W/Y 必须同型）→ 转发：我们的
+  //    im2col+GEMM 链按单一元素类型组织（col 缓冲、GEMM 的 A/B/C/D 同型），
+  //    混合精度要逐张量分派 —— 无真实负载，宁可转发。
+  const int expected_rank = op.conv.spatial_dims == 3 ? 5 : 4;
+  DataType tensor_dtype = DataType::kUnknown;
   const TensorDesc* x_desc = graph.FindTensor(op.x);
   const TensorDesc* w_desc = graph.FindTensor(op.w);
   const TensorDesc* y_desc = graph.FindTensor(op.y);
@@ -397,10 +600,17 @@ inline bool MakeConvPlan(const RebuiltGraph& graph, ConvPlan* plan, std::string*
   };
   const Role roles[3] = {{"x", x_desc}, {"w", w_desc}, {"y", y_desc}};
   for (const Role& role : roles) {
-    if (role.desc->dtype != DataType::kFloat) {
+    if (role.desc->dtype != DataType::kFloat &&
+        role.desc->dtype != DataType::kHalf &&
+        role.desc->dtype != DataType::kBfloat16) {
       return fail(conv_reason::DataType(role.name, static_cast<int>(role.desc->dtype)));
     }
-    if (role.desc->dim.size() != 4) {
+    if (tensor_dtype == DataType::kUnknown) {
+      tensor_dtype = role.desc->dtype;
+    } else if (role.desc->dtype != tensor_dtype) {
+      return fail(conv_reason::kDtypeMixed);
+    }
+    if (role.desc->dim.size() != static_cast<size_t>(expected_rank)) {
       return fail(conv_reason::Rank(role.name, role.desc->dim.size()));
     }
     if (!TensorIsContiguous(role.desc->dim, role.desc->stride)) {
@@ -414,22 +624,51 @@ inline bool MakeConvPlan(const RebuiltGraph& graph, ConvPlan* plan, std::string*
   }
 
   // ── 几何 ─────────────────────────────────────────────────────────────────
+  //
+  // 2D 分支与 SA-0029 **逐字一致**；3D 分支是平行扩展（SA-0138）。
+  // 空间维的索引约定（cuDNN：spatial dims 按 (d, h, w) 排序）：
+  //   filter_stride/pre_padding/dilation 的 [0]=深度 [1]=高 [2]=宽。
   ConvPlan result;
+  result.spatial_dims = op.conv.spatial_dims;
+  result.dtype = tensor_dtype;
   result.batch = x_desc->dim[0];
   result.c = x_desc->dim[1];
-  result.h = x_desc->dim[2];
-  result.w = x_desc->dim[3];
-  result.k = w_desc->dim[0];
-  result.r = w_desc->dim[2];   // W 是 KCRS：dim = [K][C][R][S]
-  result.s = w_desc->dim[3];
-  result.p = y_desc->dim[2];
-  result.q = y_desc->dim[3];
-  result.stride_h = op.conv.filter_stride[0];
-  result.stride_w = op.conv.filter_stride[1];
-  result.pad_h = op.conv.pre_padding[0];
-  result.pad_w = op.conv.pre_padding[1];
-  result.dilation_h = op.conv.dilation[0];
-  result.dilation_w = op.conv.dilation[1];
+  if (op.conv.spatial_dims == 3) {
+    // X: [N][C][D][H][W] · W: [K][C][T][R][S] · Y: [N][K][PD][PH][PW]
+    result.d = x_desc->dim[2];
+    result.h = x_desc->dim[3];
+    result.w = x_desc->dim[4];
+    result.k = w_desc->dim[0];
+    result.t = w_desc->dim[2];
+    result.r = w_desc->dim[3];
+    result.s = w_desc->dim[4];
+    result.pd = y_desc->dim[2];
+    result.p = y_desc->dim[3];
+    result.q = y_desc->dim[4];
+    result.stride_d = op.conv.filter_stride[0];
+    result.stride_h = op.conv.filter_stride[1];
+    result.stride_w = op.conv.filter_stride[2];
+    result.pad_d = op.conv.pre_padding[0];
+    result.pad_h = op.conv.pre_padding[1];
+    result.pad_w = op.conv.pre_padding[2];
+    result.dilation_d = op.conv.dilation[0];
+    result.dilation_h = op.conv.dilation[1];
+    result.dilation_w = op.conv.dilation[2];
+  } else {
+    result.h = x_desc->dim[2];
+    result.w = x_desc->dim[3];
+    result.k = w_desc->dim[0];
+    result.r = w_desc->dim[2];   // W 是 KCRS：dim = [K][C][R][S]
+    result.s = w_desc->dim[3];
+    result.p = y_desc->dim[2];
+    result.q = y_desc->dim[3];
+    result.stride_h = op.conv.filter_stride[0];
+    result.stride_w = op.conv.filter_stride[1];
+    result.pad_h = op.conv.pre_padding[0];
+    result.pad_w = op.conv.pre_padding[1];
+    result.dilation_h = op.conv.dilation[0];
+    result.dilation_w = op.conv.dilation[1];
+  }
   result.alpha = op.alpha;
   result.beta = op.beta;
 
@@ -453,6 +692,14 @@ inline bool MakeConvPlan(const RebuiltGraph& graph, ConvPlan* plan, std::string*
       expected_q != result.q) {
     return fail(conv_reason::kShapeMismatch);
   }
+  // SA-0138：3D 加查深度维（同一官方公式，逐维独立）。
+  if (op.conv.spatial_dims == 3) {
+    const int64_t expected_pd = ConvOutputSize(result.d, result.t, result.stride_d,
+                                                result.pad_d, result.dilation_d);
+    if (expected_pd <= 0 || expected_pd != result.pd) {
+      return fail(conv_reason::kShapeMismatch);
+    }
+  }
 
   // ── 10. 指针表 ───────────────────────────────────────────────────────────
   if (!graph.pointers.available) {
@@ -469,9 +716,12 @@ inline bool MakeConvPlan(const RebuiltGraph& graph, ConvPlan* plan, std::string*
   if (x_ptr == nullptr || w_ptr == nullptr || y_ptr == nullptr) {
     return fail(conv_reason::kPointerNull);
   }
-  result.x_ptr = static_cast<const float*>(x_ptr);
-  result.w_ptr = static_cast<const float*>(w_ptr);
-  result.y_ptr = static_cast<float*>(y_ptr);
+  // SA-0138：指针成员是 void*（元素类型由 dtype 决定）—— 这里不再 cast 成
+  // float*；执行侧（cudnn_conv_exec.cc）按 dtype 转型。fp32 路径的指针算术
+  // 在执行侧按字节偏移显式计算（与旧的 float* 算术逐字节等价）。
+  result.x_ptr = x_ptr;
+  result.w_ptr = w_ptr;
+  result.y_ptr = y_ptr;
 
   *plan = result;
   if (why != nullptr) {
@@ -484,9 +734,15 @@ inline bool MakeConvPlan(const RebuiltGraph& graph, ConvPlan* plan, std::string*
 // 四、摘要（观测用；稳定、单行、可逐字符断言）
 // ════════════════════════════════════════════════════════════════════════════
 
-// 形如：
+// 形如（2D + fp32 —— **与 SA-0029 逐字节一致**，既有断言不动）：
 //   N=1 C=3 H=224 W=224 K=64 R=7 S=7 P=112 Q=112 sh=2 sw=2 ph=3 pw=3
 //   dil=1,1 J=147 PQ=12544 alpha=1 beta=0
+//
+// SA-0138 的扩展字段**只在新增准入面上追加**（2D+fp32 的输出逐字节不变 ——
+// 既有消费方/断言零影响）：
+//   * 3D 追加：` sd=3 D=<d> T=<t> PD=<pd> stride_d=<n> pad_d=<n> dil_d=<n>`
+//     （主段的 P=/Q= 是 PH/PW；深度维在追加段）；
+//   * 非 fp32 追加：` dt=fp16` / ` dt=bf16`。
 inline std::string SummarizeConvPlan(const ConvPlan& plan) {
   std::string out;
   out += "N=" + std::to_string(plan.batch);
@@ -510,6 +766,20 @@ inline std::string SummarizeConvPlan(const ConvPlan& plan) {
   std::snprintf(tail, sizeof(tail), " alpha=%g beta=%g", static_cast<double>(plan.alpha),
                 static_cast<double>(plan.beta));
   out += tail;
+  // ── SA-0138 追加段（仅新准入面；2D+fp32 不进这里 → 逐字节不变）──────────
+  if (plan.spatial_dims == 3) {
+    out += " sd=3";
+    out += " D=" + std::to_string(plan.d);
+    out += " T=" + std::to_string(plan.t);
+    out += " PD=" + std::to_string(plan.pd);
+    out += " stride_d=" + std::to_string(plan.stride_d);
+    out += " pad_d=" + std::to_string(plan.pad_d);
+    out += " dil_d=" + std::to_string(plan.dilation_d);
+  }
+  if (plan.dtype != DataType::kFloat) {
+    out += " dt=";
+    out += ConvDataTypeName(plan.dtype);
+  }
   return out;
 }
 

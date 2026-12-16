@@ -200,6 +200,40 @@
         "它的作用是：将来实现自己的 GEMM 后，能一眼看出「数值对但字节不同」。"
       ]
     },
+    "cudnn_conv": {
+      "fp32": { "rtol": 1.0e-05, "atol": 1.0e-04 },
+      "fp16": { "rtol": 1.0e-03, "atol": 1.0e-02 },
+      "bf16": { "rtol": 1.0e-02, "atol": 1.0e-01 },
+      "artifacts_index": {
+        "fp32": "fp32 卷积的输出归约（自研 im2col+Kahan GEMM vs 官方）",
+        "fp16": "fp16 卷积的输出归约（fp32 累加 + RN 舍出，输入是 fp16）",
+        "bf16": "bf16 卷积的输出归约（fp32 累加 + RN 舍出，输入是 bf16）"
+      },
+      "numeric_rule": "abs<=atol+rtol*|reference|  （与 rules.numeric.mode 逐字一致）",
+      "derivation": {
+        "source": "SA-0138 探针实测（~/sa0138/probe-out/ 的 A/BASE/B 三相，确定性种子）+ cublas_lt_gemm 按 dtype 分档先例（SA-0094）",
+        "note": [
+          "本段是**单 conv 输出**的算子族档位（2026-12-16 建档）——「不提前造」的触发条件在 SA-0138 成熟：",
+          "官方 conv bf16/fp16 基线实测 + 自研实现对照（探针 7 配置 × 三相）。",
+          "SA-0138 实测（自研 vs 官方，B vs A）：fp32 max_abs 7.2e-7（2D+3D，J≤108）；",
+          "fp16 max_abs 2.4e-4 / max_rel 2.6e-3；bf16 max_abs 3.9e-3（= |x|~1 处 1 ulp）/ max_rel 7.2e-3；",
+          "bf16_conv2d 与 bf16_conv3d_wmma 两配置**与官方逐位一致**（max_abs=0）。",
+          "档位值沿用 cublas_lt_gemm 的同 dtype 档（fp32/fp16/bf16）：conv = im2col + GEMM，",
+          "数值画像与 GEMM 完全同构（2 字节输入 × fp32 累加 × RN 舍出）→ 误差量级同源；",
+          "探针实测全部落在档内且余量 ≥26×（atol 口径：fp16 观测 2.4e-4 vs atol 1e-2；bf16 观测 3.9e-3 vs atol 1e-1）。",
+          "官方 cuDNN 自身非确定（engine 选择，见 docs/cudnn_profile.md §5.2 的 fp32 ~1e-7 抖动记录；",
+          "bf16/fp16 下 engine 间差可达 ulp 级）→ 档位不得比「官方 vs 官方」更严（AGENTS.md §9.2 同纪律）。",
+          "MinerU 端到端数据点（B 轨 logits rtol 2.5e-1 档，phase23）是**模型级累积**量纲 —— 与本段（单 conv）",
+          "各司其职（与 llm_greedy_inference_fp16 vs cublas_lt_gemm 的关系同构）；MinerU 模型级档位另案。"
+        ]
+      },
+      "note": [
+        "本段是 SA-0138（own-conv 准入面扩展 bf16/fp16 + conv3d）的容差建档。",
+        "消费方：tests/unit/cudnn/conv_tolerance.h（LoadConvTolerance，按 dtype 读）；",
+        "探针形态的数值差分（SA-0138 报告 §数值差分）与将来的差分用例同引本段。",
+        "fp32 档与 cublas_lt_gemm.fp32 同值 —— 自研 fp32 conv 的累加阶差水位线（SA-0089 ≤4.3e-6）在档内。"
+      ]
+    },
     "vit_b16_imagenet1k_v1": {
       "logits": { "rtol": 1.0e-05, "atol": 1.0e-03 },
       "features": { "rtol": 1.0e-05, "atol": 1.0e-05 },

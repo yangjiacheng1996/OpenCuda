@@ -69,6 +69,48 @@ struct Im2ColProblem {
 //   nullptr = 默认流。
 int LaunchIm2Col(const Im2ColProblem& problem, void* stream);
 
+// ── SA-0138 · N 维 im2col（2D/3D × fp32/fp16/bf16）──────────────────────────
+//
+// 与 LaunchIm2Col 的关系：同一套机制（驱动 API + 按上下文缓存模块 + 错误原样
+// 返回），**同一个 PTX 模块**里的第二个内核入口（im2col_nd_kernel）。
+// ⚠️ 既有 fp32+2D 生产路径仍走 LaunchIm2Col（零行为改变）；本接口只服务
+//    新准入面（fp32+3D / fp16+2D / fp16+3D / bf16+2D / bf16+3D）。
+struct Im2ColNdProblem {
+  const void* x = nullptr;  // 输入张量（设备地址；元素类型由 element_size 定）
+  void* col = nullptr;      // 输出矩阵（设备地址，由 AcquireIm2ColBuffer 给）
+  int spatial_dims = 2;     // 2 或 3
+  int element_size = 4;     // 2（fp16/bf16）或 4（fp32）
+  int c_count = 0;          // C（输入通道）
+  int d_size = 1;           // D（输入深度；2D 传 1 占位，内核不读）
+  int h_size = 0;           // H
+  int w_size = 0;           // W
+  int t_size = 1;           // T（kernel 深度；2D 传 1 占位）
+  int r_size = 0;           // R
+  int s_size = 0;           // S
+  int pd_size = 1;          // PD（输出深度；2D 传 1 占位）
+  int p_size = 0;           // P（输出高）
+  int q_size = 0;           // Q（输出宽）
+  int stride_d = 1;
+  int stride_h = 1;
+  int stride_w = 1;
+  int pad_d = 0;
+  int pad_h = 0;
+  int pad_w = 0;
+  int dilation_d = 1;
+  int dilation_h = 1;
+  int dilation_w = 1;
+  int batch_index = 0;      // 处理第几个 batch（每个 batch 一份 col）
+};
+
+// 启动一次 N 维 im2col 内核。返回值语义与 LaunchIm2Col 完全一致。
+// 参数校验（spatial_dims ∈ {2,3}、element_size ∈ {2,4}、维度 > 0）不满足 →
+// CUDA_ERROR_INVALID_VALUE（与 LaunchIm2Col 同款）。
+int LaunchIm2ColNd(const Im2ColNdProblem& problem, void* stream);
+
+// 观测：N 维内核实际启动过多少次（与 LaunchIm2Col 的计数**分开** ——
+// 两者服务不同准入面，混在一起就分不清各自走了多少）。
+uint64_t Im2ColNdLaunchCount();
+
 // ── 设备缓冲区（col 的落脚点）──────────────────────────────────────────────
 //
 // **为什么自己分配、而不是用框架给的 workspace**：

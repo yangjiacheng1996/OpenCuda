@@ -412,14 +412,30 @@ TEST(CudnnConvPlan, RejectsDilationOtherThanOne) {
   EXPECT_STR_EQ(why, "dilation=2,2");
 }
 
-TEST(CudnnConvPlan, RejectsNonFloatDataType) {
+TEST(CudnnConvPlan, RejectsMixedDtypeTensor) {
+  // SA-0138：fp16 已在准入面内 —— 但 X/W/Y 必须**同型**。
+  // W=fp16 而 X/Y=fp32 → 混合精度不在受支持子集 → 转发。
+  // ⚠️ 原因字符串从 SA-0029 的 "dtype_w=2" 变为 "dtype_mixed"：fp16 本身
+  //    不再「不受支持」，拒绝点移到一致性检查（转发结果不变，观测更精确）。
   ConvSpec spec;
   spec.break_w_dtype = true;  // W 是 fp16
   const RebuiltGraph graph = MakeGraph(MakePlanJson(spec));
   ConvPlan plan;
   std::string why;
   EXPECT_FALSE(MakeConvPlan(graph, &plan, &why));
-  EXPECT_STR_EQ(why, "dtype_w=2");
+  EXPECT_STR_EQ(why, "dtype_mixed");
+}
+
+TEST(CudnnConvPlan, RejectsUnsupportedDtypeEvenAlone) {
+  // 准入面之外的 dtype（fp64）→ 与 SA-0029 同款原因格式（dtype_<role>=<n>）。
+  // X/Y=fp64、W=fp64 → 三者同型但都不在 {fp32,fp16,bf16} → x 先拒。
+  ConvSpec spec;
+  spec.dtype = "CUDNN_DATA_DOUBLE";
+  const RebuiltGraph graph = MakeGraph(MakePlanJson(spec));
+  ConvPlan plan;
+  std::string why;
+  EXPECT_FALSE(MakeConvPlan(graph, &plan, &why));
+  EXPECT_STR_EQ(why, "dtype_x=1");
 }
 
 TEST(CudnnConvPlan, RejectsNonFourDimensionalTensor) {
@@ -787,4 +803,360 @@ TEST(CudnnConvPlan, SummaryIsStable) {
   EXPECT_STR_EQ(summary,
                 "N=1 C=3 H=224 W=224 K=64 R=7 S=7 P=112 Q=112 sh=2 sw=2 ph=3 pw=3 "
                 "dil=1,1 J=147 PQ=12544 alpha=1 beta=0");
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// SA-0138 · 准入面扩展：3D（conv3d）+ bf16/fp16 dtype
+// ════════════════════════════════════════════════════════════════════════════
+//
+// 覆盖（任务书 §三第 3 项「准入路由」）：
+//   * 新组合 admit：bf16/fp16 × 2D/3D（含 MinerU patch-embed 的真实形状类）；
+//   * 旧组合行为不变：fp32+2D 的接受/拒绝与摘要逐字不变（上面的既有用例）；
+//   * 拒绝原因：1D / 3D dilation≠1 / 3D 输出深度不符 / 混合 dtype /
+//     mathPrec 非 fp32（计算门维持严格）。
+
+namespace {
+
+using opencuda::cudnn_test::ConvShape3D;
+using opencuda::cudnn_test::MakePlan3DFromShape;
+using opencuda::cudnn_test::ReferenceDirectConv3D;
+using opencuda::cudnn_test::ReferenceIm2ColThenGemm3D;
+
+// 3D 版 ConvSpec（字段名与官方 schemaVersion 4 的 JSON 格式逐字一致 ——
+// 与 2D 的 ConvSpec 同一纪律：不是我们自己发明的格式）。
+struct ConvSpec3D {
+  int64_t n = 1, c = 2, d = 3, h = 5, wid = 5;  // X: [N][C][D][H][W]
+  int64_t k = 3, t = 2, r = 3, s = 3;           // W: [K][C][T][R][S]
+  int64_t sd = 1, sh = 1, sw = 1;               // 步长（深/高/宽）
+  int64_t phd = 0, phh = 1, phw = 1;            // 前置填充（深/高/宽）
+  float alpha = 1.0f;
+  float beta = 0.0f;
+  const char* mode = "CUDNN_CROSS_CORRELATION";
+  const char* dtype = "CUDNN_DATA_FLOAT";       // 张量 dtype（X/W/Y 同型）
+  const char* math_prec = "CUDNN_DATA_FLOAT";   // conv 的 mathPrec
+  int64_t uid_x = 120, uid_w = 119, uid_y = 121;
+  int64_t pd_override = -1;  // ≥0 时覆盖官方的输出深度（测「尺寸不符就拒绝」）
+  bool break_x_rank = false;  // X 是 4 维（2D 张量混进 3D 图）
+  const char* force_w_dtype = nullptr;  // 非空时 W 用这个 dtype（测混合）
+};
+
+// 造 3D plan JSON。p/q 由官方公式算（pd_override 只动深度维）。
+std::string MakePlanJson3D(const ConvSpec3D& spec) {
+  const int64_t pd = OfficialOutputSize(spec.d, spec.t, spec.sd, spec.phd, 1);
+  const int64_t p = OfficialOutputSize(spec.h, spec.r, spec.sh, spec.phh, 1);
+  const int64_t q = OfficialOutputSize(spec.wid, spec.s, spec.sw, spec.phw, 1);
+  const int64_t out_pd = spec.pd_override >= 0 ? spec.pd_override : pd;
+
+  // X：[n][c][d][h][wid]，连续 stride
+  std::vector<int64_t> x_dim;
+  std::vector<int64_t> x_stride;
+  if (spec.break_x_rank) {
+    x_dim = {spec.n, spec.c, spec.h, spec.wid};
+    x_stride = {spec.c * spec.h * spec.wid, spec.h * spec.wid, spec.wid, 1};
+  } else {
+    x_dim = {spec.n, spec.c, spec.d, spec.h, spec.wid};
+    x_stride = {spec.c * spec.d * spec.h * spec.wid, spec.d * spec.h * spec.wid,
+                spec.h * spec.wid, spec.wid, 1};
+  }
+
+  std::string out = "{\"cudnnVersion\":92400,\"schemaVersion\":4,\"operationGraph\":{";
+  out += "\"finalizeMode\":\"CONV_FORWARD\",\"tensors\":[";
+  out += TensorJson(std::to_string(spec.uid_w),
+                    spec.force_w_dtype ? spec.force_w_dtype : spec.dtype,
+                    {spec.k, spec.c, spec.t, spec.r, spec.s},
+                    {spec.c * spec.t * spec.r * spec.s, spec.t * spec.r * spec.s,
+                     spec.r * spec.s, spec.s, 1});
+  out += ",";
+  out += TensorJson(std::to_string(spec.uid_x), spec.dtype, x_dim, x_stride);
+  out += ",";
+  out += TensorJson(std::to_string(spec.uid_y), spec.dtype,
+                    {spec.n, spec.k, out_pd, p, q},
+                    {spec.k * out_pd * p * q, out_pd * p * q, p * q, q, 1});
+  out += "],\"nodes\":[";
+  out += "{\"operation\":\"CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR\"";
+  out += ",\"mode\":\"" + std::string(spec.mode) + "\"";
+  out += ",\"mathPrec\":\"" + std::string(spec.math_prec) + "\"";
+  out += ",\"alpha\":" + std::to_string(static_cast<double>(spec.alpha));
+  out += ",\"beta\":" + std::to_string(static_cast<double>(spec.beta));
+  out += ",\"pad\":" + IntArray({spec.phd, spec.phh, spec.phw});
+  out += ",\"stride\":" + IntArray({spec.sd, spec.sh, spec.sw});
+  out += ",\"dilation\":[1,1,1]";
+  out += ",\"X\":\"" + std::to_string(spec.uid_x) + "\"";
+  out += ",\"W\":\"" + std::to_string(spec.uid_w) + "\"";
+  out += ",\"Y\":\"" + std::to_string(spec.uid_y) + "\"";
+  out += "}";
+  out += "]},\"engine\":{\"engineId\":28}}";
+  return out;
+}
+
+}  // namespace
+
+// ── 新组合 admit ────────────────────────────────────────────────────────────
+
+TEST(CudnnConvPlan3D, AcceptsConv3DFp32) {
+  ConvSpec3D spec;  // 默认：1×2×3×5×5 ← 3×2×2×3×3，stride=1，pad=(0,1,1)
+  const RebuiltGraph graph = MakeGraph(MakePlanJson3D(spec));
+  ConvPlan plan;
+  std::string why;
+  ASSERT_TRUE(MakeConvPlan(graph, &plan, &why));
+
+  EXPECT_EQ(plan.spatial_dims, 3LL);
+  EXPECT_EQ(static_cast<int>(plan.dtype), static_cast<int>(opencuda::cudnn::DataType::kFloat));
+  EXPECT_EQ(plan.element_size(), 4LL);
+  EXPECT_EQ(plan.batch, 1LL);
+  EXPECT_EQ(plan.c, 2LL);
+  EXPECT_EQ(plan.d, 3LL);
+  EXPECT_EQ(plan.h, 5LL);
+  EXPECT_EQ(plan.w, 5LL);
+  EXPECT_EQ(plan.k, 3LL);
+  EXPECT_EQ(plan.t, 2LL);
+  EXPECT_EQ(plan.r, 3LL);
+  EXPECT_EQ(plan.s, 3LL);
+  // PD = (3 + 0 - 2)/1 + 1 = 2；PH = (5 + 2 - 3)/1 + 1 = 5；PW = 5
+  EXPECT_EQ(plan.pd, 2LL);
+  EXPECT_EQ(plan.p, 5LL);
+  EXPECT_EQ(plan.q, 5LL);
+  EXPECT_EQ(plan.stride_d, 1LL);
+  EXPECT_EQ(plan.pad_d, 0LL);
+  // J = C*T*R*S = 2*2*3*3 = 36；PQ = PD*PH*PW = 2*5*5 = 50
+  EXPECT_EQ(plan.j(), 36LL);
+  EXPECT_EQ(plan.pq(), 50LL);
+  EXPECT_EQ(plan.col_bytes(), 36LL * 50LL * 4LL);
+}
+
+TEST(CudnnConvPlan3D, AcceptsConv3DBf16MinerUShape) {
+  // MinerU（Qwen2VL patch-embed）的真实形状类：
+  //   Conv3d(3, 1280, kernel=(2,14,14), stride=(2,14,14))，bf16。
+  // 这里把 K 缩到 8（JSON 用例不必搬 1280 通道 —— 几何类相同）。
+  ConvSpec3D spec;
+  spec.n = 4;
+  spec.c = 3;
+  spec.d = 2;
+  spec.h = 14;
+  spec.wid = 14;
+  spec.k = 8;
+  spec.t = 2;
+  spec.r = 14;
+  spec.s = 14;
+  spec.sd = 2;
+  spec.sh = 14;
+  spec.sw = 14;
+  spec.phd = 0;
+  spec.phh = 0;
+  spec.phw = 0;
+  spec.dtype = "CUDNN_DATA_BFLOAT16";
+  const RebuiltGraph graph = MakeGraph(MakePlanJson3D(spec));
+  ConvPlan plan;
+  std::string why;
+  ASSERT_TRUE(MakeConvPlan(graph, &plan, &why));
+
+  EXPECT_EQ(plan.spatial_dims, 3LL);
+  EXPECT_EQ(static_cast<int>(plan.dtype), static_cast<int>(opencuda::cudnn::DataType::kBfloat16));
+  EXPECT_EQ(plan.element_size(), 2LL);
+  // PD = (2 + 0 - 2)/2 + 1 = 1；PH = (14 + 0 - 14)/14 + 1 = 1；PW = 1
+  EXPECT_EQ(plan.pd, 1LL);
+  EXPECT_EQ(plan.p, 1LL);
+  EXPECT_EQ(plan.q, 1LL);
+  // J = C*T*R*S = 3*2*14*14 = 1176；PQ = 1 → GEMM 走 m=8, n=1, k=1176
+  // （GEMV 路径）。
+  EXPECT_EQ(plan.j(), 1176LL);
+  EXPECT_EQ(plan.pq(), 1LL);
+  EXPECT_EQ(plan.col_bytes(), 1176LL * 1LL * 2LL);
+}
+
+TEST(CudnnConvPlan3D, AcceptsConv2dBf16AndFp16) {
+  // 2D + bf16/fp16（A1 准入面的 2D 半边）。
+  for (const char* dtype : {"CUDNN_DATA_BFLOAT16", "CUDNN_DATA_HALF"}) {
+    ConvSpec spec;
+    spec.dtype = dtype;
+    const RebuiltGraph graph = MakeGraph(MakePlanJson(spec));
+    ConvPlan plan;
+    std::string why;
+    ASSERT_TRUE(MakeConvPlan(graph, &plan, &why));
+    const bool is_bf16 = std::string(dtype) == "CUDNN_DATA_BFLOAT16";
+    EXPECT_EQ(static_cast<int>(plan.dtype),
+              is_bf16 ? static_cast<int>(opencuda::cudnn::DataType::kBfloat16)
+                      : static_cast<int>(opencuda::cudnn::DataType::kHalf));
+    EXPECT_EQ(plan.element_size(), 2LL);
+    // 2D 几何与 SA-0029 完全一致（默认 spec：1×3×7×7 ← 2×3×3×3，pad=0
+    // → P=Q=(7-3)/1+1=5 → PQ=25）
+    EXPECT_EQ(plan.spatial_dims, 2LL);
+    EXPECT_EQ(plan.j(), 27LL);
+    EXPECT_EQ(plan.pq(), 25LL);
+    EXPECT_EQ(plan.col_bytes(), 27LL * 25LL * 2LL);
+  }
+}
+
+TEST(CudnnConvPlan3D, SummaryAppendsOnlyForNewSurface) {
+  // 2D+fp32 的摘要逐字节不变（既有断言 SummaryIsStable 已钉死）；
+  // 3D/bf16 才追加字段 —— 这里钉死追加段的精确格式。
+  ConvSpec3D spec;  // 1×2×3×5×5 ← 3×2×2×3×3，pad=(0,1,1)
+  spec.dtype = "CUDNN_DATA_BFLOAT16";
+  const RebuiltGraph graph = MakeGraph(MakePlanJson3D(spec));
+  ConvPlan plan;
+  std::string why;
+  ASSERT_TRUE(MakeConvPlan(graph, &plan, &why));
+  const std::string summary = opencuda::cudnn::SummarizeConvPlan(plan);
+  // 主段（与 2D 同构）+ 追加段（sd/D/T/PD/stride_d/pad_d/dil_d + dt）
+  EXPECT_STR_EQ(summary,
+                "N=1 C=2 H=5 W=5 K=3 R=3 S=3 P=5 Q=5 sh=1 sw=1 ph=1 pw=1 "
+                "dil=1,1 J=36 PQ=50 alpha=1 beta=0 "
+                "sd=3 D=3 T=2 PD=2 stride_d=1 pad_d=0 dil_d=1 dt=bf16");
+}
+
+// ── 拒绝面（只增不减：新组合之外的仍全部转发）──────────────────────────────
+
+TEST(CudnnConvPlan3D, RejectsSpatialDims1) {
+  // 1D 卷积不在准入面（无真实负载）→ 转发。
+  // 造法：pad/stride/dilation 都是 1 个元素 → 重建侧 spatial_dims=1。
+  ConvSpec3D spec;
+  std::string json = MakePlanJson3D(spec);
+  // 把三个数组裁成 1 个元素、张量裁成 4 维（1D 卷积的形态）——
+  // 直接手改 JSON 不如用 2D builder 加 spatial_dims=1 来得干净：
+  // 重建侧的 spatial_dims = pad.size()，所以 pad 长度 1 即可。
+  (void)json;
+  std::string json_1d =
+      "{\"cudnnVersion\":92400,\"schemaVersion\":4,\"operationGraph\":{"
+      "\"finalizeMode\":\"CONV_FORWARD\",\"tensors\":["
+      // W: [K][C][R]（1D kernel）
+      "{\"name\":\"119\",\"dataType\":\"CUDNN_DATA_FLOAT\",\"dim\":[2,2,3],"
+      "\"stride\":[6,3,1],\"isVirtual\":false,\"isByValue\":false,\"vectCount\":1,"
+      "\"vectDim\":-1,\"ptrAlignment\":32,\"reordering\":\"CUDNN_TENSOR_REORDERING_NONE\"},"
+      // X: [N][C][W]
+      "{\"name\":\"120\",\"dataType\":\"CUDNN_DATA_FLOAT\",\"dim\":[1,2,5],"
+      "\"stride\":[10,5,1],\"isVirtual\":false,\"isByValue\":false,\"vectCount\":1,"
+      "\"vectDim\":-1,\"ptrAlignment\":32,\"reordering\":\"CUDNN_TENSOR_REORDERING_NONE\"},"
+      // Y: [N][K][Q]（Q = (5-3)/1+1 = 3）
+      "{\"name\":\"121\",\"dataType\":\"CUDNN_DATA_FLOAT\",\"dim\":[1,2,3],"
+      "\"stride\":[6,3,1],\"isVirtual\":false,\"isByValue\":false,\"vectCount\":1,"
+      "\"vectDim\":-1,\"ptrAlignment\":32,\"reordering\":\"CUDNN_TENSOR_REORDERING_NONE\"}"
+      "],\"nodes\":[{"
+      "\"operation\":\"CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR\","
+      "\"mode\":\"CUDNN_CROSS_CORRELATION\",\"mathPrec\":\"CUDNN_DATA_FLOAT\","
+      "\"alpha\":1.0,\"beta\":0.0,\"pad\":[0],\"stride\":[1],\"dilation\":[1],"
+      "\"X\":\"120\",\"W\":\"119\",\"Y\":\"121\"}"
+      "]},\"engine\":{\"engineId\":28}}";
+  const RebuiltGraph graph = MakeGraph(json_1d);
+  ConvPlan plan;
+  std::string why;
+  EXPECT_FALSE(MakeConvPlan(graph, &plan, &why));
+  EXPECT_STR_EQ(why, "spatial_dims=1");
+}
+
+TEST(CudnnConvPlan3D, Rejects3DDilationNotOne) {
+  // 3D dilation 非全 1 → 转发（与 2D 的「dilation=={1,1}」同一条款）。
+  ConvSpec3D spec;
+  std::string json = MakePlanJson3D(spec);
+  // 把 dilation 改成 [1,2,1]
+  const std::string from = "\"dilation\":[1,1,1]";
+  const std::string to = "\"dilation\":[1,2,1]";
+  const size_t pos = json.find(from);
+  ASSERT_TRUE(pos != std::string::npos);
+  json.replace(pos, from.size(), to);
+  const RebuiltGraph graph = MakeGraph(json);
+  ConvPlan plan;
+  std::string why;
+  EXPECT_FALSE(MakeConvPlan(graph, &plan, &why));
+  EXPECT_STR_EQ(why, "dilation=1,2,1");
+}
+
+TEST(CudnnConvPlan3D, Rejects3DOutputDepthMismatch) {
+  // Y 的深度维与官方公式不符 → 转发（与 2D 的「输出尺寸不符」同一条款）。
+  ConvSpec3D spec;
+  spec.pd_override = 3;  // 官方公式给 2 → 不符
+  const RebuiltGraph graph = MakeGraph(MakePlanJson3D(spec));
+  ConvPlan plan;
+  std::string why;
+  EXPECT_FALSE(MakeConvPlan(graph, &plan, &why));
+  EXPECT_STR_EQ(why, "shape_mismatch");
+}
+
+TEST(CudnnConvPlan3D, Rejects2DTensorIn3DGraph) {
+  // 3D 图但 X 是 4 维（2D 张量）→ 维数不符 → 转发。
+  ConvSpec3D spec;
+  spec.break_x_rank = true;
+  const RebuiltGraph graph = MakeGraph(MakePlanJson3D(spec));
+  ConvPlan plan;
+  std::string why;
+  EXPECT_FALSE(MakeConvPlan(graph, &plan, &why));
+  EXPECT_STR_EQ(why, "ndim_x=4");
+}
+
+TEST(CudnnConvPlan3D, RejectsComputeTypeHalfEvenWithHalfTensors) {
+  // 计算门维持严格：张量是 bf16 但 mathPrec=BFLOAT16（低精度累加语义）→
+  // 我们的 fp32 累加无法忠实复现 → 转发（「宁可转发，不要差不多对」）。
+  ConvSpec3D spec;
+  spec.dtype = "CUDNN_DATA_BFLOAT16";
+  spec.math_prec = "CUDNN_DATA_BFLOAT16";
+  const RebuiltGraph graph = MakeGraph(MakePlanJson3D(spec));
+  ConvPlan plan;
+  std::string why;
+  EXPECT_FALSE(MakeConvPlan(graph, &plan, &why));
+  EXPECT_STR_EQ(why, "compute_type=9");
+}
+
+// ── 3D im2col 纯函数：直接卷积 vs im2col+GEMM（容差 0，与 2D 同一纪律）────
+
+TEST(CudnnConvPlan3D, Im2ColPureFunctionsMatchDirectConvolution) {
+  // 随机小张量上，「CPU 版 im2col+GEMM」与「朴素直接卷积」必须逐位相同
+  // （累加顺序 = (c,t,r,s) 字典序 = j 序）。这是 3D 下标正确性的核心断言
+  // —— 与 2D 的对应测试（上面的 Im2ColMatchesDirectConvolution 一族）同纪律。
+  struct Case {
+    ConvShape3D shape;
+  };
+  std::vector<Case> cases;
+  {  // 一组覆盖 stride/pad/非方形
+    ConvShape3D s;
+    s.n = 2; s.c = 3; s.d = 4; s.h = 5; s.wid = 6;
+    s.k = 2; s.t = 2; s.r = 3; s.s = 3;
+    s.sd = 2; s.sh = 1; s.sw = 2;
+    s.phd = 0; s.phh = 1; s.phw = 0;
+    s.pd = OfficialOutputSize(s.d, s.t, s.sd, s.phd, 1);
+    s.p = OfficialOutputSize(s.h, s.r, s.sh, s.phh, 1);
+    s.q = OfficialOutputSize(s.wid, s.s, s.sw, s.phw, 1);
+    cases.push_back({s});
+  }
+  {  // 一组 kernel=输入尺寸（MinerU patch-embed 类：PD=PH=PW=1）
+    ConvShape3D s;
+    s.n = 1; s.c = 3; s.d = 2; s.h = 4; s.wid = 4;
+    s.k = 2; s.t = 2; s.r = 2; s.s = 2;
+    s.sd = 2; s.sh = 2; s.sw = 2;
+    s.phd = 0; s.phh = 0; s.phw = 0;
+    s.pd = OfficialOutputSize(s.d, s.t, s.sd, s.phd, 1);
+    s.p = OfficialOutputSize(s.h, s.r, s.sh, s.phh, 1);
+    s.q = OfficialOutputSize(s.wid, s.s, s.sw, s.phw, 1);
+    cases.push_back({s});
+  }
+  {  // alpha/beta 传递（beta=1 需要 y_old）
+    ConvShape3D s;
+    s.n = 1; s.c = 2; s.d = 3; s.h = 3; s.wid = 3;
+    s.k = 2; s.t = 1; s.r = 2; s.s = 2;
+    s.sd = 1; s.sh = 1; s.sw = 1;
+    s.phd = 1; s.phh = 0; s.phw = 1;
+    s.alpha = 0.5f; s.beta = 1.0f;
+    s.pd = OfficialOutputSize(s.d, s.t, s.sd, s.phd, 1);
+    s.p = OfficialOutputSize(s.h, s.r, s.sh, s.phh, 1);
+    s.q = OfficialOutputSize(s.wid, s.s, s.sw, s.phw, 1);
+    cases.push_back({s});
+  }
+
+  for (size_t ci = 0; ci < cases.size(); ++ci) {
+    const ConvShape3D& shape = cases[ci].shape;
+    const std::vector<float> x =
+        ConvRandomValues(static_cast<size_t>(shape.n * shape.c * shape.d * shape.h * shape.wid),
+                         100u + ci);
+    const std::vector<float> w =
+        ConvRandomValues(static_cast<size_t>(shape.k * shape.c * shape.t * shape.r * shape.s),
+                         200u + ci);
+    const std::vector<float> y_old =
+        ConvRandomValues(static_cast<size_t>(shape.n * shape.k * shape.pd * shape.p * shape.q),
+                         300u + ci);
+
+    const std::vector<float> direct = ReferenceDirectConv3D(x, w, y_old, shape);
+    const std::vector<float> via_gemm = ReferenceIm2ColThenGemm3D(x, w, y_old, shape);
+    ASSERT_EQ(direct.size(), via_gemm.size());
+    for (size_t i = 0; i < direct.size(); ++i) {
+      EXPECT_TRUE(direct[i] == via_gemm[i]);
+    }
+  }
 }
