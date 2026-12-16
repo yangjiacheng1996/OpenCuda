@@ -429,7 +429,7 @@ cublas,libcublas.so.13,cublasAxpyEx_64,T,1,0,0,,
 cublas,libcublas.so.13,cublasCaxpy,T,1,0,0,,
 cublas,libcublas.so.13,cublasCaxpy_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasCaxpy_v2_64,T,1,0,0,,
-cublas,libcublas.so.13,cublasCbdmm,W,3,0,0,,**EP（证据钉死转发，不计计算进展；PM 裁决维持，用户有否决权）** —— SA-0136：**符号本身无公开 ABI**（与 geqrf C/Z「约定未钉死」EP 不同类）：头文件三层 grep 阴性 + 文档阴性 + libffi 候选签名探针（gemm/band/nobeta/64 位/全指针/参数扫描）全部 XERBLA illegal 或段错误 → **无一致标准签名**→ 维持 forward_namestub.h 名称级蹦床（无签名唯一 ABI 干净方案）。净室原则（§7.2 只用公开信息）下猜签名 = 危险（段错误 + 错 ABI）→ EP 诚实出口；**归 legacy/API 政策批呈报用户**（与 Uint8gemmBias / `__cuda*` 注册 / Init/Alloc/Backdoor 等同批裁决）；observed=0 无框架影响。原「爬坡队列（类 iii 需新内核）」分类有误 —— 实为无公开签名符号，政策类
+cublas,libcublas.so.13,cublasCbdmm,W,3,0,0,,名称级转发桩；**EP（证据钉死转发，不计计算进展；PM 裁决维持，用户有否决权）** —— SA-0136：**符号本身无公开 ABI**（与 geqrf C/Z「约定未钉死」EP 不同类）：头文件三层 grep 阴性 + 文档阴性 + libffi 候选签名探针（gemm/band/nobeta/64 位/全指针/参数扫描）全部 XERBLA illegal 或段错误 → **无一致标准签名**→ 维持 forward_namestub.h 名称级蹦床（无签名唯一 ABI 干净方案）。净室原则（§7.2 只用公开信息）下猜签名 = 危险（段错误 + 错 ABI）→ EP 诚实出口；**归 legacy/API 政策批呈报用户**（与 Uint8gemmBias / `__cuda*` 注册 / Init/Alloc/Backdoor 等同批裁决）；observed=0 无框架影响。原「爬坡队列（类 iii 需新内核）」分类有误 —— 实为无公开签名符号，政策类
 cublas,libcublas.so.13,cublasCcopy,T,1,0,0,,
 cublas,libcublas.so.13,cublasCcopy_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasCcopy_v2_64,T,1,0,0,,
@@ -593,7 +593,7 @@ cublas,libcublas.so.13,cublasDasum_v2_64,T,1,0,0,,强定义+转发体（EP，SA-
 cublas,libcublas.so.13,cublasDaxpy,T,1,0,0,,
 cublas,libcublas.so.13,cublasDaxpy_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasDaxpy_v2_64,T,1,0,0,,
-cublas,libcublas.so.13,cublasDbdmm,W,3,0,0,,**EP（证据钉死转发，不计计算进展；PM 裁决维持，用户有否决权）** —— SA-0136：**符号本身无公开 ABI**（与 geqrf C/Z「约定未钉死」EP 不同类）：头文件三层 grep 阴性 + 文档阴性 + libffi 候选签名探针（gemm/band/nobeta/64 位/全指针/参数扫描）全部 XERBLA illegal 或段错误 → **无一致标准签名**→ 维持 forward_namestub.h 名称级蹦床（无签名唯一 ABI 干净方案）。净室原则（§7.2 只用公开信息）下猜签名 = 危险（段错误 + 错 ABI）→ EP 诚实出口；**归 legacy/API 政策批呈报用户**（与 Uint8gemmBias / `__cuda*` 注册 / Init/Alloc/Backdoor 等同批裁决）；observed=0 无框架影响。原「爬坡队列（类 iii 需新内核）」分类有误 —— 实为无公开签名符号，政策类
+cublas,libcublas.so.13,cublasDbdmm,W,3,0,0,,名称级转发桩；**EP（证据钉死转发，不计计算进展；PM 裁决维持，用户有否决权）** —— SA-0136：**符号本身无公开 ABI**（与 geqrf C/Z「约定未钉死」EP 不同类）：头文件三层 grep 阴性 + 文档阴性 + libffi 候选签名探针（gemm/band/nobeta/64 位/全指针/参数扫描）全部 XERBLA illegal 或段错误 → **无一致标准签名**→ 维持 forward_namestub.h 名称级蹦床（无签名唯一 ABI 干净方案）。净室原则（§7.2 只用公开信息）下猜签名 = 危险（段错误 + 错 ABI）→ EP 诚实出口；**归 legacy/API 政策批呈报用户**（与 Uint8gemmBias / `__cuda*` 注册 / Init/Alloc/Backdoor 等同批裁决）；observed=0 无框架影响。原「爬坡队列（类 iii 需新内核）」分类有误 —— 实为无公开签名符号，政策类
 cublas,libcublas.so.13,cublasDcopy,T,1,0,0,,
 cublas,libcublas.so.13,cublasDcopy_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasDcopy_v2_64,T,1,0,0,,
@@ -732,11 +732,11 @@ cublas,libcublas.so.13,cublasGemmGroupedBatchedEx_64,T,1,0,0,,
 cublas,libcublas.so.13,cublasGemmStridedBatchedEx,T,1,0,0,,
 cublas,libcublas.so.13,cublasGemmStridedBatchedEx_64,T,1,0,0,,
 cublas,libcublas.so.13,cublasGetAtomicsMode,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
-cublas,libcublas.so.13,cublasGetBackdoor,W,3,0,0,,policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】Backdoor = 内部调试 API（无公开文档/语义未知 —— 净室 §7.2 只用公开信息，猜语义 = 违规）
+cublas,libcublas.so.13,cublasGetBackdoor,W,3,0,0,,名称级转发桩；policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】Backdoor = 内部调试 API（无公开文档/语义未知 —— 净室 §7.2 只用公开信息，猜语义 = 违规）
 cublas,libcublas.so.13,cublasGetCudartVersion,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0082；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
 cublas,libcublas.so.13,cublasGetEmulationSpecialValuesSupport,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
 cublas,libcublas.so.13,cublasGetEmulationStrategy,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
-cublas,libcublas.so.13,cublasGetEnvironmentMode,W,3,0,0,,policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】EnvironmentMode = 内部环境 API（无公开文档 —— 同上净室依据缺失）
+cublas,libcublas.so.13,cublasGetEnvironmentMode,W,3,0,0,,名称级转发桩；policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】EnvironmentMode = 内部环境 API（无公开文档 —— 同上净室依据缺失）
 cublas,libcublas.so.13,cublasGetError,W,3,0,0,,policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【能做不为】legacy 错误闩（语义 = 官方内部状态 —— 本地化需复刻官方错误记录时序，弃用面不值得）
 cublas,libcublas.so.13,cublasGetFixedPointEmulationMantissaBitCountPointer,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
 cublas,libcublas.so.13,cublasGetFixedPointEmulationMantissaBitOffset,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
@@ -818,7 +818,7 @@ cublas,libcublas.so.13,cublasSasum_v2_64,T,1,0,0,,强定义+转发体（EP，SA-
 cublas,libcublas.so.13,cublasSaxpy,T,1,0,0,,
 cublas,libcublas.so.13,cublasSaxpy_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasSaxpy_v2_64,T,1,0,0,,
-cublas,libcublas.so.13,cublasSbdmm,W,3,0,0,,**EP（证据钉死转发，不计计算进展；PM 裁决维持，用户有否决权）** —— SA-0136：**符号本身无公开 ABI**（与 geqrf C/Z「约定未钉死」EP 不同类）：头文件三层 grep 阴性 + 文档阴性 + libffi 候选签名探针（gemm/band/nobeta/64 位/全指针/参数扫描）全部 XERBLA illegal 或段错误 → **无一致标准签名**→ 维持 forward_namestub.h 名称级蹦床（无签名唯一 ABI 干净方案）。净室原则（§7.2 只用公开信息）下猜签名 = 危险（段错误 + 错 ABI）→ EP 诚实出口；**归 legacy/API 政策批呈报用户**（与 Uint8gemmBias / `__cuda*` 注册 / Init/Alloc/Backdoor 等同批裁决）；observed=0 无框架影响。原「爬坡队列（类 iii 需新内核）」分类有误 —— 实为无公开签名符号，政策类
+cublas,libcublas.so.13,cublasSbdmm,W,3,0,0,,名称级转发桩；**EP（证据钉死转发，不计计算进展；PM 裁决维持，用户有否决权）** —— SA-0136：**符号本身无公开 ABI**（与 geqrf C/Z「约定未钉死」EP 不同类）：头文件三层 grep 阴性 + 文档阴性 + libffi 候选签名探针（gemm/band/nobeta/64 位/全指针/参数扫描）全部 XERBLA illegal 或段错误 → **无一致标准签名**→ 维持 forward_namestub.h 名称级蹦床（无签名唯一 ABI 干净方案）。净室原则（§7.2 只用公开信息）下猜签名 = 危险（段错误 + 错 ABI）→ EP 诚实出口；**归 legacy/API 政策批呈报用户**（与 Uint8gemmBias / `__cuda*` 注册 / Init/Alloc/Backdoor 等同批裁决）；observed=0 无框架影响。原「爬坡队列（类 iii 需新内核）」分类有误 —— 实为无公开签名符号，政策类
 cublas,libcublas.so.13,cublasScalEx,T,1,0,0,,
 cublas,libcublas.so.13,cublasScalEx_64,T,1,0,0,,
 cublas,libcublas.so.13,cublasScasum,T,1,0,0,,强定义+转发体（EP，SA-0117 §3.1；不计入计算进展）：官方 asum 累加序不透明 —— 判别输入（swallow + 全尾数熵 + altmag + ties）+ 候选空间（顺序/树/条带/分块/wide/vec4）585 例回放**无 NCOV**（best stripe128=46/48，结构按 n 变化 = SA-0114 dot/nrm2 同款签名）；det 序固定（固定≠可复刻）；复数判据钉死 = **L1（|re|+|im|）非 hypot**（与 amax 不同，记录供未来复刻批）；证据 ~/sa0117/probe/out/asum_*
@@ -836,11 +836,11 @@ cublas,libcublas.so.13,cublasSdot,T,1,0,0,,强定义+转发体（EP 证据钉死
 cublas,libcublas.so.13,cublasSdot_v2,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0114 §3.1；不计入计算进展，d_d 标注；不再爬坡 —— PM 裁决 observed=0 不立项）：官方浮点累加结构按 n 分档、kernel dispatch 不透明 —— 判别输入（灾难消除 + 全尾数熵）+ 候选空间 v2（顺序/树/条带/分块/warpT/vec4/反转/wide/小 n 全枚举树形）大量 n 上 matchers=0（sdot n≥5/ddot n≥129）；确定性已钉死（det 48 行跨进程一致）但结构净室不可复刻；共轭位置钉死（dotc=conj(首参)·y）；证据 ~/sa0114/probe/out/
 cublas,libcublas.so.13,cublasSdot_v2_64,T,1,0,0,,强定义+转发体（EP 证据钉死转发，SA-0114 §3.1；不计入计算进展，d_d 标注；不再爬坡 —— PM 裁决 observed=0 不立项）：官方浮点累加结构按 n 分档、kernel dispatch 不透明 —— 判别输入（灾难消除 + 全尾数熵）+ 候选空间 v2（顺序/树/条带/分块/warpT/vec4/反转/wide/小 n 全枚举树形）大量 n 上 matchers=0（sdot n≥5/ddot n≥129）；确定性已钉死（det 48 行跨进程一致）但结构净室不可复刻；共轭位置钉死（dotc=conj(首参)·y）；证据 ~/sa0114/probe/out/
 cublas,libcublas.so.13,cublasSetAtomicsMode,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
-cublas,libcublas.so.13,cublasSetBackdoor,W,3,0,0,,policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】Backdoor = 内部调试 API（无公开文档/语义未知 —— 净室 §7.2 只用公开信息，猜语义 = 违规）
-cublas,libcublas.so.13,cublasSetBackdoorEx,W,3,0,0,,policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】Backdoor = 内部调试 API（无公开文档/语义未知 —— 净室 §7.2 只用公开信息，猜语义 = 违规）
+cublas,libcublas.so.13,cublasSetBackdoor,W,3,0,0,,名称级转发桩；policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】Backdoor = 内部调试 API（无公开文档/语义未知 —— 净室 §7.2 只用公开信息，猜语义 = 违规）
+cublas,libcublas.so.13,cublasSetBackdoorEx,W,3,0,0,,名称级转发桩；policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】Backdoor = 内部调试 API（无公开文档/语义未知 —— 净室 §7.2 只用公开信息，猜语义 = 违规）
 cublas,libcublas.so.13,cublasSetEmulationSpecialValuesSupport,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
 cublas,libcublas.so.13,cublasSetEmulationStrategy,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
-cublas,libcublas.so.13,cublasSetEnvironmentMode,W,3,0,0,,policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】EnvironmentMode = 内部环境 API（无公开文档 —— 同上净室依据缺失）
+cublas,libcublas.so.13,cublasSetEnvironmentMode,W,3,0,0,,名称级转发桩；policy-forward —— 用户 2026-12-16 拍板选项 A：维持转发 = ADR-006 合法终态；observed=0 无框架影响。【不能做】EnvironmentMode = 内部环境 API（无公开文档 —— 同上净室依据缺失）
 cublas,libcublas.so.13,cublasSetFixedPointEmulationMantissaBitCountPointer,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
 cublas,libcublas.so.13,cublasSetFixedPointEmulationMantissaBitOffset,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
 cublas,libcublas.so.13,cublasSetFixedPointEmulationMantissaControl,T,1,0,0,,强定义+转发体（M8 W→T 有意强壳，SA-0079；类 (i) 官方不透明句柄/描述符 → 纯转发强壳 = 当时 doctrine 下的诚实 T 形态【SA-0076/0090 实测依据：状态住官方句柄/接管创建即崩】；行为一致性设计；d_d 只管增量）
@@ -1038,7 +1038,7 @@ cublas,libcublas.so.13,cublasXtZtrsm,W,3,0,0,,DoD #5：范围尾：多 GPU 编�
 cublas,libcublas.so.13,cublasZaxpy,T,1,0,0,,
 cublas,libcublas.so.13,cublasZaxpy_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasZaxpy_v2_64,T,1,0,0,,
-cublas,libcublas.so.13,cublasZbdmm,W,3,0,0,,**EP（证据钉死转发，不计计算进展；PM 裁决维持，用户有否决权）** —— SA-0136：**符号本身无公开 ABI**（与 geqrf C/Z「约定未钉死」EP 不同类）：头文件三层 grep 阴性 + 文档阴性 + libffi 候选签名探针（gemm/band/nobeta/64 位/全指针/参数扫描）全部 XERBLA illegal 或段错误 → **无一致标准签名**→ 维持 forward_namestub.h 名称级蹦床（无签名唯一 ABI 干净方案）。净室原则（§7.2 只用公开信息）下猜签名 = 危险（段错误 + 错 ABI）→ EP 诚实出口；**归 legacy/API 政策批呈报用户**（与 Uint8gemmBias / `__cuda*` 注册 / Init/Alloc/Backdoor 等同批裁决）；observed=0 无框架影响。原「爬坡队列（类 iii 需新内核）」分类有误 —— 实为无公开签名符号，政策类
+cublas,libcublas.so.13,cublasZbdmm,W,3,0,0,,名称级转发桩；**EP（证据钉死转发，不计计算进展；PM 裁决维持，用户有否决权）** —— SA-0136：**符号本身无公开 ABI**（与 geqrf C/Z「约定未钉死」EP 不同类）：头文件三层 grep 阴性 + 文档阴性 + libffi 候选签名探针（gemm/band/nobeta/64 位/全指针/参数扫描）全部 XERBLA illegal 或段错误 → **无一致标准签名**→ 维持 forward_namestub.h 名称级蹦床（无签名唯一 ABI 干净方案）。净室原则（§7.2 只用公开信息）下猜签名 = 危险（段错误 + 错 ABI）→ EP 诚实出口；**归 legacy/API 政策批呈报用户**（与 Uint8gemmBias / `__cuda*` 注册 / Init/Alloc/Backdoor 等同批裁决）；observed=0 无框架影响。原「爬坡队列（类 iii 需新内核）」分类有误 —— 实为无公开签名符号，政策类
 cublas,libcublas.so.13,cublasZcopy,T,1,0,0,,
 cublas,libcublas.so.13,cublasZcopy_v2,T,1,0,0,,
 cublas,libcublas.so.13,cublasZcopy_v2_64,T,1,0,0,,
@@ -1452,7 +1452,7 @@ cudnn,libcudnn.so.9,cudnnFusedOpsExecute,W,3,0,0,,DoD #5：爬坡队列（类 (i
 cudnn,libcudnn.so.9,cudnnGetActivationDescriptor,W,3,0,0,,DoD #5：同 Dropout 模式（算子描述符；本体 = 类 (iii) 队列） | policy-ratified 2026-12-16（cublas 选项 A 先例适用：维持转发 = ADR-006 合法终态；理由 = 本注记既有 SA 台账）
 cudnn,libcudnn.so.9,cudnnGetActivationDescriptorSwishBeta,W,3,0,0,,DoD #5：同 Dropout 模式（算子描述符；本体 = 类 (iii) 队列） | policy-ratified 2026-12-16（cublas 选项 A 先例适用：维持转发 = ADR-006 合法终态；理由 = 本注记既有 SA 台账）
 cudnn,libcudnn.so.9,cudnnGetAttnDescriptor,W,3,0,0,,policy —— SA-0137 只读筛查判定（2026-12-16）：纯状态读写无独立逻辑；状态住官方对象且门控/校验/reset 语义未公开（实测：RNN Get pre-Set→1001 不写出参；CTC plain Set 整描述符重初始化；SeqData/RNN/FusedOps 校验谓词未公开；跨版本视图共享同一状态）→ 本地复现需官方内部知识 = 无公开锚（SA-0107 §3.9/§3.10）→ 维持 W。
-cudnn,libcudnn.so.9,cudnnGetBackdoor,W,3,0,0,,EP（证据钉死转发，不计计算进展；PM 裁决 2026-12-16，用户有否决权）—— **符号本身无公开 ABI**（bdmm 判例 cudnn 复制品）：8 头文件 grep 函数名 + fragment 全 0 命中；名称级转发蹦床已在（SA-0085 生成，manifest.lock L127 在案「官方导出里没有公开声明的内部 backdoor 入口 → 不生成兜底桩」；SA-0087 实测 torch 一个都不导入）；净室 §7.2 猜签名违规；observed=0 无框架影响
+cudnn,libcudnn.so.9,cudnnGetBackdoor,W,3,0,0,,名称级转发桩；EP（证据钉死转发，不计计算进展；PM 裁决 2026-12-16，用户有否决权）—— **符号本身无公开 ABI**（bdmm 判例 cudnn 复制品）：8 头文件 grep 函数名 + fragment 全 0 命中；名称级转发蹦床已在（SA-0085 生成，manifest.lock L127 在案「官方导出里没有公开声明的内部 backdoor 入口 → 不生成兜底桩」；SA-0087 实测 torch 一个都不导入）；净室 §7.2 猜签名违规；observed=0 无框架影响
 cudnn,libcudnn.so.9,cudnnGetBatchNormalizationBackwardExWorkspaceSize,W,3,0,0,,DoD #5：BN 描述符派生/工作区：工作区尺寸 = 官方启发器输出（无公开公式）；desc 派生已 hybrid T 化（DeriveBN，SA-0107）—— 其余状态读写维持 W（SA-0107 §3.10） | policy-ratified 2026-12-16（cublas 选项 A 先例适用：维持转发 = ADR-006 合法终态；理由 = 本注记既有 SA 台账）
 cudnn,libcudnn.so.9,cudnnGetBatchNormalizationForwardTrainingExWorkspaceSize,W,3,0,0,,DoD #5：BN 描述符派生/工作区：工作区尺寸 = 官方启发器输出（无公开公式）；desc 派生已 hybrid T 化（DeriveBN，SA-0107）—— 其余状态读写维持 W（SA-0107 §3.10） | policy-ratified 2026-12-16（cublas 选项 A 先例适用：维持转发 = ADR-006 合法终态；理由 = 本注记既有 SA 台账）
 cudnn,libcudnn.so.9,cudnnGetBatchNormalizationTrainingExReserveSpaceSize,W,3,0,0,,DoD #5：BN 描述符派生/工作区：工作区尺寸 = 官方启发器输出（无公开公式）；desc 派生已 hybrid T 化（DeriveBN，SA-0107）—— 其余状态读写维持 W（SA-0107 §3.10） | policy-ratified 2026-12-16（cublas 选项 A 先例适用：维持转发 = ADR-006 合法终态；理由 = 本注记既有 SA 台账）
@@ -1505,7 +1505,7 @@ cudnn,libcudnn.so.9,cudnnGetPoolingNdForwardOutputDim,T,1,0,0,,
 cudnn,libcudnn.so.9,cudnnGetProperty,T,1,1,0,,
 cudnn,libcudnn.so.9,cudnnGetRNNDataDescriptor,W,3,0,0,,policy —— SA-0137 只读筛查判定（2026-12-16）：纯状态读写无独立逻辑；状态住官方对象且门控/校验/reset 语义未公开（实测：RNN Get pre-Set→1001 不写出参；CTC plain Set 整描述符重初始化；SeqData/RNN/FusedOps 校验谓词未公开；跨版本视图共享同一状态）→ 本地复现需官方内部知识 = 无公开锚（SA-0107 §3.9/§3.10）→ 维持 W。
 cudnn,libcudnn.so.9,cudnnGetRNNDescriptor_v8,W,3,0,0,,policy —— SA-0137 只读筛查判定（2026-12-16）：纯状态读写无独立逻辑；状态住官方对象且门控/校验/reset 语义未公开（实测：RNN Get pre-Set→1001 不写出参；CTC plain Set 整描述符重初始化；SeqData/RNN/FusedOps 校验谓词未公开；跨版本视图共享同一状态）→ 本地复现需官方内部知识 = 无公开锚（SA-0107 §3.9/§3.10）→ 维持 W。
-cudnn,libcudnn.so.9,cudnnGetRNNDropoutLocationsInternal,W,3,0,0,,EP（证据钉死转发，不计计算进展；PM 裁决 2026-12-16，用户有否决权）—— **符号本身无公开 ABI**（bdmm 判例 cudnn 复制品）：8 头文件 grep 函数名 + fragment 全 0 命中；名称级转发蹦床已在（SA-0085 生成，manifest.lock L127 在案「官方导出里没有公开声明的内部 backdoor 入口 → 不生成兜底桩」；SA-0087 实测 torch 一个都不导入）；净室 §7.2 猜签名违规；observed=0 无框架影响
+cudnn,libcudnn.so.9,cudnnGetRNNDropoutLocationsInternal,W,3,0,0,,名称级转发桩；EP（证据钉死转发，不计计算进展；PM 裁决 2026-12-16，用户有否决权）—— **符号本身无公开 ABI**（bdmm 判例 cudnn 复制品）：8 头文件 grep 函数名 + fragment 全 0 命中；名称级转发蹦床已在（SA-0085 生成，manifest.lock L127 在案「官方导出里没有公开声明的内部 backdoor 入口 → 不生成兜底桩」；SA-0087 实测 torch 一个都不导入）；净室 §7.2 猜签名违规；observed=0 无框架影响
 cudnn,libcudnn.so.9,cudnnGetRNNTempSpaceSizes,W,3,0,0,,"policy —— SA-0137 只读筛查判定（2026-12-16）：输出 = 官方引擎内部布局/启发器（实测：RNN weightSz 含质因子 37 + proj 边际非线性；BI-2L 推理 temp 33MB 阈值跳变；CTC ws 对 (T,N) 非线性且 plain≠v8；MHA reserve 20-26MB；weight/attr 布局偏移不规则）—— 无公开公式（SA-0107 §3.10 BN-ws 判例同构）→ 维持 W。"
 cudnn,libcudnn.so.9,cudnnGetRNNWeightParams,W,3,0,0,,"policy —— SA-0137 只读筛查判定（2026-12-16）：输出 = 官方引擎内部布局/启发器（实测：RNN weightSz 含质因子 37 + proj 边际非线性；BI-2L 推理 temp 33MB 阈值跳变；CTC ws 对 (T,N) 非线性且 plain≠v8；MHA reserve 20-26MB；weight/attr 布局偏移不规则）—— 无公开公式（SA-0107 §3.10 BN-ws 判例同构）→ 维持 W。"
 cudnn,libcudnn.so.9,cudnnGetRNNWeightSpaceSize,W,3,0,0,,"policy —— SA-0137 只读筛查判定（2026-12-16）：输出 = 官方引擎内部布局/启发器（实测：RNN weightSz 含质因子 37 + proj 边际非线性；BI-2L 推理 temp 33MB 阈值跳变；CTC ws 对 (T,N) 非线性且 plain≠v8；MHA reserve 20-26MB；weight/attr 布局偏移不规则）—— 无公开公式（SA-0107 §3.10 BN-ws 判例同构）→ 维持 W。"
@@ -1550,8 +1550,8 @@ cudnn,libcudnn.so.9,cudnnScaleTensor,W,3,0,0,,DoD #5：爬坡队列（类 (iii) 
 cudnn,libcudnn.so.9,cudnnSetActivationDescriptor,W,3,0,0,,DoD #5：同 Dropout 模式（算子描述符；本体 = 类 (iii) 队列） | policy-ratified 2026-12-16（cublas 选项 A 先例适用：维持转发 = ADR-006 合法终态；理由 = 本注记既有 SA 台账）
 cudnn,libcudnn.so.9,cudnnSetActivationDescriptorSwishBeta,W,3,0,0,,DoD #5：同 Dropout 模式（算子描述符；本体 = 类 (iii) 队列） | policy-ratified 2026-12-16（cublas 选项 A 先例适用：维持转发 = ADR-006 合法终态；理由 = 本注记既有 SA 台账）
 cudnn,libcudnn.so.9,cudnnSetAttnDescriptor,W,3,0,0,,policy —— SA-0137 只读筛查判定（2026-12-16）：纯状态读写无独立逻辑；状态住官方对象且门控/校验/reset 语义未公开（实测：RNN Get pre-Set→1001 不写出参；CTC plain Set 整描述符重初始化；SeqData/RNN/FusedOps 校验谓词未公开；跨版本视图共享同一状态）→ 本地复现需官方内部知识 = 无公开锚（SA-0107 §3.9/§3.10）→ 维持 W。
-cudnn,libcudnn.so.9,cudnnSetBackdoor,W,3,0,0,,EP（证据钉死转发，不计计算进展；PM 裁决 2026-12-16，用户有否决权）—— **符号本身无公开 ABI**（bdmm 判例 cudnn 复制品）：8 头文件 grep 函数名 + fragment 全 0 命中；名称级转发蹦床已在（SA-0085 生成，manifest.lock L127 在案「官方导出里没有公开声明的内部 backdoor 入口 → 不生成兜底桩」；SA-0087 实测 torch 一个都不导入）；净室 §7.2 猜签名违规；observed=0 无框架影响
-cudnn,libcudnn.so.9,cudnnSetBackdoorEx,W,3,0,0,,EP（证据钉死转发，不计计算进展；PM 裁决 2026-12-16，用户有否决权）—— **符号本身无公开 ABI**（bdmm 判例 cudnn 复制品）：8 头文件 grep 函数名 + fragment 全 0 命中；名称级转发蹦床已在（SA-0085 生成，manifest.lock L127 在案「官方导出里没有公开声明的内部 backdoor 入口 → 不生成兜底桩」；SA-0087 实测 torch 一个都不导入）；净室 §7.2 猜签名违规；observed=0 无框架影响
+cudnn,libcudnn.so.9,cudnnSetBackdoor,W,3,0,0,,名称级转发桩；EP（证据钉死转发，不计计算进展；PM 裁决 2026-12-16，用户有否决权）—— **符号本身无公开 ABI**（bdmm 判例 cudnn 复制品）：8 头文件 grep 函数名 + fragment 全 0 命中；名称级转发蹦床已在（SA-0085 生成，manifest.lock L127 在案「官方导出里没有公开声明的内部 backdoor 入口 → 不生成兜底桩」；SA-0087 实测 torch 一个都不导入）；净室 §7.2 猜签名违规；observed=0 无框架影响
+cudnn,libcudnn.so.9,cudnnSetBackdoorEx,W,3,0,0,,名称级转发桩；EP（证据钉死转发，不计计算进展；PM 裁决 2026-12-16，用户有否决权）—— **符号本身无公开 ABI**（bdmm 判例 cudnn 复制品）：8 头文件 grep 函数名 + fragment 全 0 命中；名称级转发蹦床已在（SA-0085 生成，manifest.lock L127 在案「官方导出里没有公开声明的内部 backdoor 入口 → 不生成兜底桩」；SA-0087 实测 torch 一个都不导入）；净室 §7.2 猜签名违规；observed=0 无框架影响
 cudnn,libcudnn.so.9,cudnnSetCTCLossDescriptor,W,3,0,0,,policy —— SA-0137 只读筛查判定（2026-12-16）：纯状态读写无独立逻辑；状态住官方对象且门控/校验/reset 语义未公开（实测：RNN Get pre-Set→1001 不写出参；CTC plain Set 整描述符重初始化；SeqData/RNN/FusedOps 校验谓词未公开；跨版本视图共享同一状态）→ 本地复现需官方内部知识 = 无公开锚（SA-0107 §3.9/§3.10）→ 维持 W。
 cudnn,libcudnn.so.9,cudnnSetCTCLossDescriptorEx,W,3,0,0,,policy —— SA-0137 只读筛查判定（2026-12-16）：纯状态读写无独立逻辑；状态住官方对象且门控/校验/reset 语义未公开（实测：RNN Get pre-Set→1001 不写出参；CTC plain Set 整描述符重初始化；SeqData/RNN/FusedOps 校验谓词未公开；跨版本视图共享同一状态）→ 本地复现需官方内部知识 = 无公开锚（SA-0107 §3.9/§3.10）→ 维持 W。
 cudnn,libcudnn.so.9,cudnnSetCTCLossDescriptor_v8,W,3,0,0,,policy —— SA-0137 只读筛查判定（2026-12-16）：纯状态读写无独立逻辑；状态住官方对象且门控/校验/reset 语义未公开（实测：RNN Get pre-Set→1001 不写出参；CTC plain Set 整描述符重初始化；SeqData/RNN/FusedOps 校验谓词未公开；跨版本视图共享同一状态）→ 本地复现需官方内部知识 = 无公开锚（SA-0107 §3.9/§3.10）→ 维持 W。
