@@ -32,8 +32,10 @@
 // ── 红线（本文件只加观测）──────────────────────────────────────────────────────
 //
 //   * 计数**绝不影响**转发行为与返回值；
-//   * 本批 4 符号均无准入路径（EP 维持 W / hybrid 未落地）→ 计数恒 0
-//     （Note* 入口本批**永不调用** —— 保留作文档）。
+//   * SA-0150：4 符号均无准入路径（EP 维持 W / hybrid 未落地）→ 计数恒 0；
+//   * SA-0151 更新：cudnnRNNForward 落地本地路径（hybrid W→T）→ kSymFwd 的
+//     计数开始流动（local/forwarded/fail/reject）；其余 3 符号维持恒 0
+//     （BuildDyn = EP 维持 W；BwdData/BwdWeights = follow-up SA-0152）。
 //
 // ── 枚举的稳定性（对外契约，只追加不改动）──────────────────────────────────────
 //
@@ -62,8 +64,27 @@ enum RejectReason {
                       // 路径触发：EP = 维持 W 弱桩（C2b 裁决 #3 判例），W 桩不经
                       // 过准入计数。本条目按 append-only 契约保留作文档。
                       // 证据链：本文件头 + SA-0150.md §EP）
-  // follow-up 若落地 fwd/bwd 本地路径，新拒绝原因（dtype/形态/dropout/模式准入
-  // 判据）加在这里（kRejectReasonCount 之前）—— 只追加不移位。
+  // ── SA-0151 追加（cudnnRNNForward 本地路径准入判据；只追加不移位）──────────
+  // 判据顺序 = TryBuildLocalRnnForward 的检查顺序（首个拒绝即计数）。
+  kRejectNullHandle,      // handle / rnnDesc / xDesc / yDesc / hDesc / cDesc 为 NULL
+  kRejectNullPointer,     // x / y / weightSpace(sz>0) / workSpace(sz>0) /
+                          // devSeqLengths / reserve(rs>0) 为 NULL
+  kRejectDescGetter,      // 官方 getter 读取失败（读不到不猜 → 转发）
+  kRejectForm,            // 形态不支持：algo≠STANDARD / cell≠LSTM / bias≠DOUBLE /
+                          // dir≠UNI / inmode≠LINEAR / mathType≠DEFAULT / proj≤0 /
+                          // layers≠1（v1）/ aux 无 ENABLED 位 / mode 非法 / 超 caps
+  kRejectDataType,        // x/y/h/c dtype ≠ FLOAT
+  kRejectLayout,          // x/y layout ≠ SEQ_MAJOR_UNPACKED / h/c desc 非
+                          // 4d 连续 [1,N,proj|hid,1]
+  kRejectShape,           // 形状不一致（vectorSize/dims 与 desc 字段互斥）
+  kRejectDropout,         // dropoutDesc ≠ NULL 且 rate ≠ 0（>0 转发 ——
+                          // DropoutForward 判例 + SA-0151 钉死 rate>0 消费 RNG）
+  kRejectSeqLens,         // seqLen 越界 [0,T] / 与 desc seqLengthArray 不一致 /
+                          // D2H 失败归 kRejectLaunchNoContext
+  kRejectWorkspace,       // ws / workSpace / reserve < 官方查询值（按调用方
+                          // desc+mode 查询 —— 引擎按 mode/dropout 校验 ws）
+  kRejectWeightLayout,    // GetRNNWeightParams tile 布局与预期不符（dims/覆盖）
+  kRejectLaunchNoContext, // 无 CUDA 上下文 / D2H 失败（图捕获等场景天然转发）
 
   kRejectReasonCount
 };
@@ -72,7 +93,8 @@ enum RejectReason {
 // ⚠️ append-only：四符号均无代码路径触发（EP 维持 W / hybrid 未落地）；保留不移位。
 enum SymbolId {
   kSymBuildDyn = 0,  // cudnnBuildRNNDynamic        —— EP → W（保留不触发）
-  kSymFwd,           // cudnnRNNForward             —— hybrid 可行未落地 → W（保留不触发）
+  kSymFwd,           // cudnnRNNForward             —— SA-0151 落地本地路径（W→T）：
+                     //   准入面见 cudnn_rnn_common.h 文件头；计数开始流动
   kSymBwdData,       // cudnnRNNBackwardData_v8     —— hybrid 可行未落地 → W（保留不触发）
   kSymBwdWeights,    // cudnnRNNBackwardWeights_v8  —— hybrid 可行未落地 → W（保留不触发）
   kSymCount

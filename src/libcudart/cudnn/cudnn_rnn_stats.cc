@@ -80,6 +80,19 @@ const char* RnnSymbolName(int sym) {
 const char* RnnRejectReasonName(int reason) {
   switch (reason) {
     case kRejectEpExit: return "ep_exit";
+    // SA-0151 追加（与枚举顺序一致；只追加）。
+    case 1: return "null_handle";
+    case 2: return "null_pointer";
+    case 3: return "desc_getter";
+    case 4: return "form";
+    case 5: return "data_type";
+    case 6: return "layout";
+    case 7: return "shape";
+    case 8: return "dropout";
+    case 9: return "seq_lens";
+    case 10: return "workspace";
+    case 11: return "weight_layout";
+    case 12: return "launch_no_context";
     default: return "?";
   }
 }
