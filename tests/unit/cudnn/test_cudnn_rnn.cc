@@ -1,13 +1,16 @@
 // OpenCuda · 单元测试 · cuDNN RNN 家族（persistent RNN 引擎面）（SA-0150 · T-cudnn-v1-xl-rnn）
 //
-// 被测符号（4 个；SA-0151 更新分类）：
+// 被测符号（4 个；SA-0152 更新分类）：
 //   cudnnBuildRNNDynamic      = **EP → 维持 W typed 弱桩**（C2b 裁决 #3 判例）
 //   cudnnRNNForward           = **SA-0151 落地本地路径（W→T，hybrid）**：
 //       准入面本地实算（投影 LSTM 时序核）；余量转发。证据链
 //       docs/reports/surface/SA-0151.md。
-//   cudnnRNNBackwardData_v8   = hybrid 可行，未落地 → 维持 W（follow-up SA-0152）
-//   cudnnRNNBackwardWeights_v8= hybrid 可行，未落地 → 维持 W（follow-up SA-0152）
-// 后三者**无强定义**（生成器弱桩继续转发官方）。诚实出口不是失败（任务书 §〇）。
+//   cudnnRNNBackwardData_v8   = **SA-0152 落地本地路径（W→T，hybrid）**：
+//       准入面本地实算（反向时序核 + 私有 reserve/dump 链）；余量转发。
+//       证据链 docs/reports/surface/SA-0152.md。
+//   cudnnRNNBackwardWeights_v8= **SA-0152 落地本地路径（W→T，hybrid，仅 ADD）**：
+//       同上（SET → 官方 3000 → 转发）。
+// 仅 BuildDyn 维持 W（EP）。诚实出口不是失败（任务书 §〇）。
 //
 // ── 分类证据链（全文 docs/reports/surface/SA-0150.md；此处仅列本文件断言依据）──
 //   * BuildRNNDynamic = EP：文档驱动面（PERSIST_DYNAMIC algo desc）本基线不可达
@@ -294,27 +297,33 @@ struct Descs {
 
 // ════════════════════════════════════════════════════════════════════════════
 // 测试 1：产物绑定（ELF 解析；场景 A/B 都跑）
+// ⚠️ SA-0152 更新：cudnnRNNBackwardData_v8 / cudnnRNNBackwardWeights_v8 落地
+//   本地路径（W→T，hybrid）→ 仅 cudnnBuildRNNDynamic 维持 W（EP）。
 // ════════════════════════════════════════════════════════════════════════════
 TEST(CudnnRnnBinding, FourSymbolsWeakAndHooksGlobal) {
   const std::string path = PickCudnnProductPath();
   if (path.empty()) SKIP_TEST("产物 libcudnn.so.9 不在可执行文件目录（先构建）");
-  // ① SA-0151：cudnnRNNForward = W→T（STB_GLOBAL 强定义）；其余 3 符号维持 W
-  //    （BuildDyn = EP；BwdData/BwdWeights = follow-up SA-0152 未落地）。
-  const char* weak3[] = {
+  // ① SA-0151：cudnnRNNForward = W→T；SA-0152：BwdData/BwdWeights = W→T →
+  //    仅 BuildDyn 维持 W（EP 诚实绑定申报）。
+  const char* weak1[] = {
       "cudnnBuildRNNDynamic",
-      "cudnnRNNBackwardData_v8",
-      "cudnnRNNBackwardWeights_v8",
   };
   int weak_defined = 0;
-  for (const char* sym : weak3) {
+  for (const char* sym : weak1) {
     const opencuda::cublas_test::DynamicSymbolInfo info = QueryDynamicSymbol(path, sym);
     if (info.defined && info.binding == SymbolBinding::kWeak) ++weak_defined;
   }
-  EXPECT_EQ(weak_defined, 3);
-  const opencuda::cublas_test::DynamicSymbolInfo fwdInfo =
-      QueryDynamicSymbol(path, "cudnnRNNForward");
-  EXPECT_TRUE(fwdInfo.defined);
-  EXPECT_TRUE(fwdInfo.binding == SymbolBinding::kGlobal);  // W→T（SA-0151）。
+  EXPECT_EQ(weak_defined, 1);
+  const char* global3[] = {
+      "cudnnRNNForward",
+      "cudnnRNNBackwardData_v8",
+      "cudnnRNNBackwardWeights_v8",
+  };
+  for (const char* sym : global3) {
+    const opencuda::cublas_test::DynamicSymbolInfo info = QueryDynamicSymbol(path, sym);
+    EXPECT_TRUE(info.defined);
+    EXPECT_TRUE(info.binding == SymbolBinding::kGlobal);  // W→T（SA-0151/0152）。
+  }
   // ② 框架 16 policy 符号仍 W（本批未触碰的回归守卫；SA-0137 policy 判定不变）。
   const char* weak16[] = {
       "cudnnCreateRNNDescriptor", "cudnnDestroyRNNDescriptor",
@@ -434,13 +443,12 @@ TEST(CudnnRnnWiring, RcParityOnGracefulFailureSurface) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// 测试 3（SA-0151 更新）：W 桩符号钩子恒 0 + fwd 准入计数开始流动
-//   SA-0150 原断言「全钩子恒 0」的前提是 4 符号均无强定义。SA-0151 落地
-//   cudnnRNNForward 本地路径后：
-//     * BuildDyn/BwdData/BwdWeights 仍 W 桩 → 钩子恒 0（不变量保留）；
-//     * fwd：W1（NULL handle）走准入 → reject(null_handle) + forwarded →
-//       官方 2000（rc 互证在测试 2）→ fwd_forward=1 / fwd_reject(1)=1 /
-//       local=fail=0 / 摘要非空。
+// 测试 3（SA-0152 更新）：W 桩符号（仅 BuildDyn）钩子恒 0 + 三强定义符号准入
+// 计数流动。SA-0150 原断言「全钩子恒 0」的前提是 4 符号均无强定义。
+// SA-0151 落地 cudnnRNNForward；SA-0152 落地 BwdData/BwdWeights 后：
+//   * BuildDyn 仍 W 桩 → 钩子恒 0（不变量保留）；
+//   * 三强定义符号：W1/W2/W3（NULL handle）走准入 → reject(null_handle)=1 +
+//     forwarded=1 → 官方 2000（rc 互证在测试 2）→ local=fail=0 / 摘要非空。
 // ════════════════════════════════════════════════════════════════════════════
 TEST(CudnnRnnHooksWStubZeroAndFwdFlow, CountersReflectLanding) {
   Side product = LoadProduct();
@@ -453,7 +461,7 @@ TEST(CudnnRnnHooksWStubZeroAndFwdFlow, CountersReflectLanding) {
   if (!dof.Build(official)) { dp.Free(product); SKIP_TEST("官方侧 desc 构建失败"); }
 
   product.reset();
-  // 跑全部接线 case（产物侧：fwd = 强定义准入路径；其余 = W 桩路径）。
+  // 跑全部接线 case（产物侧：三计算符号 = 强定义准入路径；BuildDyn = W 桩路径）。
   product.rnn_forward(nullptr, dp.rnn, kFwdInference, nullptr, dp.xd, nullptr,
       dp.yd, nullptr, dp.hd, nullptr, nullptr, dp.cd, nullptr, nullptr, 0,
       nullptr, 0, nullptr, 0, nullptr);
@@ -464,33 +472,35 @@ TEST(CudnnRnnHooksWStubZeroAndFwdFlow, CountersReflectLanding) {
       nullptr, dp.yd, nullptr, 0, nullptr, 0, nullptr, 0, nullptr);
   product.build_dyn(nullptr, dp.rnn, 2);
 
-  // W 桩 3 符号不变量：不经过准入计数 → 钩子恒 0。
+  // W 桩（仅 BuildDyn）不变量：不经过准入计数 → 钩子恒 0。
   EXPECT_EQ(product.build_local(), (unsigned long long)0);
   EXPECT_EQ(product.build_forward(), (unsigned long long)0);
   EXPECT_EQ(product.build_fail(), (unsigned long long)0);
-  EXPECT_EQ(product.bwd_data_local(), (unsigned long long)0);
-  EXPECT_EQ(product.bwd_data_forward(), (unsigned long long)0);
-  EXPECT_EQ(product.bwd_data_fail(), (unsigned long long)0);
-  EXPECT_EQ(product.bwd_weights_local(), (unsigned long long)0);
-  EXPECT_EQ(product.bwd_weights_forward(), (unsigned long long)0);
-  EXPECT_EQ(product.bwd_weights_fail(), (unsigned long long)0);
   EXPECT_EQ(product.build_reject(0), (unsigned long long)0);  // kRejectEpExit = 0
-  EXPECT_EQ(product.bwd_data_reject(0), (unsigned long long)0);
-  EXPECT_EQ(product.bwd_weights_reject(0), (unsigned long long)0);
 
-  // fwd（SA-0151 强定义）：W1 = NULL handle → 准入拒绝（kRejectNullHandle=1，
-  // SA-0151 append-only 枚举第 1 位）→ 转发放行 → 官方 2000。
-  EXPECT_EQ(product.fwd_local(), (unsigned long long)0);   // 无本地（NULL handle 拒）
-  EXPECT_EQ(product.fwd_forward(), (unsigned long long)1); // W1 转发
+  // 三强定义符号（SA-0151 fwd + SA-0152 bwd×2）：W1/W2/W3 = NULL handle →
+  // 准入拒绝（kRejectNullHandle=1）→ 转发放行 → 官方 2000。
+  EXPECT_EQ(product.fwd_local(), (unsigned long long)0);
+  EXPECT_EQ(product.fwd_forward(), (unsigned long long)1);
   EXPECT_EQ(product.fwd_fail(), (unsigned long long)0);
-  EXPECT_EQ(product.fwd_reject(0), (unsigned long long)0); // kRejectEpExit 不触发
-  EXPECT_EQ(product.fwd_reject(1), (unsigned long long)1); // kRejectNullHandle
-  // 摘要：fwd 非空（含 forwarded=1）；W 桩 3 符号恒空串。
-  const char* smFwd = product.summary(1);  // kSymFwd = 1
-  ASSERT_TRUE(smFwd != nullptr);
-  EXPECT_TRUE(std::string(smFwd).find("forwarded=1") != std::string::npos);
-  for (int sym : {0, 2, 3}) {  // kSymBuildDyn / kSymBwdData / kSymBwdWeights
+  EXPECT_EQ(product.fwd_reject(0), (unsigned long long)0);
+  EXPECT_EQ(product.fwd_reject(1), (unsigned long long)1);
+  EXPECT_EQ(product.bwd_data_local(), (unsigned long long)0);
+  EXPECT_EQ(product.bwd_data_forward(), (unsigned long long)1);
+  EXPECT_EQ(product.bwd_data_fail(), (unsigned long long)0);
+  EXPECT_EQ(product.bwd_data_reject(1), (unsigned long long)1);
+  EXPECT_EQ(product.bwd_weights_local(), (unsigned long long)0);
+  EXPECT_EQ(product.bwd_weights_forward(), (unsigned long long)1);
+  EXPECT_EQ(product.bwd_weights_fail(), (unsigned long long)0);
+  EXPECT_EQ(product.bwd_weights_reject(1), (unsigned long long)1);
+  // 摘要：三强定义符号非空（含 forwarded=1）；仅 BuildDyn（W 桩）恒空串。
+  for (int sym : {1, 2, 3}) {  // kSymFwd / kSymBwdData / kSymBwdWeights
     const char* sm = product.summary(sym);
+    ASSERT_TRUE(sm != nullptr);
+    EXPECT_TRUE(std::string(sm).find("forwarded=1") != std::string::npos);
+  }
+  {
+    const char* sm = product.summary(0);  // kSymBuildDyn
     ASSERT_TRUE(sm != nullptr);
     EXPECT_TRUE(std::string(sm).empty());
   }

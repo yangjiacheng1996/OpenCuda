@@ -93,6 +93,9 @@ const char* RnnRejectReasonName(int reason) {
     case 10: return "workspace";
     case 11: return "weight_layout";
     case 12: return "launch_no_context";
+    // SA-0152 追加（与枚举顺序一致；只追加）。
+    case 13: return "reserve_cap";
+    case 14: return "reserve_invalid";
     default: return "?";
   }
 }

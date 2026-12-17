@@ -756,6 +756,7 @@ void RunNumericsChild() {
 
 // ════════════════════════════════════════════════════════════════════════════
 // 测试 1：产物绑定（ELF 解析；场景 A/B 都跑）
+// ⚠️ SA-0152 更新：BwdData/BwdWeights 落地（W→T）→ 仅 BuildDyn 维持 W。
 // ════════════════════════════════════════════════════════════════════════════
 TEST(CudnnRnnFwdBinding, ForwardIsGlobalAndHooksGlobal) {
   const std::string path = PickCudnnProductPath();
@@ -764,17 +765,24 @@ TEST(CudnnRnnFwdBinding, ForwardIsGlobalAndHooksGlobal) {
       QueryDynamicSymbol(path, "cudnnRNNForward");
   EXPECT_TRUE(fwd.defined);
   EXPECT_TRUE(fwd.binding == SymbolBinding::kGlobal);  // W→T（SA-0151）。
-  const char* weak3[] = {
+  const char* weak1[] = {
       "cudnnBuildRNNDynamic",
-      "cudnnRNNBackwardData_v8",
-      "cudnnRNNBackwardWeights_v8",
   };
   int weak_defined = 0;
-  for (const char* sym : weak3) {
+  for (const char* sym : weak1) {
     const auto info = QueryDynamicSymbol(path, sym);
     if (info.defined && info.binding == SymbolBinding::kWeak) ++weak_defined;
   }
-  EXPECT_EQ(weak_defined, 3);  // 其余 3 符号维持 W（follow-up SA-0152）。
+  EXPECT_EQ(weak_defined, 1);  // 仅 BuildDyn 维持 W（EP；SA-0152）。
+  const char* global2[] = {
+      "cudnnRNNBackwardData_v8",
+      "cudnnRNNBackwardWeights_v8",
+  };
+  for (const char* sym : global2) {
+    const auto info = QueryDynamicSymbol(path, sym);
+    EXPECT_TRUE(info.defined);
+    EXPECT_TRUE(info.binding == SymbolBinding::kGlobal);  // W→T（SA-0152）。
+  }
   const char* hooks[] = {
       "opencuda_cudnn_rnn_fwd_local_count",
       "opencuda_cudnn_rnn_fwd_forward_count",

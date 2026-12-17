@@ -36,6 +36,10 @@
 //   * SA-0151 更新：cudnnRNNForward 落地本地路径（hybrid W→T）→ kSymFwd 的
 //     计数开始流动（local/forwarded/fail/reject）；其余 3 符号维持恒 0
 //     （BuildDyn = EP 维持 W；BwdData/BwdWeights = follow-up SA-0152）。
+//   * SA-0152 更新：cudnnRNNBackwardData_v8 / cudnnRNNBackwardWeights_v8 落地
+//     本地路径（hybrid W→T；准入面见 cudnn_rnn_bwd_common.h）→ kSymBwdData /
+//     kSymBwdWeights 计数开始流动；仅 cudnnBuildRNNDynamic 维持恒 0（EP）。
+//     新增拒绝原因 kRejectReserveCap=13 / kRejectReserveInvalid=14（只追加）。
 //
 // ── 枚举的稳定性（对外契约，只追加不改动）──────────────────────────────────────
 //
@@ -85,6 +89,13 @@ enum RejectReason {
                           // desc+mode 查询 —— 引擎按 mode/dropout 校验 ws）
   kRejectWeightLayout,    // GetRNNWeightParams tile 布局与预期不符（dims/覆盖）
   kRejectLaunchNoContext, // 无 CUDA 上下文 / D2H 失败（图捕获等场景天然转发）
+  // ── SA-0152 追加（BwdData/BwdWeights 本地路径 + fwd TRAIN reserve 容量；
+  //    只追加不移位。检查时机：workspace(10) 之后、weight_layout(11) 之前 ——
+  //    链断（magic 缺失）早暴露；weight decode getter 代价更高放后。）──────────
+  kRejectReserveCap,      // 私有格式容量不足：fwd TRAIN reserve < 64+20·H·T·N；
+                          // bwd dump（workSpace 区）容量不足。
+  kRejectReserveInvalid,  // 私有 reserve/dump magic 缺失或维度/版本不匹配
+                          // （链断：fwd 被转发 / BwdData 未经本地跑 —— 转发）
 
   kRejectReasonCount
 };
@@ -95,8 +106,10 @@ enum SymbolId {
   kSymBuildDyn = 0,  // cudnnBuildRNNDynamic        —— EP → W（保留不触发）
   kSymFwd,           // cudnnRNNForward             —— SA-0151 落地本地路径（W→T）：
                      //   准入面见 cudnn_rnn_common.h 文件头；计数开始流动
-  kSymBwdData,       // cudnnRNNBackwardData_v8     —— hybrid 可行未落地 → W（保留不触发）
-  kSymBwdWeights,    // cudnnRNNBackwardWeights_v8  —— hybrid 可行未落地 → W（保留不触发）
+  kSymBwdData,       // cudnnRNNBackwardData_v8     —— SA-0152 落地本地路径（W→T）：
+                     //   准入面见 cudnn_rnn_bwd_common.h；计数开始流动
+  kSymBwdWeights,    // cudnnRNNBackwardWeights_v8  —— SA-0152 落地本地路径（W→T）：
+                     //   准入面见 cudnn_rnn_bwd_common.h（仅 ADD）；计数开始流动
   kSymCount
 };
 

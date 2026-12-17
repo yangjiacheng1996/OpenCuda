@@ -359,6 +359,23 @@ inline bool TryBuildLocalRnnForward(
       (rsNeed > 0 && reserveSpaceSize < rsNeed)) {
     return reject(kRejectWorkspace);
   }
+  // ⑩b SA-0152 出路 (b)：TRAIN 模式 → 私有 reserve 容量（**紧凑布局**：头部
+  //    128B + 载荷 20·H·sumLen —— sumLen = ΣseqLen（⑨ 已 D2H）；官方 rs 同
+  //    按 ΣseqLen 缩放（SA-0152 rsscale 探针钉死）→ 按官方查询分配即 FITS）。
+  //    容量不足 → 拒绝转发（kRejectReserveCap=13，append-only 新原因）。
+  //    INFERENCE：官方 rs=0（SA-0151 钉死）→ 不写不查。y 与 reserve 无关 →
+  //    SA-0151 测试零回归。
+  if (fwdMode == CUDNN_FWD_MODE_TRAINING) {
+    int sumLen = 0;
+    for (int n = 0; n < N; ++n) sumLen += hLen[static_cast<size_t>(n)];
+    const size_t resvNeed =
+        opencuda::kernels::RnnReserveBytes(sumLen, ds.hiddenSize);
+    if (reserveSpace == nullptr || reserveSpaceSize < resvNeed) {
+      return reject(kRejectReserveCap);
+    }
+    local->cfg.reserve = static_cast<float*>(reserveSpace);
+    local->cfg.writeReserve = 1;
+  }
   // ⑪ 权重布局（GetRNNWeightParams ×9 → tile 偏移/dims 校验 + 尾部 bias 区）。
   GetRnnWeightParamsFn getWp = ResolveGetRnnWeightParams();
   CreateTensorDescFn createTd = ResolveCreateTensorDesc();
@@ -393,6 +410,18 @@ inline bool TryBuildLocalRnnForward(
       if (m) destroyTd(m);
       if (b) destroyTd(b);
       return reject(kRejectDescGetter);
+    }
+    // lin=8（W_p）：proj==hid → 无 W_p tile（恒等投影）。getter 可能返回退化
+    // tile，也可能返回**公式位置的「幻影」合法 tile**（SA-0152 钉死：
+    // in16/hid32/proj32 幻影 tile 使 maxTileEnd 越过 bias 区 → biasBytes 检查
+    // 误拒 weight_layout —— 本修复）→ 两种都忽略置 -1（内核 hasProj=0 → 恒等
+    // 投影，不读 tile 8）。
+    if (lin == 8 && ds.projSize == ds.hiddenSize) {
+      destroyTd(m);
+      destroyTd(b);
+      cfg.pl[0].tileOff[8] = -1;
+      cfg.pl[0].tileCols[8] = 0;
+      continue;
     }
     void* mAddr = nullptr;
     void* bAddr = nullptr;

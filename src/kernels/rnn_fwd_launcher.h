@@ -67,6 +67,48 @@ namespace kernels {
 // 「当前没有 CUDA 上下文」哨兵（与 ctc/mha/stf/c2b 同款数值 -1）。
 constexpr int kRnnFwdNoContext = -1;
 
+// ── 私有 reserve 格式（SA-0152 · T-cudnn-v1-rnn-bwd 出路 (b)）────────────────
+//
+//   背景（SA-0152 探针钉死，docs/reports/surface/SA-0152.md）：官方
+//   BackwardData_v8 / BackwardWeights_v8 **均消费 Forward TRAIN 的 reserve**
+//   （清零 reserve → 梯度错；reserve=NULL → 2000）。SA-0151 本地 TRAIN fwd
+//   不写 reserve → 本地 fwd + 本地 bwd 断链。裁决 = 出路 (b)：本地 fwd
+//   （TRAIN 模式 + 容量足）写**私有格式** reserve；本地 bwd 验 magic + 维度
+//   后消费。fwd 被转发（官方 reserve 无 magic）→ bwd 准入拒绝 → 转发
+//   （链自洽；混合链「本地 fwd + 官方 bwd」不受支持 —— 已知限制，报告申报）。
+//
+//   **紧凑布局**（SA-0152 修订）：官方 TRAIN rs 实测按 **ΣseqLen（实步总数）**
+//   缩放（in32 hid128 proj32：rs = 3200·Σlen + 256 —— rsscale 探针钉死；
+//   {3,0} → 9856 而非 T·N 网格的 25856）→ 本地载荷同步紧凑化（仅实步），
+//   容量 128 + 20·H·Σlen ≤ 官方 rs（实测 H∈[16,256] 全 FITS；H=32 时
+//   官方 per-step 640 == 本地 20·32，头部 128 ≤ 常数 256）。
+//
+//   布局（字节）：
+//     [0, 128)   头部：u64 magic @0 = kRnnReserveMagic；i32 T @8 / N @12 /
+//                H @16 / P @20；i32 version=1 @24；u32 sumLen @28（ΣseqLen ——
+//                bwd 准入比对，seqLen 变更 → 拒绝）；其余保留 0。
+//     [128, ...) 载荷（**紧凑**）：样本 n 的实步占据步区间
+//                [prefix_n, prefix_n + len_n)，prefix_n = Σ_{m<n} len_m
+//                （内核由 seqLen 前缀和算出；N ≤ 64 → 廉价）；每步 5·H float，
+//                段序 [i | f | g | o | c]（g = tanh(z_g) 候选值；c = cell 状态）
+//                —— bwd 反推 δz 所需全部前向中间量（h[t-1] 由 y/hx 提供、
+//                h̃ = o·tanh(c) 重算）。pad 步不占空间（官方 rs 同语义）。
+//   容量 = 128 + 20·H·sumLen 字节。
+constexpr uint64_t kRnnReserveMagic = 0x4F43525356310001ULL;  // "OCSRV1" v1
+constexpr int kRnnReserveHeaderFloats = 32;  // 头部 128 B = 32 float
+constexpr int kRnnReserveVecsPerStep = 5;    // 载荷每实步 5 段 [i|f|g|o|c]
+
+// 私有 reserve 总容量（字节；sumLen = ΣseqLen；非法 → 0 = 永不满足 → 拒绝）。
+inline size_t RnnReserveBytes(int sumLen, int H) {
+  if (sumLen <= 0 || H <= 0) return 0;
+  return 128u + 20u * static_cast<size_t>(H) * static_cast<size_t>(sumLen);
+}
+
+// 载荷基址（头部之后；host 准入校验 magic/维度/sumLen 后传给 bwd 内核配置）。
+inline const float* RnnReservePayload(const float* reserve) {
+  return reserve ? reserve + kRnnReserveHeaderFloats : nullptr;
+}
+
 // 准入上限（launcher.h 文件头「v1 准入域」逐条对应；kernel 与准入共用）。
 constexpr int kRnnFwdMaxBatch = 64;      // N
 constexpr int kRnnFwdMaxT = 4096;        // T（desc maxSeqLength）
@@ -101,6 +143,12 @@ struct RnnFwdConfig {
   const float* weightSpace = nullptr;
   const int* seqLen = nullptr;      // 设备 [N]
   float padFill = 0.0f;             // desc paddingFill（宿主值）
+  // ── SA-0152 出路 (b)：私有 reserve 写入（仅 TRAIN 准入 + 容量足时置位）──
+  // reserve = 调用方缓冲基址（头部 64B 由内核 block0/tid0 写）；
+  // writeReserve = 1 → 内核按 kRnnReserve* 布局写中间量（实步）；
+  // 0（INFERENCE / 容量不足拒绝面外）→ 不写（y 与 reserve 无关，零回归）。
+  float* reserve = nullptr;
+  int writeReserve = 0;
 };
 
 // 启动一个伪层的前向内核（pl = layer×D + dir；层间依赖由调用方按 pl 升序

@@ -108,6 +108,11 @@ int LaunchRnnForward(const RnnFwdConfig& cfg, int pl, void* stream) {
       pl >= cfg.numPL) {
     return CUDA_ERROR_INVALID_VALUE;
   }
+  // SA-0152 出路 (b)：writeReserve → reserve 必须非空（准入层置位时已保证；
+  // 此处双保险）。
+  if (cfg.writeReserve && cfg.reserve == nullptr) {
+    return CUDA_ERROR_INVALID_VALUE;
+  }
   size_t smem = 0;
   if (!RnnFwdSmemBytes(cfg, pl, &smem)) {
     return CUDA_ERROR_INVALID_VALUE;

@@ -61,6 +61,33 @@ extern "C" __global__ void rnn_fwd_kernel(RnnFwdConfig cfg, int pl) {
 
   const int n = blockIdx.x;
   const int tid = threadIdx.x;
+
+  // ── SA-0152 出路 (b)：私有 reserve 头部（block0/tid0 写一次；多伪层 launch
+  // 重复写同值 —— 幂等）。载荷 = **紧凑布局**：样本 n 的实步占据步区间
+  // [prefix, prefix+len)（prefix = Σ_{m<n} seqLen[m]，下方前缀和），每实步
+  // 5 段 [i|f|g|o|c]（段宽 H；下方门控循环内写）。writeReserve 由准入层置位
+  // （TRAIN + 容量足）；y 与 reserve 无关 → SA-0151 测试零回归（y bitwise 不变）。
+  float* resvPay = nullptr;
+  int resvPrefix = 0;
+  if (cfg.writeReserve && cfg.reserve) {
+    // 紧凑前缀和（N ≤ 64 → 廉价；全线程冗余算 —— 免共享内存广播）。
+    for (int m = 0; m < n; ++m) resvPrefix += cfg.seqLen[m];
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+      uint64_t* m = reinterpret_cast<uint64_t*>(cfg.reserve);
+      int32_t* h32 = reinterpret_cast<int32_t*>(cfg.reserve);
+      int sumLen = 0;
+      for (int q = 0; q < cfg.N; ++q) sumLen += cfg.seqLen[q];
+      m[0] = kRnnReserveMagic;
+      h32[2] = cfg.T;
+      h32[3] = cfg.N;
+      h32[4] = cfg.H;
+      h32[5] = cfg.P;
+      h32[6] = 1;    // version
+      h32[7] = sumLen;  // ΣseqLen（bwd 准入比对）
+      for (int i = 8; i < kRnnReserveHeaderFloats; ++i) h32[i] = 0;
+    }
+    resvPay = cfg.reserve + kRnnReserveHeaderFloats;
+  }
   const RnnFwdPLayout& L = cfg.pl[pl];
   const int layer = pl / cfg.D;
   const int dir = pl % cfg.D;
@@ -137,6 +164,17 @@ extern "C" __global__ void rnn_fwd_kernel(RnnFwdConfig cfg, int pl) {
       const double oV = rnn_sig(a3);
       c[j] = (float)(fV * (double)c[j] + iV * gV);
       ht[j] = (float)(oV * tanh((double)c[j]));
+      // SA-0152 出路 (b)：实步中间量落私有 reserve 载荷（紧凑布局：步区间
+      // [resvPrefix, resvPrefix+len)；段序 [i|f|g|o|c]，段宽 H；bwd 反推 δz
+      // 所需全集 —— h[t-1] 由 y/hx 提供、h̃ = o·tanh(c) 重算）。
+      if (resvPay) {
+        float* seg = resvPay + ((size_t)(resvPrefix + t) * 5) * cfg.H;
+        seg[j] = (float)iV;
+        seg[cfg.H + j] = (float)fV;
+        seg[2 * cfg.H + j] = (float)gV;
+        seg[3 * cfg.H + j] = (float)oV;
+        seg[4 * cfg.H + j] = c[j];
+      }
     }
     __syncthreads();
     // 投影（h = P·h̃；proj==hid → 恒等）。
