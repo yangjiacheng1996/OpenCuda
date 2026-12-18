@@ -44,3 +44,45 @@
 - 本报告全程**只读**（无替换 / 无 venv 改动）；探针跑在官方库现状（venv 未被触及，指纹复核 = 官方基准）；
 - GPU 显存：探针为 mini 模型（几百 MB），未 kill 用户进程；
 - 官方原件零接触；未碰排他锁。
+
+---
+
+## 六、TF 复议结果（2026-12-18 补录）—— **阻塞解除，TF E2E 机制验证通过**
+
+> **触发条件达成**：官方 **`tensorflow-cuda13` 2.22.0** 已发布（TF 2.22.0 release notes：「Initial support for NVIDIA CUDA 13 … `pip install tensorflow-cuda13`」，CUDA 13.0 + cuDNN 9.12）—— §一 的「等官方 cu13 wheel」复议条件成熟。
+
+### 6.1 集成机制（与 PyTorch/JAX 的 P0 文件替换不同）
+
+- **TF-cuda13 不用 pip nvidia 落位**（venv 无 site-packages/nvidia/）→ **P0 文件替换面不适用**；
+- TF-cuda13 用**系统 CUDA**（/usr/local/cuda-13.0）+ **DT_RUNPATH**（$ORIGIN 基）→ **LD_LIBRARY_PATH 优先于 RUNPATH 被搜索**（§5.3 的 RPATH 警示不适用此处——RUNPATH 语义相反）；
+- **介入方式 = LD_LIBRARY_PATH 指向产物目录 + OPENCUDA_REAL_LIB_DIR 转发**（无文件替换 = 比 P0 更安全，无还原需求）；
+- **GPU 未识别根因**（初探针）：系统 CUDA 有 cublas 无 cudnn + venv 无 nvidia/ → TF dlopen libcudnn.so.9 失败 → 跳过 GPU 注册；LD_LIBRARY_PATH 补上我们的 libcudnn.so.9 即解。
+
+### 6.2 TF E2E 冒烟结果（run_tf_smoke.py，A/B 对照）
+
+| 项 | A（官方库 = PyTorch venv nvidia，指纹 = 官方基准） | B（OpenCuda 产物 @ sa0153e） |
+| --- | --- | --- |
+| GPU 识别 | ✅ | ✅ |
+| 加载库 | 官方四库（指纹核过） | **我们的 libcudart/libcudnn**（maps 实证）+ 转发改名副本（[opencuda][INFO] 实证） |
+| 输出 value | 45915.089844 | 45915.351562 |
+| A/B 差 | — | **相对 5.7e-6**（∈ cudnn_conv fp32 档 rtol=1e-5；详归因 follow-up） |
+| **conv 钩子** | —（官方无钩子） | **cudnn_conv_forward_count=14** —— **TF conv 走我们的 cudnn 路径** |
+| matmul 钩子 | — | cublas ~0（TF matmul 路径另诊，见 6.3） |
+
+### 6.3 发现与 follow-up
+
+1. ✅ **TF E2E 机制验证通过**：TF-cuda13 在 OpenCuda 上可加载可执行（LD_LIBRARY_PATH 介入 + 转发生效 + GPU 计算通）；
+2. ✅ **TF conv 行使我们的 cudnn 路径**（conv_forward=14）——与 XLA（完全绕过库层）不同，**TF 传统路径经过我们的 cudnn 处理**（三框架中首个 conv 落我方处理的非 PyTorch 框架）；
+3. ⚠️ **TF matmul cublas 钩子 ~0**：TF 的 matmul（256×512×256）未明显走我们 cublas 本地路径（cublasLt 钩子亦 0）——TF matmul 实际路径需另诊（可能 cuBLASLt 未计数 / TF 自有 kernel / 尺寸太小走特化路径）；
+4. ⚠️ **A/B 差 5.7e-6 详归因 follow-up**（∈ conv fp32 容差档，非 bitwise；可能 = 我方 conv vs 官方 fp32 算法差经管线累积）；
+5. ⚠️ **OOM 警告**（TF bfc 预分配 4.36GiB 失败，ComfyUI 占显存 ~3GB；A/B 两侧同，TF 按需分配兜底，计算完成）——8GB 卡跑 TF 需注意显存预算（TF_CPP_MEMORY_LIMIT 或 per_process_gpu_memory_fraction）。
+
+### 6.4 三框架 E2E 全景（更新）
+
+| 框架 | 状态 | 行使面 | 集成方式 |
+| --- | --- | --- | --- |
+| **PyTorch** | ✅ 深度验证（MinerU 3/4 + Qwen3.5 5/8 + 命脉全本地） | GEMM/conv 全本地 | P0 文件替换 |
+| **JAX** | ✅ 可行（conv = 本地 own-conv conv_own=56；GEMM = XLA 自有内核绕过库层；bf16 A==B 逐位） | conv 本地 / GEMM 绕过 | P0 文件替换（soname 匹配） |
+| **TF** | ✅ **机制验证**（cu13 wheel 解锁；conv 走我方 cudnn 路径 conv_forward=14；A/B 差 5.7e-6 ∈ 容差档） | conv 我方处理 / matmul 另诊 | **LD_LIBRARY_PATH 介入**（非 P0 文件替换） |
+
+**三大框架 E2E 全部打通**（PyTorch 深度 / JAX conv 本地 / TF 机制验证）—— §3.1「让三大神经网络框架跑在 OpenCuda 上」的 E2E 证据面闭合（TF matmul 路径 + A/B 差归因为 follow-up，非阻塞）。
