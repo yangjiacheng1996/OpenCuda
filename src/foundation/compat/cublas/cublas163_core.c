@@ -48,6 +48,9 @@ extern const unsigned char _binary_gemm163_half_cubin_start[];
 extern const unsigned char _binary_gemm163_half_cubin_end[];
 extern const unsigned char _binary_gemm163_bias_cubin_start[];
 extern const unsigned char _binary_gemm163_bias_cubin_end[];
+/* SA-0167: batched kernels (OQ-39 single strided-batched launch) */
+extern const unsigned char _binary_gemm163_batched_cubin_start[];
+extern const unsigned char _binary_gemm163_batched_cubin_end[];
 
 #define CUBIN_LEN(a, b) ((size_t)((b) - (a)))
 
@@ -61,6 +64,10 @@ struct c163_kernels {
     ocrt_function gemv_row_f16, gemv_row_bf16;
     ocrt_function gemv_col_f16, gemv_col_bf16;
     ocrt_function bias_add;
+    /* SA-0167 batched (OQ-39): one launch covers the whole batch via
+     * grid.z (cublas163_batched_kernel.cu) */
+    ocrt_module mod_batched;
+    ocrt_function f32b, f16b, bf16b;
 };
 static struct c163_kernels g_k;
 static pthread_once_t g_k_once = PTHREAD_ONCE_INIT;
@@ -125,15 +132,50 @@ static void c163_kernels_init(void) {
                                      _binary_gemm163_bias_cubin_end),
                            C163_KFN_BIAS_ADD);
     }
+    /* SA-0167 batched cubin: NON-FATAL — if it fails to load, the batched
+     * dispatch reports NOT_SUPPORTED and the caller falls back to the
+     * per-item loop (SA-0163 behavior: correct, slower). The single-GEMM
+     * path must never depend on the batched asset. (Separate result var:
+     * a batched failure must not poison `rc` — that would fail the whole
+     * init and with it the single-GEMM path.) */
+    if (rc == OCRT_SUCCESS) {
+        ocrt_result brc = c163_load_one(&g_k.mod_batched, &g_k.f32b,
+                                        _binary_gemm163_batched_cubin_start,
+                                        CUBIN_LEN(_binary_gemm163_batched_cubin_start,
+                                                  _binary_gemm163_batched_cubin_end),
+                                        C163_KFN_F32_BATCHED);
+        if (brc == OCRT_SUCCESS) {
+            brc = ocrtGetFunction(&g_k.f16b, g_k.mod_batched,
+                                  C163_KFN_F16_BATCHED);
+        }
+        if (brc == OCRT_SUCCESS) {
+            brc = ocrtGetFunction(&g_k.bf16b, g_k.mod_batched,
+                                  C163_KFN_BF16_BATCHED);
+        }
+        if (brc != OCRT_SUCCESS) {
+            C163_DEBUG_PRINT("batched cubin load FAILED rc=%d "
+                             "(batched dispatch -> loop fallback)",
+                             (int)brc);
+            g_k.f32b = NULL;
+            g_k.f16b = NULL;
+            g_k.bf16b = NULL;
+            if (g_k.mod_batched) {
+                ocrtModuleUnload(g_k.mod_batched);
+                g_k.mod_batched = NULL;
+            }
+        }
+    }
     if (rc != OCRT_SUCCESS) {
         g_k.err = (int)rc;
         C163_DEBUG_PRINT("kernels_init FAILED rc=%d", (int)rc);
         return;
     }
     g_k.ok = 1;
-    C163_DEBUG_PRINT("kernels_init OK (fp32=%p f16=%p bf16=%p bias=%p)",
+    C163_DEBUG_PRINT("kernels_init OK (fp32=%p f16=%p bf16=%p bias=%p "
+                     "batched f32=%p f16=%p bf16=%p)",
                      (void *)g_k.f32, (void *)g_k.f16, (void *)g_k.bf16,
-                     (void *)g_k.bias_add);
+                     (void *)g_k.bias_add, (void *)g_k.f32b,
+                     (void *)g_k.f16b, (void *)g_k.bf16b);
 }
 
 static int c163_ensure(void) {
@@ -188,9 +230,11 @@ c163_handle_t c163_handle_validate(void *hv) {
 
 /* ---- launch helper: borrow the caller's raw stream, launch, release --------
  * OQ-9 identity: cudaStream_t IS the driver CUstream — wrap, launch, release
- * (SA-0157 bridge). NULL = legacy NULL stream (no borrow). */
+ * (SA-0157 bridge). NULL = legacy NULL stream (no borrow).
+ * SA-0167: gz parameter added (strided-batched single launch, OQ-39); all
+ * pre-existing callers pass 1 (behavior unchanged for them). */
 static c163_status_t c163_launch(ocrt_function fn, unsigned gx, unsigned gy,
-                                 unsigned bx, unsigned by,
+                                 unsigned gz, unsigned bx, unsigned by,
                                  void **params, void *stream) {
     if (!c163_ensure()) {
         return (c163_status_t)(g_k.err ? g_k.err
@@ -209,15 +253,15 @@ static c163_status_t c163_launch(ocrt_function fn, unsigned gx, unsigned gy,
             return (c163_status_t)rc;
         }
     }
-    rc = ocrtLaunchKernel(fn, gx, gy, 1, bx, by, 1, 0, wrapped, params,
+    rc = ocrtLaunchKernel(fn, gx, gy, gz, bx, by, 1, 0, wrapped, params,
                           NULL);
     if (wrapped) {
         ocrtStreamRelease(wrapped);
     }
     if (rc != OCRT_SUCCESS) {
-        C163_DEBUG_PRINT("LaunchKernel fn=%p grid=(%u,%u) block=(%u,%u) "
+        C163_DEBUG_PRINT("LaunchKernel fn=%p grid=(%u,%u,%u) block=(%u,%u) "
                          "stream=%p rc=%d",
-                         (void *)fn, gx, gy, bx, by, stream, (int)rc);
+                         (void *)fn, gx, gy, gz, bx, by, stream, (int)rc);
     }
     return (c163_status_t)rc;
 }
@@ -325,7 +369,7 @@ c163_status_t c163_gemm(const void *A, const void *B, const void *C, void *D,
                            &la, &lb, &lc, &ld, &flags, &al, &be };
         unsigned gx = (unsigned)((n + C163_TILE_N_F32 - 1) / C163_TILE_N_F32);
         unsigned gy = (unsigned)((m + C163_TILE_M_F32 - 1) / C163_TILE_M_F32);
-        c163_status_t rc = c163_launch(g_k.f32, gx, gy, C163_BLOCK_X_F32,
+        c163_status_t rc = c163_launch(g_k.f32, gx, gy, 1, C163_BLOCK_X_F32,
                                        C163_BLOCK_Y_F32, params, stream);
         if (rc != C163_STATUS_SUCCESS) {
             return rc;
@@ -381,7 +425,7 @@ c163_status_t c163_gemm(const void *A, const void *B, const void *C, void *D,
             gx = (unsigned)((n + C163_TILE_N_HALF - 1) / C163_TILE_N_HALF);
             gy = (unsigned)((m + C163_TILE_M_HALF - 1) / C163_TILE_M_HALF);
         }
-        return c163_launch(fn, gx, gy, bx, by, params, stream);
+        return c163_launch(fn, gx, gy, 1, bx, by, params, stream);
     }
 
     /* fp64 / complex / int / fp8: recorded boundary (assets noted for
@@ -408,5 +452,132 @@ c163_status_t c163_bias_add(float *D, const float *bias, int m, int n,
     const float *b_ptr = bias;
     int mm = m, nn = n, ld = ldd;
     void *params[] = { &d_ptr, &b_ptr, &mm, &nn, &ld };
-    return c163_launch(g_k.bias_add, blocks, 1, 256, 1, params, stream);
+    return c163_launch(g_k.bias_add, blocks, 1, 1, 256, 1, params, stream);
+}
+
+/* ---- SA-0167: strided-batched single launch (OQ-39) ------------------------
+ * ONE kernel covers the whole batch: grid.z = batchCount, the kernel picks
+ * the slice via blockIdx.z (base + z*stride, element units — the public
+ * cublas strided-batched contract; stride 0 = broadcast). Validation
+ * MIRRORS c163_gemm (kept side-by-side rather than refactored into it —
+ * minimal-diff discipline on SA-0163 code; the checks are the same public
+ * BLAS contract). Bit-identity to the per-item loop: each output element is
+ * computed by one thread with the inherited design's exact arithmetic
+ * (cublas163_batched_kernel.cu header comment; digest A/B probe verifies).
+ *
+ * NOT_SUPPORTED returns (honest — the caller falls back to the loop):
+ *   - batchCount out of [1, C163_GRID_Z_MAX] (driver grid.z ceiling);
+ *   - the batched cubin failed to load (recorded at init, non-fatal);
+ *   - unsupported compute/type combo (same admission as c163_gemm). */
+c163_status_t c163_gemm_batched(const void *A, const void *B, const void *C,
+                                void *D, int m, int n, int k, int lda,
+                                int ldb, int ldc, int ldd, int trans_a,
+                                int trans_b, int row_a, int row_b, int row_c,
+                                int row_d, float alpha, float beta,
+                                long long strideA, long long strideB,
+                                long long strideC, int batchCount,
+                                int atype, int btype, int ctype, int compute,
+                                void *stream) {
+    /* Ensure BEFORE any g_k.* field read (SA-0163 pitfall 7: launch args
+     * are evaluated before the callee's lazy init). */
+    if (!c163_ensure()) {
+        return (c163_status_t)(g_k.err ? g_k.err
+                                       : C163_STATUS_NOT_INITIALIZED);
+    }
+    /* --- validation (mirrors c163_gemm; public BLAS contract) --- */
+    if (m < 0 || n < 0 || k < 0) {
+        return C163_STATUS_INVALID_VALUE;
+    }
+    if (batchCount < 1) {
+        return C163_STATUS_INVALID_VALUE;
+    }
+    if (batchCount > C163_GRID_Z_MAX) {
+        return C163_STATUS_NOT_SUPPORTED; /* driver grid.z ceiling */
+    }
+    if (m == 0 || n == 0 || k == 0) {
+        return C163_STATUS_SUCCESS; /* BLAS convention: empty = no-op */
+    }
+    if (!D) {
+        return C163_STATUS_INVALID_VALUE;
+    }
+    if (alpha != 0.0f && (!A || !B)) {
+        return C163_STATUS_INVALID_VALUE;
+    }
+    if (beta != 0.0f && !C) {
+        return C163_STATUS_INVALID_VALUE;
+    }
+    if (lda < (trans_a ? k : m) || lda < 1) {
+        return C163_STATUS_INVALID_VALUE;
+    }
+    if (ldb < (trans_b ? n : k) || ldb < 1) {
+        return C163_STATUS_INVALID_VALUE;
+    }
+    if (ldc < m || ldd < m || ldc < 1 || ldd < 1) {
+        return C163_STATUS_INVALID_VALUE;
+    }
+    if (!c163_compute_ok(compute)) {
+        return C163_STATUS_NOT_SUPPORTED;
+    }
+    const int sa = c163_type_size(atype);
+    const int sb = c163_type_size(btype);
+    const int sc = c163_type_size(ctype);
+    if (!sa || !sb || !sc) {
+        return C163_STATUS_NOT_SUPPORTED;
+    }
+    if (atype != btype || atype != ctype) {
+        return C163_STATUS_NOT_SUPPORTED; /* mixed-type: recorded boundary */
+    }
+
+    int flags = 0;
+    if (trans_a) flags |= C163_FLAG_TRANS_A;
+    if (trans_b) flags |= C163_FLAG_TRANS_B;
+    if (row_a)   flags |= C163_FLAG_ROW_A;
+    if (row_b)   flags |= C163_FLAG_ROW_B;
+    if (row_c)   flags |= C163_FLAG_ROW_C;
+    if (row_d)   flags |= C163_FLAG_ROW_D;
+    /* no BIAS flag: the classic batched surface carries no bias */
+
+    if (atype == C163_R_32F) {
+        if (!g_k.f32b) {
+            return C163_STATUS_NOT_SUPPORTED; /* cubin load failed */
+        }
+        const void *a_ptr = A, *b_ptr = B, *c_ptr = C;
+        void *d_ptr = D;
+        int mm = m, nn = n, kk = k;
+        int la = lda, lb = ldb, lc = ldc, ld = ldd;
+        float al = alpha, be = beta;
+        long long sA = strideA, sB = strideB, sC = strideC;
+        void *params[] = { &a_ptr, &b_ptr, &c_ptr, &d_ptr, &mm, &nn, &kk,
+                           &la, &lb, &lc, &ld, &flags, &al, &be,
+                           &sA, &sB, &sC };
+        unsigned gx = (unsigned)((n + C163_TILE_N_F32 - 1) / C163_TILE_N_F32);
+        unsigned gy = (unsigned)((m + C163_TILE_M_F32 - 1) / C163_TILE_M_F32);
+        return c163_launch(g_k.f32b, gx, gy, (unsigned)batchCount,
+                           C163_BLOCK_X_F32, C163_BLOCK_Y_F32, params,
+                           stream);
+    }
+
+    if (atype == C163_R_16F || atype == C163_R_16BF) {
+        const int is_f16 = (atype == C163_R_16F);
+        ocrt_function fn = is_f16 ? g_k.f16b : g_k.bf16b;
+        if (!fn) {
+            return C163_STATUS_NOT_SUPPORTED; /* cubin load failed */
+        }
+        const void *a_ptr = A, *b_ptr = B, *c_ptr = C;
+        const void *bias_ptr = NULL; /* batched surface: no bias */
+        void *d_ptr = D;
+        int mm = m, nn = n, kk = k;
+        int la = lda, lb = ldb, lc = ldc, ld = ldd;
+        float al = alpha, be = beta;
+        long long sA = strideA, sB = strideB, sC = strideC;
+        void *params[] = { &a_ptr, &b_ptr, &c_ptr, &d_ptr, &bias_ptr,
+                           &mm, &nn, &kk, &la, &lb, &lc, &ld, &flags,
+                           &al, &be, &sA, &sB, &sC };
+        unsigned gx = (unsigned)((n + C163_TILE_N_HALF - 1) / C163_TILE_N_HALF);
+        unsigned gy = (unsigned)((m + C163_TILE_M_HALF - 1) / C163_TILE_M_HALF);
+        return c163_launch(fn, gx, gy, (unsigned)batchCount,
+                           C163_BLOCK_HALF, 1, params, stream);
+    }
+
+    return C163_STATUS_NOT_SUPPORTED;
 }

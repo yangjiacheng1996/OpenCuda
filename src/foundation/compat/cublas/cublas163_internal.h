@@ -130,6 +130,32 @@ c163_status_t c163_gemm(const void *A, const void *B, const void *C,
 c163_status_t c163_bias_add(float *D, const float *bias, int m, int n,
                             int ldd, void *stream);
 
+/* ---- SA-0167: strided-batched single launch (OQ-39) ----------------------
+ * The GEMM dispatch above, PLUS the strided-batch contract (public cublas:
+ * batch i uses A + i*strideA, B + i*strideB, C/D + i*strideC — ELEMENT
+ * units; stride 0 = broadcast slice is legal). ONE launch: grid.z =
+ * batchCount, the kernel selects the slice via blockIdx.z (base pointers
+ * offset by z*stride before indexing — cublas163_batched_kernel.cu, OWN
+ * new kernels derived from our own clean-room GEMM designs). Each output
+ * element is computed by exactly one thread with the same arithmetic as a
+ * single-GEMM launch -> BIT-IDENTICAL to the per-item loop (deterministic;
+ * SA-0167 digest A/B probe verifies). No bias (the classic batched surface
+ * carries none; Lt batch>1+bias stays a recorded NOT_SUPPORTED boundary).
+ * batchCount must be >= 1 and <= C163_GRID_Z_MAX; callers fall back to the
+ * loop otherwise (honest, recorded). Validation mirrors c163_gemm. */
+c163_status_t c163_gemm_batched(const void *A, const void *B, const void *C,
+                                void *D, int m, int n, int k, int lda,
+                                int ldb, int ldc, int ldd, int trans_a,
+                                int trans_b, int row_a, int row_b, int row_c,
+                                int row_d, float alpha, float beta,
+                                long long strideA, long long strideB,
+                                long long strideC, int batchCount,
+                                int atype, int btype, int ctype, int compute,
+                                void *stream /* raw CUstream or NULL */);
+
+/* driver grid.z ceiling (public contract; all archs) */
+#define C163_GRID_Z_MAX 65535
+
 /* ---- kernel-asset flag layout (MUST match the inherited kernels verbatim:
  * src/kernels/gemm_launcher.h GemmFlag + gemm_half_launcher.h
  * GemmHalfFlag — two-translation-unit contract, recorded pitfall class) */
@@ -150,6 +176,12 @@ c163_status_t c163_bias_add(float *D, const float *bias, int m, int n,
 #define C163_KFN_GEMV_COL_F16  "gemv_col_f16_f32acc"
 #define C163_KFN_GEMV_COL_BF16 "gemv_col_bf16_f32acc"
 #define C163_KFN_BIAS_ADD      "c163_bias_add_col"
+/* SA-0167 batched kernels (cublas163_batched_kernel.cu — OWN, derived from
+ * our own clean-room GEMM designs; parameter order = packing in
+ * cublas163_core.c, verbatim two-TU contract) */
+#define C163_KFN_F32_BATCHED   "c163_gemm_sgemm_batched"
+#define C163_KFN_F16_BATCHED   "c163_gemm_f16_batched"
+#define C163_KFN_BF16_BATCHED  "c163_gemm_bf16_batched"
 
 /* tiling constants (MUST match the inherited kernels — same contract) */
 #define C163_TILE_M_F32   128

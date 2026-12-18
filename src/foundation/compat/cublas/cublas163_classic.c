@@ -79,9 +79,34 @@ static int type_elemsize(int t) {
     }
 }
 
-/* batched loop: launch per batch item with element-stride offsets.
- * Recorded perf boundary: the official does ONE batched launch; we do N
- * (correctness-first minimal proof — SA-0164 can add a strided kernel). */
+/* SA-0167 A/B switch (probe aid): OCRT_C163_BATCHED=0 forces the per-item
+ * loop (the SA-0163 path) — the digest A/B probe uses it to prove the
+ * single strided-batched launch is BIT-IDENTICAL to the loop. Default =
+ * batched. Benign data race on the first read (every thread computes the
+ * same value; no torn state — single int). */
+static int c163_batched_env_ok(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("OCRT_C163_BATCHED");
+        v = (e && e[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
+
+/* batched GEMM: SA-0167 (OQ-39) — ONE strided-batched launch covers the
+ * whole batch (grid.z = batchCount; cublas163_batched_kernel.cu, own new
+ * kernels derived from our own clean-room GEMM designs). Falls back to the
+ * per-item loop (SA-0163 path, correctness-identical) when:
+ *   - OCRT_C163_BATCHED=0 (A/B probe switch),
+ *   - batchCount == 1 (already a single GEMM),
+ *   - batchCount > the driver grid.z ceiling,
+ *   - half types with m==1 or n==1 (the per-item GEMV path is faster for
+ *     those shapes; batched GEMV is not a hot path — decode GEMV is
+ *     non-batched),
+ *   - c163_gemm_batched reports NOT_SUPPORTED (e.g. batched cubin failed
+ *     to load — honest fallback, recorded at init).
+ * The batched launch is BIT-IDENTICAL to the loop (each output element:
+ * one thread, inherited arithmetic; digest A/B probe verifies). */
 static c163_status_t gemm_batched_loop(
         cublasHandle_t h, int transa, int transb, int m, int n, int k,
         const void *A, int Atype, int lda, long long strideA,
@@ -100,6 +125,20 @@ static c163_status_t gemm_batched_loop(
     const int es = type_elemsize(Atype);
     if (!es || Atype != Btype || Atype != Ctype)
         return C163_STATUS_NOT_SUPPORTED;
+    /* ---- SA-0167 fast path: single strided-batched launch ---- */
+    const int half_gemv_shape =
+        (Atype != C163_R_32F) && (m == 1 || n == 1);
+    if (batchCount > 1 && c163_batched_env_ok() &&
+        !half_gemv_shape && batchCount <= C163_GRID_Z_MAX) {
+        rc = c163_gemm_batched(A, B, beta == NULL ? NULL : C, C, m, n, k,
+                               lda, ldb, ldc, ldc, transa, transb, 0, 0, 0, 0,
+                               al, be, strideA, strideB, strideC, batchCount,
+                               Atype, Btype, Ctype, compute, st.stream);
+        if (rc == C163_STATUS_SUCCESS) return C163_STATUS_SUCCESS;
+        if (rc != C163_STATUS_NOT_SUPPORTED) return rc; /* real error */
+        /* NOT_SUPPORTED -> fall through to the loop (recorded boundary) */
+    }
+    /* ---- SA-0163 path: per-item loop (fallback; correctness-identical) ---- */
     for (int i = 0; i < batchCount; ++i) {
         const char *a = (const char *)A + (size_t)i * (size_t)strideA * es;
         const char *b = (const char *)B + (size_t)i * (size_t)strideB * es;

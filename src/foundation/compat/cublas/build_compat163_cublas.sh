@@ -17,6 +17,9 @@
 #   src/kernels/gemm_half_kernel.cu (gemm_f16/bf16_f32acc WMMA + gemv row/col)
 #   + ONE own new kernel: cublas163_bias_kernel.cu (fp32 bias broadcast add;
 #     the fp32 kernel carries no bias param — fp16/bf16 use native bias).
+#   + SA-0167 own new batched kernels: cublas163_batched_kernel.cu (OQ-39
+#     single strided-batched launch — grid.z = batchCount; derived from our
+#     own clean-room GEMM designs; src/kernels/ untouched).
 #
 # Usage (inside WSL Ubuntu-24.04):
 #   bash src/foundation/compat/cublas/build_compat163_cublas.sh          # build + red-line
@@ -52,13 +55,19 @@ echo "arch: $ARCH"
     -o "$BUILD/kernels163/gemm163_half.cubin"
 "$NVCC" -cubin -arch="$ARCH" "$CB/cublas163_bias_kernel.cu" \
     -o "$BUILD/kernels163/gemm163_bias.cubin"
+# SA-0167: batched kernels (OQ-39 single strided-batched launch; OWN new
+# kernels derived from our own clean-room GEMM designs — src/kernels/
+# untouched). nvcc builtin headers (cuda_fp16/cuda_bf16/mma) = toolchain
+# language headers, same class as the inherited gemm_half_kernel.cu.
+"$NVCC" -cubin -arch="$ARCH" "$CB/cublas163_batched_kernel.cu" \
+    -o "$BUILD/kernels163/gemm163_batched.cubin"
 
 # 2) cubin → relocatable objects. objcopy derives the embedded symbols from
 #    the INPUT FILE NAME — run it INSIDE the kernels dir (relative basename)
 #    so the symbols are the deterministic _binary_gemm163_<name>_cubin_*
 #    (an absolute path leaks the whole path into the symbol names — measured,
 #    recorded as a pitfall).
-for f in fp32 half bias; do
+for f in fp32 half bias batched; do
     ( cd "$BUILD/kernels163" && \
       objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
           "gemm163_$f.cubin" "gemm163_$f.o" )
@@ -71,7 +80,7 @@ done
 #    libcudart build pairs hidden with per-symbol visibility("default")
 #    attributes — this build relies on the map alone (red-line check 5
 #    enforces the exact surface at the linker level either way).
-OBJ="$BUILD/kernels163/gemm163_fp32.o $BUILD/kernels163/gemm163_half.o $BUILD/kernels163/gemm163_bias.o"
+OBJ="$BUILD/kernels163/gemm163_fp32.o $BUILD/kernels163/gemm163_half.o $BUILD/kernels163/gemm163_bias.o $BUILD/kernels163/gemm163_batched.o"
 "$CC" -std=gnu11 -Wall -Wextra -O2 -fPIC \
     -I"$SRC/ocrt" -I"$CB" \
     -shared -o "$BUILD/libcublas.so.13" \
@@ -107,6 +116,15 @@ done
 # the .cu bias kernel: own design, no official headers beyond nvcc builtin
 if grep -nE '#\s*include\s*[<"](cuda|driver_types|cublas)' "$CB/cublas163_bias_kernel.cu"; then
     echo "RED-LINE VIOLATION: bias kernel includes an official header" >&2
+    exit 2
+fi
+# SA-0167 batched kernel: own design derived from OUR OWN clean-room GEMM
+# assets (NOT from any NVIDIA implementation). nvcc builtin headers
+# (cuda_fp16.h / cuda_bf16.h / mma.h) = toolchain language headers — the
+# same class the inherited gemm_half_kernel.cu uses (SA-0094/SA-0163
+# precedent); official cublas / cudart / driver headers remain forbidden.
+if grep -nE '#\s*include\s*[<"](cublas|driver_types|cuda_runtime)' "$CB/cublas163_batched_kernel.cu"; then
+    echo "RED-LINE VIOLATION: batched kernel includes an official header" >&2
     exit 2
 fi
 
