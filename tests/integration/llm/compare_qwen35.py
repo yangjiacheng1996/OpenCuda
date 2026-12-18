@@ -21,14 +21,15 @@ def main():
     ap.add_argument("--tolerance-json", required=True); ap.add_argument("--out", required=True)
     args = ap.parse_args()
     tol = load_json(args.tolerance_json)
-    tier = tol["models"]["llm_greedy_inference_fp16"]["logits"]
+    # bf16 正式档（2026-12-18 建档：E2E 数据驱动，触发条件成熟）
+    tier = tol["models"]["llm_greedy_inference_bf16"]["logits"]
     rtol, atol = tier["rtol"], tier["atol"]
     A = load_json(os.path.join(args.a_dir, "A_result.json"))
     B = load_json(os.path.join(args.b_dir, "B_result.json"))
 
     out = {"schema": "opencuda/phase23-qwen35-compare/v1",
-           "tier": {"source": "models.llm_greedy_inference_fp16.logits（借用；bf16 文本首个数据点）",
-                    "borrowed": True, "rtol": rtol, "atol": atol}, "prompts": []}
+           "tier": {"source": "models.llm_greedy_inference_bf16.logits（正式档，2026-12-18 建档）",
+                    "borrowed": False, "rtol": rtol, "atol": atol}, "prompts": []}
     n_tok = 0; n_text = 0; logits_pass = True
     for pa, pb in zip(A["prompts"], B["prompts"]):
         ta, tb = pa["generated_token_ids"], pb["generated_token_ids"]

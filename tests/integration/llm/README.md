@@ -70,9 +70,12 @@ $VM/bin/python tests/integration/llm/check_q35_determinism.py ~/phase23/runs/q35
 ## 判定口径（与 tolerance.json 对齐）
 
 - **主判据**：token 序列 exact（贪心 seed=0；漂移须逐步归因，范例 = SA-0095 §7.3 五环归因链）；
-- **次判据**：首步 logits numeric —— `models.llm_greedy_inference_fp16.logits`（rtol=1e-2/atol=1e-1）
-  为**借用档**（tolerance.json 明载「bf16 不提前造条目」）；阶段 2.3 两跑已产出 **bf16 首个数据点**
-  （MinerU max_abs 2.5e-1 / Qwen3.5 2.8e-1，均 argmax 安全）—— 建正式 bf16 档时引用；
+- **次判据**：首步 logits numeric —— **2026-12-18 起 = `models.llm_greedy_inference_bf16.logits` 正式档**
+  （rtol=1e-2/atol=5e-1，E2E 数据驱动建档：MinerU max_abs ≤3.13e-1 + Qwen3.5 ≤3.09e-1，
+  atol = 1.6× 实测最大 = fp16 档同比例余量；MinerU compare viol=0 全 PASS 实证）。
+  历史：阶段 2.3 曾借用 fp16 档（atol=1e-1，对 bf16 过严 → 误报）；fp16 档 derivation
+  明载「bf16 无数据不建条目」的触发条件已于 E2E 成熟。**token 漂移验收语义**：全等，
+  或全部分歧步有量化归因（SA-0095 五环链 + E2E bf16 噪声三件套：B2==B 逐位 + argmax margin + ulp 量级）；
 - **命脉激活判据**：B 侧钩子差值 > 0 且 `admit_local == launch_count`（0 拒绝）；
 - **确定性判据**：B2 == B 逐位（token + logits sha256 + 钩子差值）。
 

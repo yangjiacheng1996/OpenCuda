@@ -33,16 +33,17 @@ def main():
     args = ap.parse_args()
 
     tol = load_json(args.tolerance_json)
-    # 借用 llm_greedy_inference_fp16.logits（bf16 无条目；= cublas_lt_gemm.bf16 同档）
-    tier = tol["models"]["llm_greedy_inference_fp16"]["logits"]
+    # bf16 正式档（2026-12-18 建档：E2E 数据驱动，触发条件成熟 —— fp16 档 derivation
+    # 明载「bf16 无实测数据不建条目」；E2E MinerU+Qwen3.5 数据点后建档）
+    tier = tol["models"]["llm_greedy_inference_bf16"]["logits"]
     rtol, atol = tier["rtol"], tier["atol"]
 
     A = load_json(os.path.join(args.a_dir, "A_result.json"))
     B = load_json(os.path.join(args.b_dir, "B_result.json"))
 
     out = {"schema": "opencuda/phase23-mineru-compare/v1",
-           "tier": {"source": "models.llm_greedy_inference_fp16.logits（借用；bf16 LLM 首个数据点）",
-                    "borrowed": True, "rtol": rtol, "atol": atol},
+           "tier": {"source": "models.llm_greedy_inference_bf16.logits（正式档，2026-12-18 建档）",
+                    "borrowed": False, "rtol": rtol, "atol": atol},
            "pages": []}
 
     n_tok_match = 0; n_text_match = 0; logits_all_pass = True

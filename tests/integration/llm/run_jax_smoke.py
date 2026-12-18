@@ -106,15 +106,19 @@ def main():
 
     obs_s0 = read_observability()
 
-    # ── 确定性 mini 管线（固定 key + 固定形状；打 GEMM 主面 cublas/Lt）──
-    # 冒烟定位 = 框架可执行 + 钩子计数 + 输出合理；conv/cudnn 面留待后续
-    # （JAX conv 维度约定易错，冒烟不涉；GEMM 是 JAX GPU 主面）。
+    # ── 确定性 mini 管线（固定 key + 固定形状）──
+    # GEMM 主面（cublas/Lt）+ **conv 面（cudnnBackendExecute = SA-0138 own-conv 本地路径）**。
+    # 行使面追踪关键（E2E-F-1c）：cnn-jax 调用图实证 JAX conv 走 cudnn Backend API →
+    # 本 conv 打 opencuda_cudnn_conv_own_count 钩子 = 验证 JAX conv 是否落本地 own-conv。
+    # JAX conv 维度约定：lhs (N,H,W,C) 空间维 (1,2)；rhs (kH,kW,C_in,C_out) 空间维 (0,1)。
     key = jax.random.PRNGKey(SEED)
-    kx, kw1, kw2 = jax.random.split(key, 3)
+    kx, kw1, kw2, kc, ki = jax.random.split(key, 5)
     dt_j = jnp.bfloat16 if args.dtype == "bf16" else jnp.float32
     x = jax.random.normal(kx, (256, 512)).astype(dt_j)
     w1 = (jax.random.normal(kw1, (512, 512)) * 0.04).astype(dt_j)
     w2 = (jax.random.normal(kw2, (512, 256)) * 0.04).astype(dt_j)
+    wc = (jax.random.normal(kc, (8, 8, 1, 1)) * 0.1).astype(dt_j)   # (kH,kW,C_in,C_out)
+    img = jax.random.normal(ki, (2, 64, 64, 1)).astype(dt_j)
     print(f"[{args.phase_tag}] dtype={args.dtype} ({dt_j})")
 
     def gelu(t):
@@ -123,7 +127,10 @@ def main():
     def pipeline():
         h = gelu(x @ w1)          # GEMM 256×512×512
         h = gelu(h @ w2)          # GEMM 256×512×256
-        return h
+        c = jax.lax.conv_general_dilated(
+            img, wc, window_strides=(1, 1), padding="VALID",
+            dimension_numbers=("NHWC", "HWIO", "NHWC"))   # JAX 0.12 字符串布局约定（实测）
+        return h + c.mean()
 
     # 预热（JIT 编译 + 分配器）
     y = jax.jit(pipeline)()
