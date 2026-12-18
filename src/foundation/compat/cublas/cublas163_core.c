@@ -51,6 +51,10 @@ extern const unsigned char _binary_gemm163_bias_cubin_end[];
 /* SA-0167: batched kernels (OQ-39 single strided-batched launch) */
 extern const unsigned char _binary_gemm163_batched_cubin_start[];
 extern const unsigned char _binary_gemm163_batched_cubin_end[];
+/* SA-0170: pipelined kernels (device GEMM efficiency — cp.async 2-stage,
+ * own independent design; fast-path storage = A/B K-contiguous) */
+extern const unsigned char _binary_gemm163_pipe_cubin_start[];
+extern const unsigned char _binary_gemm163_pipe_cubin_end[];
 
 #define CUBIN_LEN(a, b) ((size_t)((b) - (a)))
 
@@ -68,6 +72,11 @@ struct c163_kernels {
      * grid.z (cublas163_batched_kernel.cu) */
     ocrt_module mod_batched;
     ocrt_function f32b, f16b, bf16b;
+    /* SA-0170 pipelined (device GEMM efficiency): cp.async 2-stage,
+     * fast-path storage admission; 64x64 + 32x32 variants
+     * (cublas163_pipe_kernel.cu) */
+    ocrt_module mod_pipe;
+    ocrt_function pipe64_f16, pipe64_bf16, pipe32_f16, pipe32_bf16;
 };
 static struct c163_kernels g_k;
 static pthread_once_t g_k_once = PTHREAD_ONCE_INIT;
@@ -162,6 +171,42 @@ static void c163_kernels_init(void) {
             if (g_k.mod_batched) {
                 ocrtModuleUnload(g_k.mod_batched);
                 g_k.mod_batched = NULL;
+            }
+        }
+    }
+    /* SA-0170 pipelined cubin: NON-FATAL (same pattern as batched) — load
+     * failure -> the pipelined dispatch reports NOT_SUPPORTED and c163_gemm
+     * falls back to the inherited kernel (SA-0163 behavior: correct,
+     * slower). The single-GEMM path must never depend on the pipe asset. */
+    if (rc == OCRT_SUCCESS) {
+        ocrt_result prc = c163_load_one(&g_k.mod_pipe, &g_k.pipe64_f16,
+                                        _binary_gemm163_pipe_cubin_start,
+                                        CUBIN_LEN(_binary_gemm163_pipe_cubin_start,
+                                                  _binary_gemm163_pipe_cubin_end),
+                                        C163_KFN_PIPE64_F16);
+        if (prc == OCRT_SUCCESS) {
+            prc = ocrtGetFunction(&g_k.pipe64_bf16, g_k.mod_pipe,
+                                  C163_KFN_PIPE64_BF16);
+        }
+        if (prc == OCRT_SUCCESS) {
+            prc = ocrtGetFunction(&g_k.pipe32_f16, g_k.mod_pipe,
+                                  C163_KFN_PIPE32_F16);
+        }
+        if (prc == OCRT_SUCCESS) {
+            prc = ocrtGetFunction(&g_k.pipe32_bf16, g_k.mod_pipe,
+                                  C163_KFN_PIPE32_BF16);
+        }
+        if (prc != OCRT_SUCCESS) {
+            C163_DEBUG_PRINT("pipe cubin load FAILED rc=%d "
+                             "(GEMM dispatch -> inherited kernel fallback)",
+                             (int)prc);
+            g_k.pipe64_f16 = NULL;
+            g_k.pipe64_bf16 = NULL;
+            g_k.pipe32_f16 = NULL;
+            g_k.pipe32_bf16 = NULL;
+            if (g_k.mod_pipe) {
+                ocrtModuleUnload(g_k.mod_pipe);
+                g_k.mod_pipe = NULL;
             }
         }
     }
@@ -280,6 +325,25 @@ static int c163_type_size(int t) {
 /* compute types we serve (true-fp32 / fp32-accumulation semantics) */
 static int c163_compute_ok(int compute) {
     return compute == C163_COMPUTE_32F || compute == C163_COMPUTE_32F_PEDANTIC;
+}
+
+/* SA-0170 A/B switch (probe aid; SA-0167 batched-switch precedent):
+ * OCRT_C163_PIPE — unset/1 = pipelined fast path ON (64x64 + small-shape
+ * 32x32 dispatch); 2 = ON, small dispatch OFF (64x64 only); 0 = OFF
+ * (inherited kernel = SA-0163 behavior). Benign first-read race (single
+ * int; every thread computes the same value — no torn state). */
+static int c163_pipe_env_mode(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("OCRT_C163_PIPE");
+        v = 1;
+        if (e && e[0] == '0') {
+            v = 0;
+        } else if (e && e[0] == '2') {
+            v = 2;
+        }
+    }
+    return v;
 }
 
 /* ---- the dispatch ------------------------------------------------------------ */
@@ -421,6 +485,49 @@ c163_status_t c163_gemm(const void *A, const void *B, const void *C, void *D,
                                        C163_GEMV_BLOCK);
             bx = C163_GEMV_BLOCK;
         } else {
+            /* SA-0170: pipelined fast path (cublas163_pipe_kernel.cu) —
+             * model-hot storage: A/B stored with K CONTIGUOUS (torch
+             * F.linear -> Lt TRANSA=T/TRANSB=N/COL; mm(x, w.t()) ->
+             * classic T/N; SA-0163 trace facts). Admission:
+             *   (row_a != trans_a) && (row_b == trans_b)
+             *     = K-contiguous storage for BOTH operands (the two
+             *     admitted (trans,row) combos per operand reduce to the
+             *     kernel's fast addressing a[gi*lda+gk] / b[gj*ldb+gk]);
+             *   lda % 8 == 0 && ldb % 8 == 0
+             *     = 16B cp.async chunk alignment along K (8 bf16/fp16);
+             *   A/B 16B-aligned base pointers.
+             * BIT-IDENTICAL to the inherited kernel (same per-element
+             * mma sequence; cp.async zero-fill == inherited OOB->0;
+             * digest A/B probe verifies). Any admission failure / env
+             * off / cubin load failure -> inherited kernel below
+             * (honest fallback, recorded boundary for non-K-contiguous
+             * storage, e.g. torch.mm(a, b) both-row-major (N,N)). */
+            const int pipe_mode = c163_pipe_env_mode();
+            if (pipe_mode && g_k.pipe64_f16 && g_k.pipe64_bf16 &&
+                g_k.pipe32_f16 && g_k.pipe32_bf16 &&
+                (row_a != trans_a) && (row_b == trans_b) &&
+                (lda % 8 == 0) && (ldb % 8 == 0) &&
+                (((uintptr_t)A & 15u) == 0) &&
+                (((uintptr_t)B & 15u) == 0)) {
+                const unsigned b64 =
+                    ((unsigned)((n + 63) / 64)) *
+                    ((unsigned)((m + 63) / 64));
+                if (pipe_mode == 1 && b64 < C163_PIPE_SMALL_BLOCKS) {
+                    fn = is_f16 ? g_k.pipe32_f16 : g_k.pipe32_bf16;
+                    gx = (unsigned)((n + C163_PIPE_TILE_SMALL - 1) /
+                                    C163_PIPE_TILE_SMALL);
+                    gy = (unsigned)((m + C163_PIPE_TILE_SMALL - 1) /
+                                    C163_PIPE_TILE_SMALL);
+                } else {
+                    fn = is_f16 ? g_k.pipe64_f16 : g_k.pipe64_bf16;
+                    gx = (unsigned)((n + C163_TILE_N_HALF - 1) /
+                                    C163_TILE_N_HALF);
+                    gy = (unsigned)((m + C163_TILE_M_HALF - 1) /
+                                    C163_TILE_M_HALF);
+                }
+                return c163_launch(fn, gx, gy, 1, C163_BLOCK_HALF, 1, params,
+                                   stream);
+            }
             fn = is_f16 ? g_k.f16 : g_k.bf16;
             gx = (unsigned)((n + C163_TILE_N_HALF - 1) / C163_TILE_N_HALF);
             gy = (unsigned)((m + C163_TILE_M_HALF - 1) / C163_TILE_M_HALF);

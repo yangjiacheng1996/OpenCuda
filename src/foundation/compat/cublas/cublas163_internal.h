@@ -182,6 +182,27 @@ c163_status_t c163_gemm_batched(const void *A, const void *B, const void *C,
 #define C163_KFN_F32_BATCHED   "c163_gemm_sgemm_batched"
 #define C163_KFN_F16_BATCHED   "c163_gemm_f16_batched"
 #define C163_KFN_BF16_BATCHED  "c163_gemm_bf16_batched"
+/* SA-0170 pipelined kernels (cublas163_pipe_kernel.cu — OWN new kernels:
+ * cp.async 2-stage pipeline, OUR independent design; fast-path storage =
+ * A/B K-contiguous, host-admitted; BIT-IDENTICAL to the inherited kernels —
+ * parameter order = packing in cublas163_core.c, verbatim two-TU contract) */
+#define C163_KFN_PIPE64_F16    "c163_gemm_pipe_f16_64"
+#define C163_KFN_PIPE64_BF16   "c163_gemm_pipe_bf16_64"
+#define C163_KFN_PIPE32_F16    "c163_gemm_pipe_f16_32"
+#define C163_KFN_PIPE32_BF16   "c163_gemm_pipe_bf16_32"
+
+/* SA-0170 small-shape dispatch: 64x64-tile block counts below this use the
+ * 32x32 tile variant (occupancy-starved grids — SA-0167 RC-1/RC-6: the
+ * k/v_proj class = 8 blocks). Threshold = 20, EMPIRICAL (SA-0170 threshold
+ * scan, scan/20261218-234557): pipe32 wins at blocks64 = 8/12/16
+ * (18.4/26.6/27.6 us vs pipe64 33.5/34.8/33.9), pipe64 wins from
+ * blocks64 = 24 up (36.9 vs 39.9) — crossover in (16, 24), set at 20.
+ * Rationale: pipe32 quadruples the block count but halves arithmetic
+ * intensity (4KB/K-tile for 64K FLOP vs 8KB for 256K); it only pays while
+ * the grid cannot fill the SMs. Same K-order arithmetic as the 64x64
+ * variant (bit-identical per output element — digest A/B verified). */
+#define C163_PIPE_TILE_SMALL   32
+#define C163_PIPE_SMALL_BLOCKS 20
 
 /* tiling constants (MUST match the inherited kernels — same contract) */
 #define C163_TILE_M_F32   128

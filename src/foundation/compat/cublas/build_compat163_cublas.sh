@@ -61,13 +61,18 @@ echo "arch: $ARCH"
 # language headers, same class as the inherited gemm_half_kernel.cu.
 "$NVCC" -cubin -arch="$ARCH" "$CB/cublas163_batched_kernel.cu" \
     -o "$BUILD/kernels163/gemm163_batched.cubin"
+# SA-0170: pipelined kernels (device GEMM efficiency — cp.async 2-stage,
+# OWN independent design derived from our own clean-room GEMM assets;
+# src/kernels/ untouched; nvcc builtin headers = same toolchain class).
+"$NVCC" -cubin -arch="$ARCH" "$CB/cublas163_pipe_kernel.cu" \
+    -o "$BUILD/kernels163/gemm163_pipe.cubin"
 
 # 2) cubin → relocatable objects. objcopy derives the embedded symbols from
 #    the INPUT FILE NAME — run it INSIDE the kernels dir (relative basename)
 #    so the symbols are the deterministic _binary_gemm163_<name>_cubin_*
 #    (an absolute path leaks the whole path into the symbol names — measured,
 #    recorded as a pitfall).
-for f in fp32 half bias batched; do
+for f in fp32 half bias batched pipe; do
     ( cd "$BUILD/kernels163" && \
       objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
           "gemm163_$f.cubin" "gemm163_$f.o" )
@@ -80,7 +85,7 @@ done
 #    libcudart build pairs hidden with per-symbol visibility("default")
 #    attributes — this build relies on the map alone (red-line check 5
 #    enforces the exact surface at the linker level either way).
-OBJ="$BUILD/kernels163/gemm163_fp32.o $BUILD/kernels163/gemm163_half.o $BUILD/kernels163/gemm163_bias.o $BUILD/kernels163/gemm163_batched.o"
+OBJ="$BUILD/kernels163/gemm163_fp32.o $BUILD/kernels163/gemm163_half.o $BUILD/kernels163/gemm163_bias.o $BUILD/kernels163/gemm163_batched.o $BUILD/kernels163/gemm163_pipe.o"
 "$CC" -std=gnu11 -Wall -Wextra -O2 -fPIC \
     -I"$SRC/ocrt" -I"$CB" \
     -shared -o "$BUILD/libcublas.so.13" \
@@ -125,6 +130,15 @@ fi
 # precedent); official cublas / cudart / driver headers remain forbidden.
 if grep -nE '#\s*include\s*[<"](cublas|driver_types|cuda_runtime)' "$CB/cublas163_batched_kernel.cu"; then
     echo "RED-LINE VIOLATION: batched kernel includes an official header" >&2
+    exit 2
+fi
+# SA-0170 pipe kernel: own design derived from OUR OWN clean-room GEMM
+# assets (NOT from any NVIDIA implementation); cp.async = public PTX ISA
+# (public documentation). nvcc builtin headers (cuda_fp16.h / cuda_bf16.h /
+# mma.h) = toolchain language headers (same class as inherited); official
+# cublas / cudart / driver headers remain forbidden.
+if grep -nE '#\s*include\s*[<"](cublas|driver_types|cuda_runtime)' "$CB/cublas163_pipe_kernel.cu"; then
+    echo "RED-LINE VIOLATION: pipe kernel includes an official header" >&2
     exit 2
 fi
 
