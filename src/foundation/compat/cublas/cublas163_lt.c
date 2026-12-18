@@ -481,7 +481,19 @@ static cublasStatus_t lt_admit(c163_lt_desc_t dp, c163_lt_layout_t ap,
     const int tb = (dp->transb == C163_OP_T);
     const uint64_t k_b = tb ? b_cols : b_rows;
     const uint64_t n_b = tb ? b_rows : b_cols;
-    if (m_a != k_b) return C163_STATUS_INVALID_VALUE; /* k mismatch */
+    /* SA-0165 FIX (bug in the SA-0163 original): the k-consistency check
+     * compared A's m-dim against B's k-dim (m_a != k_b).  The correct
+     * contract check is k_a == k_b (op(A) m×k, op(B) k×n).  The original
+     * passed by coincidence whenever m == k (square — every SA-0163 Lt
+     * test shape) and WRONGLY REJECTED every valid non-square call with
+     * INVALID_VALUE (SA-0165 GPT-2: Conv1D addmm m=768/k=256 → torch
+     * "gemm_and_bias ... INVALID_VALUE ... recover via unfused path"
+     * warnings; black-box probe sa0165_probe_lt_dims.py: ours rc=7 vs
+     * official rc=0 on the identical NS call).  The fix strictly widens
+     * acceptance of VALID calls (k_a == k_b) — square calls that passed
+     * before still pass — so no SA-0163 regression is possible on valid
+     * input (verified: SA-0163 battery 33/33 stays green). */
+    if (k_a != k_b) return C163_STATUS_INVALID_VALUE; /* k mismatch */
     if (cp->rows != m_a || cp->cols != n_b)
         return C163_STATUS_INVALID_VALUE;
     if (dlp->rows != m_a || dlp->cols != n_b)
