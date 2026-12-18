@@ -1,0 +1,80 @@
+/*
+ * libcudart.map — ELF version script for the compat libcudart build
+ * (SA-0158 / OQ-19 landing).
+ *
+ * Why this file exists (evidence: mem.md §2.8 + SA-0158 OQ-19
+ * experiments, 2026-12-18):
+ *   - the official libcudart.so.13 defines the ELF version node
+ *     "libcudart.so.13" and exports its API under it
+ *     (nm -D: cudaMalloc@@libcudart.so.13);
+ *   - consumers (PyTorch .so files, readelf-verified) carry VERSIONED
+ *     undefined refs (cudaMalloc@libcudart.so.13) + a .gnu.version_r
+ *     entry for the file libcudart.so.13;
+ *   - OQ-19 experiment: a compat .so with DT_SONAME=libcudart.so.13 +
+ *     this version node loads cleanly as a drop-in (LD_LIBRARY_PATH
+ *     front) and under LD_PRELOAD — zero loader warnings; a variant
+ *     WITHOUT the version node loads but prints "version lookup error:
+ *     no version information available" (soft, continued — recorded).
+ *
+ * The node name MUST stay exactly "libcudart.so.13" (version hash is
+ * derived from the name; a mismatch would break versioned refs).
+ *
+ * Export policy: exactly the official compat surface (the symbols below)
+ * is global under the node; everything else (ocrt internals, compat
+ * helpers) is local — same hygiene as SA-0157's -fvisibility=hidden
+ * build, now enforced at the linker level too.
+ */
+libcudart.so.13 {
+  global:
+    /* memory family (SA-0157) */
+    cudaMalloc;
+    cudaFree;
+    cudaMemcpy;
+    cudaMemcpyAsync;
+    cudaMemset;
+    cudaMemsetAsync;
+    cudaMemGetInfo;
+    cudaGetLastError;
+    cudaPeekAtLastError;
+    /* error names/strings (SA-0158, OQ-22) */
+    cudaGetErrorString;
+    cudaGetErrorName;
+    /* version queries (SA-0158) */
+    cudaDriverGetVersion;
+    cudaRuntimeGetVersion;
+    /* device family (SA-0158) */
+    cudaGetDevice;
+    cudaSetDevice;
+    cudaGetDeviceCount;
+    cudaGetDeviceProperties;
+    cudaDeviceGetAttribute;
+    cudaDeviceSynchronize;
+    cudaDeviceGetStreamPriorityRange;
+    cudaDeviceCanAccessPeer;
+    /* streams family (SA-0158) */
+    cudaStreamCreate;
+    cudaStreamCreateWithFlags;
+    cudaStreamCreateWithPriority;
+    cudaStreamDestroy;
+    cudaStreamSynchronize;
+    cudaStreamQuery;
+    cudaStreamWaitEvent;
+    cudaStreamGetPriority;
+    cudaStreamIsCapturing;
+    /* events family (SA-0158) */
+    cudaEventCreate;
+    cudaEventCreateWithFlags;
+    cudaEventDestroy;
+    cudaEventRecord;
+    cudaEventRecordWithFlags;
+    cudaEventSynchronize;
+    cudaEventQuery;
+    cudaEventElapsedTime;
+    /* host (pinned) memory family (SA-0158, OQ-21) */
+    cudaHostAlloc;
+    cudaFreeHost;
+    cudaHostRegister;
+    cudaHostUnregister;
+  local:
+    *;
+};

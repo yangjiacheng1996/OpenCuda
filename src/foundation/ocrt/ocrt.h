@@ -278,10 +278,89 @@ ocrt_result ocrtMemcpyAsyncDefault(void *dst, const void *src, size_t bytes,
 ocrt_result ocrtStreamBorrow(ocrt_stream *stream, void *driver_handle);
 void ocrtStreamRelease(ocrt_stream stream);
 
+/* SA-0158: the event-side twin of the stream bridge above — same
+ * contract (wrap a caller-owned driver CUevent without ownership;
+ * Release frees the wrapper only). Needed because the compat event
+ * family hands out RAW driver handles (OQ-9 identity) and consumes
+ * them (record/query/synchronize/elapsed) through wrappers. */
+ocrt_result ocrtEventBorrow(ocrt_event *event, void *driver_handle);
+void ocrtEventRelease(ocrt_event event);
+
 /* ---- introspection --------------------------------------------------- */
 ocrt_result ocrtDeviceName(char *buf, int bufLen);
 const char *ocrtErrorString(ocrt_result r);
 int ocrtDriverVersion(void); /* encoded like cuDriverGetVersion; <0 = unknown */
+
+/* ---- SA-0158 additions: thread model + device/priority/host services --
+ * Pure additions for the compat libcudart build (SA-0158); nothing above
+ * changed behavior.
+ *
+ * THREADED CONTEXT BINDING (OQ-20, design in docs/understanding/compat/
+ * mem.md §2.3): the current context is per-thread driver state and is NOT
+ * inherited by new threads (observed: official runtime binds the primary
+ * context lazily on each thread's first call). ocrtThreadEnsureCtx gives
+ * a thread that context: if none is current, retain the primary context
+ * of the ocrt device and make it current. Safe to call any number of
+ * times from any thread once ocrtInit has succeeded (the driver's
+ * per-thread current-context contract makes concurrent calls on
+ * DIFFERENT threads independent; same-thread calls are idempotent).
+ *
+ * ocrtGetDevice / ocrtSetDevice — per-thread current-device queries and
+ * switches, on the primary-context route (the same mechanism the official
+ * runtime uses). ocrtSetDevice validates the ordinal through the driver
+ * (invalid → the driver's CUDA_ERROR_INVALID_DEVICE 101, passed through)
+ * then retains + makes current that device's primary context. v1 scope:
+ * no release bookkeeping (the compat library lives for the process, like
+ * the official runtime instance; repeated SetDevice calls may bump the
+ * primary-context refcount — harmless, documented).
+ *
+ * ocrtDeviceCount / ocrtDeviceGetAttribute / ocrtDeviceSynchronize /
+ * ocrtDeviceTotalMem / ocrtDeviceUuid / ocrtDeviceLuid /
+ * ocrtDeviceCanAccessPeer — thin pass-throughs to the driver device
+ * services (attribute numbering: runtime cudaDeviceAttr values coincide
+ * with driver CU_device_attribute values for the codes this layer serves;
+ * the differential probe checks field-by-field).
+ *
+ * RAW-HANDLE stream/event creation: per OQ-9 (mem.md §2.2) a runtime
+ * cudaStream_t/cudaEvent_t IS a driver CUstream/CUevent — so the compat
+ * layer hands the driver handle itself to callers (no wrapper, no
+ * registry). The ocrtStreamCreateRaw* / ocrtEventCreateRaw services
+ * create driver handles WITHOUT an ocrt wrapper; compat consumes them
+ * afterwards through ocrtStreamBorrow (existing bridge).
+ *
+ * ocrtStreamGetPriority / ocrtEventRecordWithFlags — wrapper-based
+ * counterparts of cuStreamGetPriority / cuEventRecordWithFlags.
+ *
+ * HOST (pinned) MEMORY: ocrtHostAlloc / ocrtHostFree / ocrtHostRegister /
+ * ocrtHostUnregister over cuMemHostAlloc family. Flags pass through with
+ * numerically identical runtime/driver values (ocrt_driver.h notes);
+ * OQ-21 closed. */
+ocrt_result ocrtThreadEnsureCtx(void);
+
+ocrt_result ocrtGetDevice(int *ordinal);
+ocrt_result ocrtSetDevice(int ordinal);
+ocrt_result ocrtDeviceCount(int *count);
+ocrt_result ocrtDeviceGetAttribute(int *value, int attr, int ordinal);
+ocrt_result ocrtDeviceSynchronize(void);
+ocrt_result ocrtDeviceTotalMem(size_t *bytes, int ordinal);
+ocrt_result ocrtDeviceUuid(char uuid[16], int ordinal);
+ocrt_result ocrtDeviceLuid(char *luid, unsigned int *nodeMask, int ordinal);
+ocrt_result ocrtDeviceCanAccessPeer(int *canAccess, int ordinal, int peerOrdinal);
+
+ocrt_result ocrtStreamCreateRaw(void **raw, unsigned int flags);
+ocrt_result ocrtStreamCreateRawWithPriority(void **raw, unsigned int flags,
+                                            int priority);
+ocrt_result ocrtEventCreateRaw(void **raw, unsigned int flags);
+ocrt_result ocrtStreamGetPriority(ocrt_stream stream, int *priority);
+ocrt_result ocrtEventRecordWithFlags(ocrt_event event, ocrt_stream stream,
+                                     unsigned int flags);
+ocrt_result ocrtCtxGetStreamPriorityRange(int *leastPriority,
+                                          int *greatestPriority);
+
+ocrt_result ocrtHostAlloc(void **ptr, size_t bytes, unsigned int flags);
+ocrt_result ocrtHostFree(void *ptr);
+ocrt_result ocrtHostRegister(void *ptr, size_t bytes, unsigned int flags);
+ocrt_result ocrtHostUnregister(void *ptr);
 
 #ifdef __cplusplus
 }

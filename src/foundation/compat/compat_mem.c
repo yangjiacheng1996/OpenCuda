@@ -27,7 +27,7 @@
  *
  *   1. auto-init        — the official runtime lazily initializes on the
  *                         first call (OQ-2); ocrt requires explicit init,
- *                         so every entry point runs compat_ensure_init().
+ *                         so every entry point runs compat_ensure().
  *   2. size-0 malloc    — cudaMalloc(0) → NULL + cudaSuccess (official
  *                         observed behavior, SA-0154 D2; public doc is
  *                         silent — OQ-1). The driver would return
@@ -54,144 +54,33 @@
  *                         handle, so the bridge is ocrtStreamBorrow
  *                         (wrap, no ownership) + ocrtStreamRelease.
  *
- * Threading (v1, OQ-3/OQ-12): the sticky error is thread-local (correct
- * per the public semantics); everything else assumes single-threaded use
- * — the ocrt core is not yet thread-safe and only the initializing thread
- * holds the current-context binding. See mem.md §2.5 for the designed
- * thread model (SA-0158+ implementation).
+ * Threading (SA-0158 update, OQ-20): the sticky error is thread-local
+ * (public semantics); lazy init is now mutex+atomic guarded and every
+ * entering thread binds its current context — the shared core lives in
+ * compat_core.c (compat_internal.h). See mem.md §2.3 for the design and
+ * docs/understanding/compat/cudart-build.md for the SA-0158 landing.
  */
 #include "ocrt.h"
 #include "ocrt_compat.h"
+#include "compat_internal.h"
 
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
-/* sticky last-error (per host thread — public doc semantics)          */
+/* error mapping / sticky slot / lazy init: SHARED CORE                */
+/* (SA-0158: moved verbatim into compat_core.c so every compat family  */
+/* shares ONE mapping table, ONE sticky slot and ONE thread-safe init; */
+/* declarations in compat_internal.h. SA-0157 behavior unchanged —     */
+/* the mem probe suite re-runs against the rebuilt .so as regression.) */
 /* ------------------------------------------------------------------ */
 
-static _Thread_local int g_last_error = 0; /* cudaError_t storage */
-
 /* ------------------------------------------------------------------ */
-/* error mapping: driver/ocrt codes → cudaError values                 */
-/*                                                                     */
-/* Value-based mapping (OQ-4 first batch). The public driver enum      */
-/* (cuda.h CUresult, 2517-3179) and the public runtime enum           */
-/* (driver_types.h cudaError) share numeric values for the common     */
-/* codes, but several names diverge — recorded per row below.         */
-/*                                                                     */
-/* Provenance tags:                                                    */
-/*   [D] value confirmed on BOTH sides by the SA-0154/0155/0156       */
-/*       differential probes (behavioral parity observed);            */
-/*   [H] value taken from the public headers only — differential       */
-/*       verification pending (foundation.md OQ-4 discipline: no      */
-/*       full-table assumption before per-code diff).                 */
-/*                                                                     */
-/* The memory family can actually produce 0/1/2/3 (+ internal         */
-/* sentinels); the wider rows exist so later compat families (launch,  */
-/* modules) reuse one table instead of forking it.                    */
+/* (error mapping table, sticky slot, lazy init: see compat_core.c)    */
 /* ------------------------------------------------------------------ */
-
-static cudaError_t compat_map_error(int r)
-{
-    switch (r) {
-    case 0:   return 0;   /* [D] CUDA_SUCCESS            → cudaSuccess          */
-    case 1:   return 1;   /* [D] INVALID_VALUE           → InvalidValue         */
-    case 2:   return 2;   /* [D] OUT_OF_MEMORY           → MemoryAllocation     */
-                          /*     NAME DIVERGENCE (driver "out of memory" vs     */
-                          /*     runtime "memory allocation")                   */
-    case 3:   return 3;   /* [D] NOT_INITIALIZED         → InitializationError  */
-                          /*     NAME DIVERGENCE                                  */
-    case 4:   return 4;   /* [H] DEINITIALIZED           → CudartUnloading      */
-                          /*     NAME DIVERGENCE (very different names!)         */
-    case 200: return 200; /* [D] INVALID_IMAGE           → InvalidKernelImage   */
-                          /*     NAME DIVERGENCE (SA-0156 §2.5)                  */
-    case 201: return 201; /* [H] INVALID_CONTEXT         → DeviceUninitialized  */
-                          /*     NAME DIVERGENCE                                  */
-    case 209: return 209; /* [H] NO_BINARY_FOR_GPU       → NoKernelImageForDevice */
-                          /*     NAME DIVERGENCE                                  */
-    case 218: return 218; /* [H] INVALID_PTX             → InvalidPtx           */
-    case 300: return 300; /* [H] INVALID_SOURCE          → InvalidSource        */
-    case 301: return 301; /* [H] FILE_NOT_FOUND          → FileNotFound         */
-    case 302: return 302; /* [H] SHARED_OBJECT_SYMBOL_NOT_FOUND
-                                              → SharedObjectSymbolNotFound      */
-    case 303: return 303; /* [H] SHARED_OBJECT_INIT_FAILED
-                                              → SharedObjectInitFailed          */
-    case 304: return 304; /* [H] OPERATING_SYSTEM        → OperatingSystem      */
-    case 400: return 400; /* [D] INVALID_HANDLE          → InvalidResourceHandle */
-                          /*     NAME DIVERGENCE (SA-0156 §2.5: the runtime     */
-                          /*     enum has no "InvalidHandle" name at all)       */
-    case 401: return 401; /* [H] ILLEGAL_STATE           → IllegalState         */
-    case 500: return 500; /* [D] NOT_FOUND               → SymbolNotFound       */
-                          /*     NAME DIVERGENCE (SA-0156 §2.5)                  */
-    case 600: return 600; /* [D] NOT_READY               → NotReady             */
-    case 700: return 700; /* [H] ILLEGAL_ADDRESS         → IllegalAddress       */
-    case 701: return 701; /* [H] LAUNCH_OUT_OF_RESOURCES → LaunchOutOfResources */
-    case 702: return 702; /* [H] LAUNCH_TIMEOUT          → LaunchTimeout        */
-    case 719: return 719; /* [H] LAUNCH_FAILED           → LaunchFailure        */
-                          /*     NAME DIVERGENCE (Failed vs Failure)             */
-    case 800: return 800; /* [H] NOT_PERMITTED           → NotPermitted         */
-    case 999: return 999; /* [H] UNKNOWN                 → Unknown              */
-    default:
-        /* Unrecognized driver code, or an ocrt-internal sentinel the
-         * driver never produces (e.g. OCRT_ERR_NO_DRIVER = -1001 when
-         * libcuda.so.1 is not loadable). v1 collapses both to
-         * cudaErrorUnknown; the NO_DRIVER case deserves a dedicated
-         * mapping once a no-driver environment can be tested (the
-         * official runtime's behavior there is unobservable on this
-         * machine — do not guess). */
-        return 999;
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* lazy auto-init (OQ-2: runtime style; ocrt is explicit-init style)   */
-/* ------------------------------------------------------------------ */
-
-/* v1: plain static flag — the ocrt core is not thread-safe yet (OQ-3),
- * and ocrtInit itself is unsynchronized. When the production thread model
- * (mem.md §2.5) lands, this becomes a synchronized once-init. */
-static int g_ocrt_init_done = 0;
-
-static cudaError_t compat_ensure_init(void)
-{
-    ocrt_result r;
-
-    if (g_ocrt_init_done) return 0;
-
-    /* ocrtInit is idempotent (refcounted); we call it exactly once and
-     * never shut down — the compat library lives for the process, like
-     * the official runtime instance. On failure we do NOT mark done:
-     * the next entry point retries (a transient failure need not be
-     * permanent; the official runtime's retry behavior here is untested
-     * territory — recorded as an open question, not guessed at). */
-    r = ocrtInit();
-    if (r != OCRT_SUCCESS) return compat_map_error(r);
-
-    g_ocrt_init_done = 1;
-    return 0;
-}
-
-/* Record a non-success result into the per-thread sticky slot. */
-static void compat_record(cudaError_t e)
-{
-    g_last_error = e;
-}
 
 /* ------------------------------------------------------------------ */
 /* lifecycle / error state                                             */
 /* ------------------------------------------------------------------ */
-
-OCRT_COMPAT_API cudaError_t cudaGetLastError(void)
-{
-    int e = g_last_error;
-    g_last_error = 0; /* resets (public doc: cuda_runtime_api.h:1105) */
-    return (cudaError_t)e;
-}
-
-OCRT_COMPAT_API cudaError_t cudaPeekAtLastError(void)
-{
-    return (cudaError_t)g_last_error; /* no reset (cuda_runtime_api.h:1167) */
-}
 
 /* ------------------------------------------------------------------ */
 /* memory family                                                       */
@@ -202,7 +91,7 @@ OCRT_COMPAT_API cudaError_t cudaMalloc(void **devPtr, size_t size)
     cudaError_t e;
     ocrt_result r;
 
-    e = compat_ensure_init();
+    e = compat_ensure();
     if (e != 0) { compat_record(e); return e; }
 
     /* NULL out-parameter: caller error; ocrt pre-checks it (→1). The
@@ -237,7 +126,7 @@ OCRT_COMPAT_API cudaError_t cudaFree(void *devPtr)
     cudaError_t e;
     ocrt_result r;
 
-    e = compat_ensure_init();
+    e = compat_ensure();
     if (e != 0) { compat_record(e); return e; }
 
     /* devPtr == NULL → driver no-op success (SA-0154 D7; public doc:
@@ -277,7 +166,7 @@ static cudaError_t compat_memcpy_impl(void *dst, const void *src,
     ocrt_stream s = NULL;
     int borrowed = 0;
 
-    e = compat_ensure_init();
+    e = compat_ensure();
     if (e != 0) { compat_record(e); return e; }
 
     switch (kind) {
@@ -352,7 +241,7 @@ OCRT_COMPAT_API cudaError_t cudaMemset(void *devPtr, int value, size_t count)
     cudaError_t e;
     ocrt_result r;
 
-    e = compat_ensure_init();
+    e = compat_ensure();
     if (e != 0) { compat_record(e); return e; }
 
     /* Byte semantics: the official cudaMemset writes the LOW 8 BITS of
@@ -377,7 +266,7 @@ OCRT_COMPAT_API cudaError_t cudaMemsetAsync(void *devPtr, int value,
     ocrt_stream s = NULL;
     int borrowed = 0;
 
-    e = compat_ensure_init();
+    e = compat_ensure();
     if (e != 0) { compat_record(e); return e; }
 
     if (stream != NULL) {
@@ -408,7 +297,7 @@ OCRT_COMPAT_API cudaError_t cudaMemGetInfo(size_t *free, size_t *total)
     ocrt_result r;
     size_t lf = 0, lt = 0;
 
-    e = compat_ensure_init();
+    e = compat_ensure();
     if (e != 0) { compat_record(e); return e; }
 
     /* Official behavior (SA-0157 OQ-14 matrix): NULL out-parameters are

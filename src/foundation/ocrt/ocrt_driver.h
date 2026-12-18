@@ -146,6 +146,62 @@ typedef ocrt_curesult (*ocrt_fn_cuStreamWaitEvent)(ocrt_custream hStream, ocrt_c
 typedef ocrt_curesult (*ocrt_fn_cuPointerGetAttribute)(void *data,
     int attribute, ocrt_cudeviceptr ptr);
 
+/* ---- SA-0158 additions: device / context / priority / host memory ----
+ * Symbol-name discipline (pitfall ⑥): every name below was verified against
+ * `nm -D /usr/lib/wsl/lib/libcuda.so.1` (CUDA 13, driver 617.x) AND the
+ * public cuda.h declaration on 2026-12-18:
+ *   cuCtxGetCurrent          base (cuda.h:6446)   — _v2 does not exist
+ *   cuCtxGetDevice           base (cuda.h:6476)   — _v2 exists but is a
+ *       DIFFERENT function (explicit-ctx variant), not a signature change;
+ *       cudaGetDevice maps to the base (cuda.h doc: "corresponds to
+ *       ::cudaGetDevice")
+ *   cuCtxSynchronize         base (cuda.h:6621)   — same _v2 story
+ *   cuStreamCreateWithPriority base (cuda.h:15002)
+ *   cuStreamGetPriority      base (cuda.h:15034; _ptsz exists, unbound)
+ *   cuCtxGetStreamPriorityRange base (cuda.h:6968)
+ *   cuDeviceGetAttribute     base (cuda.h:5498)
+ *   cuMemHostAlloc           base (cuda.h:8906)
+ *   cuMemFreeHost            base (cuda.h:8823)
+ *   cuMemHostRegister        public cuda.h:146 aliases it to _v2 → bind
+ *       cuMemHostRegister_v2 EXPLICITLY (nm: both exported)
+ *   cuMemHostUnregister      base (cuda.h:9567)
+ *   cuEventRecordWithFlags   base (cuda.h:16039; _ptsz exists, unbound)
+ *   cuDeviceGetUuid          public cuda.h:153 aliases it to _v2 → bind
+ *       cuDeviceGetUuid_v2 (signature (CUuuid*, CUdevice); CUuuid =
+ *       char bytes[16], cuda.h:317)
+ *   cuDeviceGetLuid          base (cuda.h:5407)
+ *   cuDeviceCanAccessPeer    base (nm verified)
+ */
+typedef ocrt_curesult (*ocrt_fn_cuCtxGetCurrent)(ocrt_cucontext *pctx);
+typedef ocrt_curesult (*ocrt_fn_cuCtxGetDevice)(ocrt_cudevice *device);
+typedef ocrt_curesult (*ocrt_fn_cuCtxSynchronize)(void);
+typedef ocrt_curesult (*ocrt_fn_cuStreamCreateWithPriority)(ocrt_custream *phStream, unsigned int Flags, int priority);
+typedef ocrt_curesult (*ocrt_fn_cuStreamGetPriority)(ocrt_custream hStream, int *priority);
+typedef ocrt_curesult (*ocrt_fn_cuCtxGetStreamPriorityRange)(int *leastPriority, int *greatestPriority);
+typedef ocrt_curesult (*ocrt_fn_cuDeviceGetAttribute)(int *pi, int attrib, ocrt_cudevice dev);
+typedef ocrt_curesult (*ocrt_fn_cuMemHostAlloc)(void **pp, size_t bytesize, unsigned int Flags);
+typedef ocrt_curesult (*ocrt_fn_cuMemFreeHost)(void *p);
+typedef ocrt_curesult (*ocrt_fn_cuMemHostRegister_v2)(void *p, size_t bytesize, unsigned int Flags);
+typedef ocrt_curesult (*ocrt_fn_cuMemHostUnregister)(void *p);
+typedef ocrt_curesult (*ocrt_fn_cuEventRecordWithFlags)(ocrt_cuevent hEvent, ocrt_custream hStream, unsigned int Flags);
+typedef ocrt_curesult (*ocrt_fn_cuDeviceGetUuid_v2)(char *uuid, ocrt_cudevice dev);
+typedef ocrt_curesult (*ocrt_fn_cuDeviceGetLuid)(char *luid, unsigned int *deviceNodeMask, ocrt_cudevice dev);
+typedef ocrt_curesult (*ocrt_fn_cuDeviceCanAccessPeer)(int *pCanAccessPeer, ocrt_cudevice dev, ocrt_cudevice peerDev);
+
+/* Host-memory allocation flags — values per public cuda.h:3247-3262
+ * (CU_MEMHOSTALLOC_*). They numerically coincide with the runtime
+ * cudaHostAlloc* flags (driver_types.h:87-90: Portable 0x01, Mapped 0x02,
+ * WriteCombined 0x04) — the compat layer therefore passes flags through
+ * unchanged (verified per-flag by the SA-0158 differential probe). */
+#define OCRT_CU_MEMHOSTALLOC_PORTABLE       0x01
+#define OCRT_CU_MEMHOSTALLOC_DEVICEMAP      0x02
+#define OCRT_CU_MEMHOSTALLOC_WRITECOMBINED  0x04
+/* cuMemHostRegister flags — cuda.h:3268-3301 (PORTABLE 0x01, DEVICEMAP
+ * 0x02, IOMEMORY 0x04, READ_ONLY 0x08); runtime cudaHostRegister* flags
+ * (driver_types.h:92-96) carry the same values — pass-through again. */
+#define OCRT_CU_MEMHOSTREGISTER_IOMEMORY    0x04
+#define OCRT_CU_MEMHOSTREGISTER_READ_ONLY   0x08
+
 /* ---- resolved driver function table ---- */
 typedef struct ocrt_driver_api {
     ocrt_fn_cuInit                     cuInit;
@@ -193,6 +249,25 @@ typedef struct ocrt_driver_api {
     /* SA-0157: pointer introspection (cudaMemcpyDefault inference) —
      * base name is current (nm -D verified, no _v2 export). */
     ocrt_fn_cuPointerGetAttribute      cuPointerGetAttribute;
+    /* SA-0158: device / context / priority / host-memory services.
+     * cuMemHostRegister + cuDeviceGetUuid bind the _v2 symbols (public
+     * cuda.h aliases point there); everything else binds the base name
+     * (nm -D + cuda.h double-checked, see ocrt_driver.h notes). */
+    ocrt_fn_cuCtxGetCurrent            cuCtxGetCurrent;
+    ocrt_fn_cuCtxGetDevice             cuCtxGetDevice;
+    ocrt_fn_cuCtxSynchronize           cuCtxSynchronize;
+    ocrt_fn_cuStreamCreateWithPriority cuStreamCreateWithPriority;
+    ocrt_fn_cuStreamGetPriority        cuStreamGetPriority;
+    ocrt_fn_cuCtxGetStreamPriorityRange cuCtxGetStreamPriorityRange;
+    ocrt_fn_cuDeviceGetAttribute       cuDeviceGetAttribute;
+    ocrt_fn_cuMemHostAlloc             cuMemHostAlloc;
+    ocrt_fn_cuMemFreeHost              cuMemFreeHost;
+    ocrt_fn_cuMemHostRegister_v2       cuMemHostRegister;   /* dlsym: ..._v2 */
+    ocrt_fn_cuMemHostUnregister        cuMemHostUnregister;
+    ocrt_fn_cuEventRecordWithFlags     cuEventRecordWithFlags;
+    ocrt_fn_cuDeviceGetUuid_v2         cuDeviceGetUuid;     /* dlsym: ..._v2 */
+    ocrt_fn_cuDeviceGetLuid            cuDeviceGetLuid;
+    ocrt_fn_cuDeviceCanAccessPeer      cuDeviceCanAccessPeer;
 } ocrt_driver_api;
 
 /*

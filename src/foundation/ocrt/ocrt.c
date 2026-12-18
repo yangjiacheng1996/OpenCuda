@@ -611,6 +611,29 @@ void ocrtStreamRelease(ocrt_stream stream)
     free(stream);
 }
 
+/* SA-0158: event-side twin of ocrtStreamBorrow/Release (same contract —
+ * wrap a caller-owned driver CUevent without ownership). */
+ocrt_result ocrtEventBorrow(ocrt_event *event, void *driver_handle)
+{
+    struct ocrt_event_st *e;
+
+    if (event == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *event = NULL; /* on failure the caller sees NULL, never a half-handle */
+
+    e = (struct ocrt_event_st *)malloc(sizeof(*e));
+    if (e == NULL) return OCRT_ERROR_OUT_OF_MEMORY;
+
+    e->drv = (ocrt_cuevent)driver_handle;
+    *event = e;
+    return OCRT_SUCCESS;
+}
+
+void ocrtEventRelease(ocrt_event event)
+{
+    /* frees the Borrow wrapper only — never touches the driver handle */
+    free(event);
+}
+
 /* ------------------------------------------------------------------ */
 /* introspection                                                       */
 /* ------------------------------------------------------------------ */
@@ -640,4 +663,264 @@ int ocrtDriverVersion(void)
     if (!g.loaded) return -1;
     if (g.drv.cuDriverGetVersion(&v) != OCRT_CU_SUCCESS) return -1;
     return v;
+}
+
+/* ------------------------------------------------------------------ */
+/* SA-0158 additions: thread model + device/priority/host services   */
+/* (pure additions — nothing above changed)                          */
+/* ------------------------------------------------------------------ */
+
+ocrt_result ocrtThreadEnsureCtx(void)
+{
+    ocrt_result need = require_init();
+    ocrt_cucontext ctx = NULL;
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+
+    /* Fast path: this thread already has a current context (the driver's
+     * current-context state is per-thread — mem.md §2.3 axis 12b/12d). */
+    r = g.drv.cuCtxGetCurrent(&ctx);
+    if (r != OCRT_CU_SUCCESS) return r;
+    if (ctx != NULL) return OCRT_SUCCESS;
+
+    /* Lazy bind (axis 12c): retain the primary context of the ocrt device
+     * and make it current for THIS thread. Retain (not a fresh context)
+     * keeps us in the runtime-visible address space (foundation §2.2). */
+    r = g.drv.cuDevicePrimaryCtxRetain(&ctx, g.device);
+    if (r != OCRT_CU_SUCCESS) return r;
+    return g.drv.cuCtxSetCurrent(ctx);
+}
+
+ocrt_result ocrtGetDevice(int *ordinal)
+{
+    ocrt_result need = require_init();
+    ocrt_cudevice dev = 0;
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (ordinal == NULL) return OCRT_ERROR_INVALID_VALUE;
+
+    /* Base name: cudaGetDevice corresponds to cuCtxGetDevice (cuda.h
+     * doc); the _v2 export is a different explicit-ctx function. */
+    r = g.drv.cuCtxGetDevice(&dev);
+    if (r != OCRT_CU_SUCCESS) return r;
+    *ordinal = (int)dev;
+    return OCRT_SUCCESS;
+}
+
+ocrt_result ocrtSetDevice(int ordinal)
+{
+    ocrt_result need = require_init();
+    ocrt_cudevice dev;
+    ocrt_cucontext ctx = NULL;
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+
+    /* Validate through the driver: invalid ordinal → the driver's own
+     * CUDA_ERROR_INVALID_DEVICE (101), passed through (observe, don't
+     * editorialize). */
+    r = g.drv.cuDeviceGet(&dev, ordinal);
+    if (r != OCRT_CU_SUCCESS) return r;
+
+    /* Primary-context route (same mechanism as ocrtInit, per-thread):
+     * retain + make current. v1 has no release bookkeeping — see ocrt.h. */
+    r = g.drv.cuDevicePrimaryCtxRetain(&ctx, dev);
+    if (r != OCRT_CU_SUCCESS) return r;
+    return g.drv.cuCtxSetCurrent(ctx);
+}
+
+ocrt_result ocrtDeviceCount(int *count)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (count == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuDeviceGetCount(count);
+}
+
+ocrt_result ocrtDeviceGetAttribute(int *value, int attr, int ordinal)
+{
+    ocrt_result need = require_init();
+    ocrt_cudevice dev;
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (value == NULL) return OCRT_ERROR_INVALID_VALUE;
+
+    r = g.drv.cuDeviceGet(&dev, ordinal);
+    if (r != OCRT_CU_SUCCESS) return r;
+    return g.drv.cuDeviceGetAttribute(value, attr, dev);
+}
+
+ocrt_result ocrtDeviceSynchronize(void)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuCtxSynchronize();
+}
+
+ocrt_result ocrtDeviceTotalMem(size_t *bytes, int ordinal)
+{
+    ocrt_result need = require_init();
+    ocrt_cudevice dev;
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (bytes == NULL) return OCRT_ERROR_INVALID_VALUE;
+
+    r = g.drv.cuDeviceGet(&dev, ordinal);
+    if (r != OCRT_CU_SUCCESS) return r;
+    return g.drv.cuDeviceTotalMem_v2(bytes, dev);
+}
+
+ocrt_result ocrtDeviceUuid(char uuid[16], int ordinal)
+{
+    ocrt_result need = require_init();
+    ocrt_cudevice dev;
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (uuid == NULL) return OCRT_ERROR_INVALID_VALUE;
+
+    r = g.drv.cuDeviceGet(&dev, ordinal);
+    if (r != OCRT_CU_SUCCESS) return r;
+    return g.drv.cuDeviceGetUuid(uuid, dev); /* dlsym: cuDeviceGetUuid_v2 */
+}
+
+ocrt_result ocrtDeviceLuid(char *luid, unsigned int *nodeMask, int ordinal)
+{
+    ocrt_result need = require_init();
+    ocrt_cudevice dev;
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (luid == NULL || nodeMask == NULL) return OCRT_ERROR_INVALID_VALUE;
+
+    r = g.drv.cuDeviceGet(&dev, ordinal);
+    if (r != OCRT_CU_SUCCESS) return r;
+    return g.drv.cuDeviceGetLuid(luid, nodeMask, dev);
+}
+
+ocrt_result ocrtDeviceCanAccessPeer(int *canAccess, int ordinal,
+                                    int peerOrdinal)
+{
+    ocrt_result need = require_init();
+    ocrt_cudevice dev, peer;
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (canAccess == NULL) return OCRT_ERROR_INVALID_VALUE;
+
+    r = g.drv.cuDeviceGet(&dev, ordinal);
+    if (r != OCRT_CU_SUCCESS) return r;
+    r = g.drv.cuDeviceGet(&peer, peerOrdinal);
+    if (r != OCRT_CU_SUCCESS) return r;
+    return g.drv.cuDeviceCanAccessPeer(canAccess, dev, peer);
+}
+
+/* ---- raw-handle stream/event creation (OQ-9 identity route) -------- */
+
+ocrt_result ocrtStreamCreateRaw(void **raw, unsigned int flags)
+{
+    ocrt_result need = require_init();
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (raw == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *raw = NULL;
+
+    r = g.drv.cuStreamCreate((ocrt_custream *)raw, flags);
+    return r;
+}
+
+ocrt_result ocrtStreamCreateRawWithPriority(void **raw, unsigned int flags,
+                                            int priority)
+{
+    ocrt_result need = require_init();
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (raw == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *raw = NULL;
+
+    r = g.drv.cuStreamCreateWithPriority((ocrt_custream *)raw, flags,
+                                         priority);
+    return r;
+}
+
+ocrt_result ocrtEventCreateRaw(void **raw, unsigned int flags)
+{
+    ocrt_result need = require_init();
+    ocrt_curesult r;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (raw == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *raw = NULL;
+
+    r = g.drv.cuEventCreate((ocrt_cuevent *)raw, flags);
+    return r;
+}
+
+ocrt_result ocrtStreamGetPriority(ocrt_stream stream, int *priority)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (stream == NULL || priority == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuStreamGetPriority(stream->drv, priority);
+}
+
+ocrt_result ocrtEventRecordWithFlags(ocrt_event event, ocrt_stream stream,
+                                     unsigned int flags)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (event == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuEventRecordWithFlags(event->drv,
+                                        (stream != NULL) ? stream->drv
+                                                         : NULL,
+                                        flags);
+}
+
+ocrt_result ocrtCtxGetStreamPriorityRange(int *leastPriority,
+                                          int *greatestPriority)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (leastPriority == NULL || greatestPriority == NULL)
+        return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuCtxGetStreamPriorityRange(leastPriority, greatestPriority);
+}
+
+/* ---- host (pinned) memory (OQ-21) ---------------------------------- */
+
+ocrt_result ocrtHostAlloc(void **ptr, size_t bytes, unsigned int flags)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (ptr == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *ptr = NULL;
+    return g.drv.cuMemHostAlloc(ptr, bytes, flags);
+}
+
+ocrt_result ocrtHostFree(void *ptr)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuMemFreeHost(ptr);
+}
+
+ocrt_result ocrtHostRegister(void *ptr, size_t bytes, unsigned int flags)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    /* dlsym bound cuMemHostRegister_v2 (public cuda.h alias) */
+    return g.drv.cuMemHostRegister(ptr, bytes, flags);
+}
+
+ocrt_result ocrtHostUnregister(void *ptr)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuMemHostUnregister(ptr);
 }

@@ -101,6 +101,31 @@ static int resolve_table(void *handle, ocrt_driver_api *api,
     /* SA-0157: pointer introspection for cudaMemcpyDefault inference.
      * nm -D verified (CUDA 13): base name only, no _v2 export. */
     if (resolve_one(handle, "cuPointerGetAttribute", (void **)&api->cuPointerGetAttribute, missing)) return -1;
+    /* SA-0158: device / context / priority / host-memory services.
+     * Version-name discipline (pitfall ⑥), nm -D + cuda.h double-checked
+     * 2026-12-18 — see the typedef notes in ocrt_driver.h:
+     *   cuMemHostRegister / cuDeviceGetUuid: public cuda.h aliases point
+     *     at _v2 → bind _v2 explicitly;
+     *   cuCtxGetDevice / cuCtxSynchronize: _v2 exports exist but are
+     *     DIFFERENT explicit-ctx functions, not renamed signatures —
+     *     cudaGetDevice/cudaDeviceSynchronize correspond to the BASE
+     *     names (cuda.h doc comments) → bind base;
+     *   all others: base name is current. */
+    if (resolve_one(handle, "cuCtxGetCurrent", (void **)&api->cuCtxGetCurrent, missing)) return -1;
+    if (resolve_one(handle, "cuCtxGetDevice", (void **)&api->cuCtxGetDevice, missing)) return -1;
+    if (resolve_one(handle, "cuCtxSynchronize", (void **)&api->cuCtxSynchronize, missing)) return -1;
+    if (resolve_one(handle, "cuStreamCreateWithPriority", (void **)&api->cuStreamCreateWithPriority, missing)) return -1;
+    if (resolve_one(handle, "cuStreamGetPriority", (void **)&api->cuStreamGetPriority, missing)) return -1;
+    if (resolve_one(handle, "cuCtxGetStreamPriorityRange", (void **)&api->cuCtxGetStreamPriorityRange, missing)) return -1;
+    if (resolve_one(handle, "cuDeviceGetAttribute", (void **)&api->cuDeviceGetAttribute, missing)) return -1;
+    if (resolve_one(handle, "cuMemHostAlloc", (void **)&api->cuMemHostAlloc, missing)) return -1;
+    if (resolve_one(handle, "cuMemFreeHost", (void **)&api->cuMemFreeHost, missing)) return -1;
+    if (resolve_one(handle, "cuMemHostRegister_v2", (void **)&api->cuMemHostRegister, missing)) return -1;
+    if (resolve_one(handle, "cuMemHostUnregister", (void **)&api->cuMemHostUnregister, missing)) return -1;
+    if (resolve_one(handle, "cuEventRecordWithFlags", (void **)&api->cuEventRecordWithFlags, missing)) return -1;
+    if (resolve_one(handle, "cuDeviceGetUuid_v2", (void **)&api->cuDeviceGetUuid, missing)) return -1;
+    if (resolve_one(handle, "cuDeviceGetLuid", (void **)&api->cuDeviceGetLuid, missing)) return -1;
+    if (resolve_one(handle, "cuDeviceCanAccessPeer", (void **)&api->cuDeviceCanAccessPeer, missing)) return -1;
     return 0;
 }
 
