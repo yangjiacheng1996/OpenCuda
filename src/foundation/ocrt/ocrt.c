@@ -924,3 +924,39 @@ ocrt_result ocrtHostUnregister(void *ptr)
     if (need != OCRT_SUCCESS) return need;
     return g.drv.cuMemHostUnregister(ptr);
 }
+
+/* ------------------------------------------------------------------ */
+/* SA-0159 addition: pointer attribute query (pure addition — no       */
+/* existing function changed)                                          */
+/* ------------------------------------------------------------------ */
+
+ocrt_result ocrtPointerGetAttribute(int attr, void *data, void *ptr)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (data == NULL || ptr == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuPointerGetAttribute(data, attr,
+                                       (ocrt_cudeviceptr)(uintptr_t)ptr);
+}
+
+ocrt_result ocrtStreamGetCaptureInfo(void *stream, int *status,
+                                     unsigned long long *id, void **graph,
+                                     const void **deps, const void **edgeData,
+                                     size_t *numDeps)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuStreamGetCaptureInfo_v3((ocrt_custream)stream, status,
+                                           id, graph, deps, edgeData,
+                                           numDeps);
+}
+
+ocrt_result ocrtDriverEntryPoint(const char *symbol, void **fn,
+                                 int cudaVersion, unsigned long long flags,
+                                 int *status)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (symbol == NULL || fn == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuGetProcAddress(symbol, fn, cudaVersion, flags, status);
+}

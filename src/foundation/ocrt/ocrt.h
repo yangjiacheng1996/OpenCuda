@@ -362,6 +362,44 @@ ocrt_result ocrtHostFree(void *ptr);
 ocrt_result ocrtHostRegister(void *ptr, size_t bytes, unsigned int flags);
 ocrt_result ocrtHostUnregister(void *ptr);
 
+/* ---- SA-0159 addition: pointer attribute query -------------------------
+ * Thin pass-through to the driver's cuPointerGetAttribute (bound in the
+ * driver table since SA-0157). attr carries a CU_POINTER_ATTRIBUTE_* value
+ * (public cuda.h enum, transcribed as plain int here — the driver table's
+ * signature already takes int). The data type behind `data` follows the
+ * driver's per-attribute contract (unsigned int for MEMORY_TYPE /
+ * DEVICE_ORDINAL etc.), mirroring cuPointerGetAttribute. Pure addition —
+ * nothing above changed behavior. */
+ocrt_result ocrtPointerGetAttribute(int attr, void *data, void *ptr);
+
+/* ---- SA-0159 additions: capture-info + driver entry point --------------
+ * Pass-throughs for the two symbols torch's lazy CUDA init calls (wall
+ * data, 2026-12-18). Both are honest driver pass-throughs — the driver
+ * owns the semantics:
+ *
+ *   ocrtStreamGetCaptureInfo — driver cuStreamGetCaptureInfo_v3 (the
+ *       _v3 export matches the runtime's 7-output shape; see
+ *       ocrt_driver.h notes). stream == NULL means the legacy NULL
+ *       stream (driver semantics). Output pointers pass through as-is
+ *       (NULL-output tolerance is the driver's business; the runtime's
+ *       __dv(0) defaults make NULL outputs legal for the official API —
+ *       the x159 probe records this side's behavior).
+ *
+ *   ocrtDriverEntryPoint — driver cuGetProcAddress (the driver's own
+ *       entry-point resolver; the runtime API cudaGetDriverEntryPoint-
+ *       ByVersion documents \sa ::cuGetProcAddress). symbol/fn follow
+ *       the driver contract (NULL symbol/fn pre-checked → INVALID_VALUE;
+ *       unknown symbol → driver's own not-found shape, passed through).
+ *
+ * Pure additions — nothing above changed behavior. */
+ocrt_result ocrtStreamGetCaptureInfo(void *stream, int *status,
+                                     unsigned long long *id, void **graph,
+                                     const void **deps, const void **edgeData,
+                                     size_t *numDeps);
+ocrt_result ocrtDriverEntryPoint(const char *symbol, void **fn,
+                                 int cudaVersion, unsigned long long flags,
+                                 int *status);
+
 #ifdef __cplusplus
 }
 #endif

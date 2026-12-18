@@ -188,6 +188,35 @@ typedef ocrt_curesult (*ocrt_fn_cuDeviceGetUuid_v2)(char *uuid, ocrt_cudevice de
 typedef ocrt_curesult (*ocrt_fn_cuDeviceGetLuid)(char *luid, unsigned int *deviceNodeMask, ocrt_cudevice dev);
 typedef ocrt_curesult (*ocrt_fn_cuDeviceCanAccessPeer)(int *pCanAccessPeer, ocrt_cudevice dev, ocrt_cudevice peerDev);
 
+/* ---- SA-0159 additions: capture-info + driver entry point ------------
+ * Symbol-name discipline (pitfall ⑥), nm -D on /usr/lib/wsl/lib/libcuda.so.1
+ * + public cuda.h double-checked 2026-12-18:
+ *   cuStreamGetCaptureInfo_v3  cuda.h:25789 (nm: base/_v2/_v3 all exported;
+ *       the RUNTIME's 7-output cudaStreamGetCaptureInfo (cuda_runtime_api.h:
+ *       2686-2689) matches the _v3 parameter shape exactly — CUgraph-star /
+ *       CUgraphNode-double-star are the same pointer types as the runtime
+ *       typedefs
+ *       (driver_types.h:3023/3028), CUstreamCaptureStatus values coincide
+ *       with cudaStreamCaptureStatus (cuda.h:2380-2385 vs SA-0158 enum),
+ *       cuuint64_t == unsigned long long ABI) → bind _v3 explicitly.
+ *   cuGetProcAddress            BIND _v2 (nm: base + _v2 both exported;
+ *       the BASE name is the older 4-arg lineage without the status
+ *       out-param — cuda.h:25830; _v2 is the current 5-arg form —
+ *       cuda.h:25833 wrapper. Caught by x159 probe X9, 2026-12-18:
+ *       binding base left driverStatus untouched.) The driver's own
+ *       entry-point resolver (runtime doc \sa link, cuda_runtime_api.h:
+ *       13176). Status enum values coincide with
+ *       cudaDriverEntryPointQueryResult (cuda.h:2419-2423 vs
+ *       driver_types.h:3668-3676: 0/1/2). */
+typedef ocrt_curesult (*ocrt_fn_cuStreamGetCaptureInfo_v3)(
+        ocrt_custream hStream, int *captureStatus_out,
+        unsigned long long *id_out, void **graph_out,
+        const void **dependencies_out, const void **edgeData_out,
+        size_t *numDependencies_out);
+typedef ocrt_curesult (*ocrt_fn_cuGetProcAddress)(
+        const char *symbol, void **pfn, int cudaVersion,
+        unsigned long long flags, int *symbolStatus);
+
 /* Host-memory allocation flags — values per public cuda.h:3247-3262
  * (CU_MEMHOSTALLOC_*). They numerically coincide with the runtime
  * cudaHostAlloc* flags (driver_types.h:87-90: Portable 0x01, Mapped 0x02,
@@ -268,6 +297,10 @@ typedef struct ocrt_driver_api {
     ocrt_fn_cuDeviceGetUuid_v2         cuDeviceGetUuid;     /* dlsym: ..._v2 */
     ocrt_fn_cuDeviceGetLuid            cuDeviceGetLuid;
     ocrt_fn_cuDeviceCanAccessPeer      cuDeviceCanAccessPeer;
+    /* SA-0159: capture-info (_v3 = the runtime's 7-output shape) + the
+     * driver's entry-point resolver (see typedef notes above). */
+    ocrt_fn_cuStreamGetCaptureInfo_v3  cuStreamGetCaptureInfo_v3;
+    ocrt_fn_cuGetProcAddress            cuGetProcAddress;
 } ocrt_driver_api;
 
 /*

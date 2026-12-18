@@ -564,6 +564,478 @@ OCRT_COMPAT_API cudaError_t cudaHostRegister(void *ptr, size_t size,
                                              unsigned int flags);
 OCRT_COMPAT_API cudaError_t cudaHostUnregister(void *ptr);
 
+/* ====================================================================
+ * SA-0159 additions (T-foundation-pytorch-mem-e2e)
+ *
+ * WHY this batch exists (loader reality, 2026-12-18 — corrects the
+ * SA-0158 §2.1 lazy-binding assumption for the Python path):
+ *   CPython dlopens extension modules with RTLD_NOW (verified:
+ *   sys.getdlopenflags() == 2), and RTLD_NOW resolves EVERY undefined
+ *   symbol in the whole dependency closure before dlopen returns. The
+ *   eager closure of torch._C (32 libraries, nm/readelf-verified)
+ *   references 104 cudart symbols; torch/lib-wide (incl. the lazily
+ *   loaded libtorch_cuda_linalg.so) references 106. `import torch`
+ *   therefore FAILS AT LOAD unless all of them exist — lazy per-call
+ *   iteration is impossible on this path. This section adds the missing
+ *   64 symbols (total surface = 106) in three behavior tiers:
+ *
+ *   T1 REAL (compat_x159.c, differential-probed): cudaPointerGetAttributes
+ *      / cudaProfilerStart / cudaProfilerStop / cudaDeviceGetPCIBusId.
+ *   T2 BOOKKEEPING (compat_reg.c, host-side only, no driver calls):
+ *      the __cudaRegister* family (called from ELF constructors at
+ *      dlopen time — nvcc fatbin registration; official semantics under
+ *      lazy module loading = host-side record, materialization deferred),
+ *      __cudaGetKernel (registry lookup), __cudaPush/PopCallConfiguration
+ *      (per-thread launch-config stack).
+ *   T3 GATE (compat_gate.c + 2 internal gates in compat_reg.c): every
+ *      remaining symbol (launch / library / func-attr / occupancy / graph
+ *      / capture / mempool / IPC / peer families) returns
+ *      cudaErrorNotSupported (801) WITHOUT touching sticky error state,
+ *      device state, or the driver — a documented capability declaration
+ *      marking the SA-0160 (compat-launch) / SA-0161 boundary. The gate
+ *      is the kernel wall made observable: if the memory path ever calls
+ *      one, the framework sees a clean 801 instead of silent corruption.
+ *
+ * Gate signature notation policy (clean-room, ABI-faithful):
+ *   - pointer parameters to heavy structs the gate never dereferences are
+ *     spelled `void *` / `const void *` (ABI-identical to the public
+ *     struct pointer); the public type + cuda_runtime_api.h line is cited
+ *     per declaration;
+ *   - enum parameters are spelled `int` (C enum ABI = int) with the public
+ *     enum name cited;
+ *   - by-value structs ARE transcribed exactly (dim3 = 12 bytes, IPC
+ *     handles = 64 bytes — probe-verified sizes);
+ *   - full enum/struct transcription lands with the real implementations
+ *     in SA-0160/0161.
+ *
+ * Thread model / init: T2 bookkeeping never calls compat_ensure (it must
+ * work inside dlopen constructors, before any driver init — mirroring the
+ * official host-side registration). T1 real entries follow the SA-0158
+ * pattern (compat_ensure + sticky recording). T3 gates touch nothing.
+ * ==================================================================== */
+
+/* ---- additional error codes (values per public driver_types.h enum
+ *      cudaError; names verified against the enum body, 2026-12-18) ---- */
+#define cudaErrorMissingConfiguration   52   /* driver_types.h:459  (empty launch-config pop — probe P5) */
+#define cudaErrorInvalidDeviceFunction  98   /* driver_types.h:524  (kernel registry miss — probe P4)    */
+#define cudaErrorNotSupported          801   /* gate return value (mapping row added SA-0158)            */
+
+/* ---- types (transcribed from public headers; line refs inline) ------- */
+
+/* enum cudaMemoryType — driver_types.h:1234-1240 */
+enum cudaMemoryType {
+    cudaMemoryTypeUnregistered = 0,
+    cudaMemoryTypeHost         = 1,
+    cudaMemoryTypeDevice       = 2,
+    cudaMemoryTypeManaged      = 3
+};
+
+/* struct cudaPointerAttributes — driver_types.h:1618-1660.
+ * Probe-verified (2026-12-18): sizeof == 88; offsets type=0 device=4
+ * devicePointer=8 hostPointer=16 reserved=24. CORRECTED reserved finding
+ * (oq24c byte dump): the official OVERWRITES reserved[0..7] with internal
+ * ASLR-dependent values (unreproducible by design; field documented
+ * "Must be zero"; no consumer reads it). This build leaves `reserved`
+ * untouched — documented divergence on a reserved field. */
+struct cudaPointerAttributes
+{
+    enum cudaMemoryType type;   /* driver_types.h:1624 */
+    int device;                 /* driver_types.h:1635 */
+    void *devicePointer;        /* driver_types.h:1641 */
+    void *hostPointer;          /* driver_types.h:1659 */
+    long reserved[8];           /* driver_types.h:1664 — "must be zero" per doc,
+                                 * but the official impl leaves caller bytes; we mirror
+                                 * the OBSERVED behavior (2026-12-18 probe). */
+};
+
+/* dim3 — vector_types.h:578-594 (C-visible subset: three unsigned ints;
+ * the C++ constructors are caller-side and irrelevant to the ABI).
+ * Probe-verified sizeof == 12. Passed BY VALUE in launch signatures. */
+struct dim3 {
+    unsigned int x, y, z;
+};
+
+/* IPC handles — driver_types.h:2567 (CUDA_IPC_HANDLE_SIZE = 64) +
+ * 2571-2583. Passed BY VALUE in the cudaIpcOpen* gate signatures. */
+typedef struct cudaIpcMemHandle_st {
+    char reserved[64];
+} cudaIpcMemHandle_t;
+typedef struct cudaIpcEventHandle_st {
+    char reserved[64];
+} cudaIpcEventHandle_t;
+
+/* opaque handle typedefs — driver_types.h lines cited per entry */
+typedef struct CUkern_st           *cudaKernel_t;   /* :3048 */
+typedef struct CUlib_st            *cudaLibrary_t;  /* :3261 */
+typedef struct CUmemPoolHandle_st  *cudaMemPool_t;  /* :3266 */
+typedef struct CUgraph_st          *cudaGraph_t;    /* :3023 */
+typedef struct CUgraphExec_st      *cudaGraphExec_t;/* :3555 */
+typedef struct CUgraphNode_st      *cudaGraphNode_t;/* :3028 */
+typedef struct CUuserObject_st     *cudaUserObject_t;/* :3033 */
+typedef unsigned long long           cudaGraphConditionalHandle; /* :3038 (BY VALUE u64) */
+
+/* callback typedefs */
+typedef void (*cudaHostFn_t)(void *userData);        /* driver_types.h:1397 */
+typedef void (*cudaStreamCallback_t)(cudaStream_t stream, cudaError_t status,
+                                     void *userData);/* cuda_runtime_api.h:2229 */
+
+/* enum cudaStreamCaptureMode — driver_types.h:1429-1433 */
+enum cudaStreamCaptureMode {
+    cudaStreamCaptureModeGlobal      = 0,
+    cudaStreamCaptureModeThreadLocal = 1,
+    cudaStreamCaptureModeRelaxed     = 2
+};
+
+/* enum cudaDriverEntryPointQueryResult — driver_types.h:3668-3676 */
+enum cudaDriverEntryPointQueryResult {
+    cudaDriverEntryPointSuccess             = 0,
+    cudaDriverEntryPointSymbolNotFound      = 1,
+    cudaDriverEntryPointVersionNotSufficent = 2
+};
+
+/* ---- T1 real implementations (compat_x159.c) ------------------------- */
+
+/* cudaPointerGetAttributes — cuda_runtime_api.h:8446.
+ * Official behavior matrix (black-box probe 2026-12-18, WSL):
+ *   device memory    → ret 0, type=Device(2),    device=ordinal,
+ *                      devicePointer==ptr, hostPointer=NULL
+ *   pinned host      → ret 0, type=Host(1),      device=ordinal,
+ *                      devicePointer==ptr, hostPointer==ptr
+ *   plain host / stack / NULL / garbage
+ *                    → ret 0, type=Unregistered(0), device=-2 (observed
+ *                      sentinel, no public name), devicePointer=NULL,
+ *                      hostPointer==ptr echoed (NULL stays NULL)
+ *                      (public doc note, cuda_runtime_api.h:8390-8392:
+ *                      "In CUDA 11.0 forward passing host pointer will
+ *                      return cudaMemoryTypeUnregistered ... and call will
+ *                      return cudaSuccess")
+ *   attributes==NULL → ret 1 (InvalidValue)
+ *   `reserved` untouched (caller bytes survive — probe).
+ *   Managed (CU_MEMORYTYPE_UNIFIED→cudaMemoryTypeManaged) mapping is
+ *   UNOBSERVABLE on this WSL host (cudaMallocManaged fails, ret 1 — probe);
+ *   implemented per the public field docs (UVA: same address host+device). */
+OCRT_COMPAT_API cudaError_t cudaPointerGetAttributes(struct cudaPointerAttributes *attributes,
+                                                     const void *ptr);
+
+/* cudaProfilerStart / cudaProfilerStop — cuda_profiler_api.h:102/123.
+ * Official observed (probe P2, no profiler tool attached): ret 0; public
+ * doc: "\return cudaSuccess". This build has no profiler backend, so the
+ * documented no-tool behavior is the parity target. */
+OCRT_COMPAT_API cudaError_t cudaProfilerStart(void);
+OCRT_COMPAT_API cudaError_t cudaProfilerStop(void);
+
+/* cudaDeviceGetPCIBusId — cuda_runtime_api.h:669.
+ * Official observed on WSL (probe P3): ret 0, string "0000:01:00.0" for
+ * device 0, matching attributes PciDomainId(50)=0x0000 / PciBusId(33)=0x01 /
+ * PciDeviceId(34)=0x00 → format "%04x:%02x:%02x.0". NOTE: the WSL driver
+ * exports NO cuDeviceGetPciInfo* (OQ-26) — the official runtime evidently
+ * sources these values the same way we do (driver attribute pass-through,
+ * SA-0158 E-D5 parity-verified). Function part: no attribute exists → the
+ * observed constant 0 is used; multi-function-device caveat documented. */
+OCRT_COMPAT_API cudaError_t cudaDeviceGetPCIBusId(char *pciBusId, int len, int device);
+
+/* cudaStreamGetCaptureInfo — cuda_runtime_api.h:2686-2689.
+ * PROMOTED from gate to real impl (SA-0159 iter-2): torch's lazy CUDA init
+ * calls it (wall data 2026-12-18 — gate trace). Driver pass-through to
+ * cuStreamGetCaptureInfo_v3 (the _v3 export matches this 7-output shape;
+ * ocrt_driver.h carries the nm + cuda.h provenance). This build never
+ * captures → the driver answers None/empty for every stream (honest state;
+ * SA-0158 cudaStreamIsCapturing precedent). edgeData_out spelled const
+ * void** (public type const cudaGraphEdgeData** — ABI-identical pointer;
+ * the driver writes its own 8-byte CUgraphEdgeData twin). */
+OCRT_COMPAT_API cudaError_t cudaStreamGetCaptureInfo(
+        cudaStream_t stream,
+        enum cudaStreamCaptureStatus *captureStatus_out,
+        unsigned long long *id_out,
+        cudaGraph_t *graph_out,
+        const cudaGraphNode_t **dependencies_out,
+        const void **edgeData_out,
+        size_t *numDependencies_out);
+
+/* cudaGetDriverEntryPointByVersion — cuda_runtime_api.h:13180.
+ * PROMOTED from gate to real impl (SA-0159 iter-2): torch's lazy CUDA init
+ * calls it (wall data 2026-12-18 — gate trace). Driver pass-through to
+ * cuGetProcAddress — the driver's OWN entry-point resolver (runtime doc
+ * \sa link). Version/flag/symbol semantics stay driver-owned (public doc:
+ * version > driver → InvalidValue; unknown symbol → success + NULL fn +
+ * status SymbolNotFound). driverStatus spelled int* (public enum
+ * cudaDriverEntryPointQueryResult* — values coincide with the driver's
+ * CUdriverProcAddressQueryResult, 0/1/2, cuda.h:2419-2423). */
+OCRT_COMPAT_API cudaError_t cudaGetDriverEntryPointByVersion(
+        const char *symbol, void **funcPtr, unsigned int cudaVersion,
+        unsigned long long flags, int *driverStatus);
+
+/* ---- T2 registration bookkeeping (compat_reg.c) -----------------------
+ * crt/host_runtime.h + crt/device_functions.h declarations (public shipped
+ * headers). These run from ELF constructors at dlopen time (nvcc fatbin
+ * registration of libtorch_nvshmem / libtorch_cuda / linalg). */
+
+/* void** __cudaRegisterFatBinary(void *fatCubin) — host_runtime.h:189.
+ * Returns an opaque non-NULL token (this build: pointer to the internal
+ * registration record). The fatbin image is NOT parsed (official parses it;
+ * documented divergence — registration validity is unobservable to callers
+ * beyond handle round-trip). */
+OCRT_COMPAT_API void **__cudaRegisterFatBinary(void *fatCubin);
+
+/* void __cudaRegisterFatBinaryEnd(void **fatCubinHandle) — host_runtime.h:193 */
+OCRT_COMPAT_API void __cudaRegisterFatBinaryEnd(void **fatCubinHandle);
+
+/* void __cudaRegisterVar(void**, char *hostVar, char *deviceAddress,
+ * const char *deviceName, int ext, size_t size, int constant, int global)
+ * — host_runtime.h:201-209 */
+OCRT_COMPAT_API void __cudaRegisterVar(void **fatCubinHandle, char *hostVar,
+                                       char *deviceAddress,
+                                       const char *deviceName, int ext,
+                                       size_t size, int constant, int global);
+
+/* void __cudaRegisterFunction(void **fatCubinHandle, const char *hostFun,
+ * char *deviceFun, const char *deviceName, int thread_limit, uint3 *tid,
+ * uint3 *bid, dim3 *bDim, dim3 *gDim, int *wSize) — host_runtime.h:246-256.
+ * uint3-star / dim3-star / int-star parameters spelled void* (ABI-identical
+ * pointers; bookkeeping ignores them — full typing lands with SA-0160). */
+OCRT_COMPAT_API void __cudaRegisterFunction(void **fatCubinHandle,
+                                            const char *hostFun,
+                                            char *deviceFun,
+                                            const char *deviceName,
+                                            int thread_limit,
+                                            void *tid, void *bid,
+                                            void *bDim, void *gDim,
+                                            void *wSize);
+
+/* void __cudaUnregisterFatBinary(void **fatCubinHandle) — host_runtime.h:197.
+ * Called via atexit in the official registration pattern — must stay
+ * exit-safe (no driver calls). */
+OCRT_COMPAT_API void __cudaUnregisterFatBinary(void **fatCubinHandle);
+
+/* char __cudaInitModule(void **fatCubinHandle) — host_runtime.h:223.
+ * GATE (T3): char-returning internal symbol, semantics not publicly
+ * documented, unreachable on the memory path (only libtorch_cuda_linalg
+ * references it; that library is outside the eager closure). Returns
+ * (char)1 = "not initialized" failure signal. Referenced-for-robustness
+ * (linalg lazy-load completeness). */
+OCRT_COMPAT_API char __cudaInitModule(void **fatCubinHandle);
+
+/* cudaError_t __cudaGetKernel(cudaKernel_t *kernelPtr, const void *entryFuncAddr)
+ * — crt/device_functions.h:2930. Registry lookup: hit → *kernelPtr = opaque
+ * token of the registration record (NOT a device kernel — launch is gated;
+ * SA-0160 replaces the token with a real handle); miss → 98
+ * cudaErrorInvalidDeviceFunction (probe P4: official returns 98 for an
+ * unregistered address; the official also WRITES the out-param on miss —
+ * value not captured in P4; x159 probe X4 compares; this build writes NULL
+ * until proven otherwise). */
+OCRT_COMPAT_API cudaError_t __cudaGetKernel(cudaKernel_t *kernelPtr,
+                                            const void *entryFuncAddr);
+
+/* cudaError_t __cudaLaunchKernel(cudaKernel_t, dim3, dim3, void**, size_t,
+ * cudaStream_t) — crt/device_functions.h:2932-2939.
+ * GATE (T3) — the internal launch wall (SA-0160). */
+OCRT_COMPAT_API cudaError_t __cudaLaunchKernel(cudaKernel_t kernel,
+                                               struct dim3 gridDim,
+                                               struct dim3 blockDim,
+                                               void **args, size_t sharedMem,
+                                               cudaStream_t stream);
+
+/* unsigned __cudaPushCallConfiguration(dim3, dim3, size_t, CUstream_st*)
+ * — crt/device_functions.h:2924-2927. Per-thread launch-config stack push
+ * (T2, host-side TLS — official semantics per the crt headers' usage).
+ * Probe P5: official push → 0. */
+OCRT_COMPAT_API unsigned __cudaPushCallConfiguration(struct dim3 gridDim,
+                                                     struct dim3 blockDim,
+                                                     size_t sharedMem,
+                                                     cudaStream_t stream);
+
+/* cudaError_t __cudaPopCallConfiguration(dim3*, dim3*, size_t*, void*)
+ * — crt/host_runtime.h:86-91. Stack pop; probe P5: round-trip values
+ * exact, empty-stack pop → 52 cudaErrorMissingConfiguration (+ sticky). */
+OCRT_COMPAT_API cudaError_t __cudaPopCallConfiguration(struct dim3 *gridDim,
+                                                       struct dim3 *blockDim,
+                                                       size_t *sharedMem,
+                                                       void *stream);
+
+/* ---- T3 public capability gates (compat_gate.c) ------------------------
+ * All return cudaErrorNotSupported (801); none touch sticky/device/driver.
+ * Family → owning ticket: launch/library/func = SA-0160 (compat-launch);
+ * graph/capture/mempool/IPC/peer/2DAsync = SA-0161+ (async/graph tickets).
+ * Promotion rule: any gate hit on the memory path (E2E stage log / gate
+ * trace) is recorded as wall data and promoted with a differential probe
+ * in the owning ticket. */
+
+/* -- launch family (4) -- */
+OCRT_COMPAT_API cudaError_t cudaLaunchKernel(const void *func,
+                                             struct dim3 gridDim,
+                                             struct dim3 blockDim,
+                                             void **args, size_t sharedMem,
+                                             cudaStream_t stream); /* :3766 */
+OCRT_COMPAT_API cudaError_t cudaLaunchKernelExC(const void *config, /* cudaLaunchConfig_t* :3829 / driver_types.h:4018 */
+                                                const void *func,
+                                                void **args);
+OCRT_COMPAT_API cudaError_t cudaLaunchCooperativeKernel(const void *func,
+                                                         struct dim3 gridDim,
+                                                         struct dim3 blockDim,
+                                                         void **args,
+                                                         size_t sharedMem,
+                                                         cudaStream_t stream); /* :3886 */
+OCRT_COMPAT_API cudaError_t cudaLaunchHostFunc(cudaStream_t stream,
+                                               cudaHostFn_t fn,
+                                               void *userData); /* :4145 */
+
+/* -- library / symbol family (5) -- */
+OCRT_COMPAT_API cudaError_t cudaLibraryLoadData(cudaLibrary_t *library,
+                                                const void *code,
+                                                int *jitOptions, /* enum cudaJitOption* */
+                                                void **jitOptionsValues,
+                                                unsigned int numJitOptions,
+                                                int *libraryOptions, /* enum cudaLibraryOption* */
+                                                void **libraryOptionValues,
+                                                unsigned int numLibraryOptions); /* :13253 */
+OCRT_COMPAT_API cudaError_t cudaLibraryGetKernel(cudaKernel_t *pKernel,
+                                                 cudaLibrary_t library,
+                                                 const char *name); /* :13359 */
+OCRT_COMPAT_API cudaError_t cudaLibraryUnload(cudaLibrary_t library); /* :13334 */
+OCRT_COMPAT_API cudaError_t cudaGetSymbolAddress(void **devPtr,
+                                                 const void *symbol); /* :7045 */
+OCRT_COMPAT_API cudaError_t cudaMemcpyToSymbol(const void *symbol,
+                                               const void *src,
+                                               size_t count, size_t offset,
+                                               enum cudaMemcpyKind kind); /* :6231 */
+
+/* -- function attributes / occupancy family (5) -- */
+OCRT_COMPAT_API cudaError_t cudaFuncGetAttributes(void *attr, /* struct cudaFuncAttributes* driver_types.h:1663+ */
+                                                  const void *func); /* :3971 */
+OCRT_COMPAT_API cudaError_t cudaFuncSetAttribute(const void *func,
+                                                 int attr, /* enum cudaFuncAttribute */
+                                                 int value); /* :4030 */
+OCRT_COMPAT_API cudaError_t cudaKernelSetAttributeForDevice(cudaKernel_t kernel,
+                                                            int attr, /* enum cudaFuncAttribute */
+                                                            int value,
+                                                            int device); /* :13566 */
+OCRT_COMPAT_API cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        int *numBlocks, const void *func, int blockSize,
+        size_t dynamicSMemSize); /* :4276 */
+OCRT_COMPAT_API cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
+        int *numBlocks, const void *func, int blockSize,
+        size_t dynamicSMemSize, unsigned int flags); /* :4352 */
+
+/* -- driver entry point — PROMOTED to T1 real impl (see the T1 section
+ * above): driver cuGetProcAddress pass-through, SA-0159 iter-2 (wall data
+ * 2026-12-18: torch lazy init calls it). Symbol stays in the map. -- */
+
+/* -- graph family (11) -- */
+OCRT_COMPAT_API cudaError_t cudaGraphAddNode(cudaGraphNode_t *pGraphNode,
+                                             cudaGraph_t graph,
+                                             const cudaGraphNode_t *pDependencies,
+                                             const void *dependencyData, /* const cudaGraphEdgeData* :12908 */
+                                             size_t numDependencies,
+                                             void *nodeParams); /* struct cudaGraphNodeParams* */
+OCRT_COMPAT_API cudaError_t cudaGraphConditionalHandleCreate(
+        cudaGraphConditionalHandle *pHandle_out, cudaGraph_t graph,
+        unsigned int defaultLaunchValue, unsigned int flags); /* :13013 */
+OCRT_COMPAT_API cudaError_t cudaGraphDestroy(cudaGraph_t graph); /* :12704 */
+OCRT_COMPAT_API cudaError_t cudaGraphExecDestroy(cudaGraphExec_t graphExec); /* :12683 */
+OCRT_COMPAT_API cudaError_t cudaGraphGetNodes(cudaGraph_t graph,
+                                              cudaGraphNode_t *nodes,
+                                              size_t *numNodes); /* :11295 */
+OCRT_COMPAT_API cudaError_t cudaGraphInstantiateWithFlags(
+        cudaGraphExec_t *pGraphExec, cudaGraph_t graph,
+        unsigned long long flags); /* :11682 */
+OCRT_COMPAT_API cudaError_t cudaGraphLaunch(cudaGraphExec_t graphExec,
+                                            cudaStream_t stream); /* :12660 */
+OCRT_COMPAT_API cudaError_t cudaGraphNodeGetDependencies(
+        cudaGraphNode_t node, cudaGraphNode_t *pDependencies,
+        void *edgeData, /* cudaGraphEdgeData* :11403 */
+        size_t *pNumDependencies);
+OCRT_COMPAT_API cudaError_t cudaGraphRetainUserObject(cudaGraph_t graph,
+                                                      cudaUserObject_t object,
+                                                      unsigned int count,
+                                                      unsigned int flags); /* :12839 */
+OCRT_COMPAT_API cudaError_t cudaUserObjectCreate(cudaUserObject_t *object_out,
+                                                 void *ptr,
+                                                 cudaHostFn_t destroy,
+                                                 unsigned int initialRefcount,
+                                                 unsigned int flags); /* :12759 */
+OCRT_COMPAT_API cudaError_t cudaUserObjectRelease(cudaUserObject_t object,
+                                                  unsigned int count); /* :12811 */
+
+/* -- stream capture family (7) -- */
+OCRT_COMPAT_API cudaError_t cudaStreamAddCallback(cudaStream_t stream,
+                                                  cudaStreamCallback_t callback,
+                                                  void *userData,
+                                                  unsigned int flags); /* :2296 */
+OCRT_COMPAT_API cudaError_t cudaStreamBeginCapture(cudaStream_t stream,
+                                                   enum cudaStreamCaptureMode mode); /* :2468 */
+OCRT_COMPAT_API cudaError_t cudaStreamBeginCaptureToGraph(
+        cudaStream_t stream, cudaGraph_t graph,
+        const cudaGraphNode_t *dependencies,
+        const void *dependencyData, /* const cudaGraphEdgeData* :2509 */
+        size_t numDependencies,
+        enum cudaStreamCaptureMode mode);
+OCRT_COMPAT_API cudaError_t cudaStreamEndCapture(cudaStream_t stream,
+                                                 cudaGraph_t *pGraph); /* :2589 */
+/* cudaStreamGetCaptureInfo — PROMOTED to T1 real impl (see the T1 section
+ * above): driver cuStreamGetCaptureInfo_v3 pass-through, SA-0159 iter-2
+ * (wall data 2026-12-18: torch lazy init calls it). Symbol stays in map. */
+OCRT_COMPAT_API cudaError_t cudaStreamUpdateCaptureDependencies(
+        cudaStream_t stream, cudaGraphNode_t *dependencies,
+        const void *dependencyData, /* const cudaGraphEdgeData* :2724 */
+        size_t numDependencies, unsigned int flags);
+OCRT_COMPAT_API cudaError_t cudaThreadExchangeStreamCaptureMode(
+        enum cudaStreamCaptureMode *mode); /* :2560 */
+
+/* -- memory pool / async allocation family (9) -- */
+OCRT_COMPAT_API cudaError_t cudaMallocAsync(void **devPtr, size_t size,
+                                            cudaStream_t hStream); /* :7839 */
+OCRT_COMPAT_API cudaError_t cudaFreeAsync(void *devPtr,
+                                          cudaStream_t hStream); /* :7865 */
+OCRT_COMPAT_API cudaError_t cudaMemPoolGetAttribute(cudaMemPool_t memPool,
+                                                    int attr, /* enum cudaMemPoolAttr */
+                                                    void *value); /* :7982 */
+OCRT_COMPAT_API cudaError_t cudaMemPoolSetAttribute(cudaMemPool_t memPool,
+                                                    int attr, /* enum cudaMemPoolAttr */
+                                                    void *value); /* :7934 */
+OCRT_COMPAT_API cudaError_t cudaMemPoolSetAccess(cudaMemPool_t memPool,
+                                                 const void *descList, /* const struct cudaMemAccessDesc* :7997 */
+                                                 size_t count);
+OCRT_COMPAT_API cudaError_t cudaMemPoolTrimTo(cudaMemPool_t memPool,
+                                              size_t minBytesToKeep); /* :7890 */
+OCRT_COMPAT_API cudaError_t cudaDeviceGetDefaultMemPool(cudaMemPool_t *memPool,
+                                                        int device); /* :1375 */
+OCRT_COMPAT_API cudaError_t cudaDeviceGetGraphMemAttribute(int device,
+                                                           int attr, /* enum cudaGraphMemAttributeType */
+                                                           void *value); /* :11140 */
+OCRT_COMPAT_API cudaError_t cudaDeviceSetGraphMemAttribute(int device,
+                                                           int attr, /* enum cudaGraphMemAttributeType */
+                                                           void *value); /* :11174 */
+
+/* -- IPC family (5) -- */
+OCRT_COMPAT_API cudaError_t cudaIpcGetMemHandle(cudaIpcMemHandle_t *handle,
+                                                void *devPtr); /* :809 */
+OCRT_COMPAT_API cudaError_t cudaIpcOpenMemHandle(void **devPtr,
+                                                 cudaIpcMemHandle_t handle,
+                                                 unsigned int flags); /* :876 (BY VALUE 64B) */
+OCRT_COMPAT_API cudaError_t cudaIpcCloseMemHandle(void *devPtr); /* :915 */
+OCRT_COMPAT_API cudaError_t cudaIpcGetEventHandle(cudaIpcEventHandle_t *handle,
+                                                  cudaEvent_t event); /* :720 */
+OCRT_COMPAT_API cudaError_t cudaIpcOpenEventHandle(cudaEvent_t *event,
+                                                   cudaIpcEventHandle_t handle); /* :764 (BY VALUE 64B) */
+
+/* -- peer family (2) -- */
+OCRT_COMPAT_API cudaError_t cudaDeviceEnablePeerAccess(int peerDevice,
+                                                       unsigned int flags); /* :8529 */
+OCRT_COMPAT_API cudaError_t cudaMemcpyPeerAsync(void *dst, int dstDevice,
+                                                const void *src, int srcDevice,
+                                                size_t count,
+                                                cudaStream_t stream); /* :6367 */
+
+/* -- pitched async copy (1) -- */
+OCRT_COMPAT_API cudaError_t cudaMemcpy2DAsync(void *dst, size_t dpitch,
+                                              const void *src, size_t spitch,
+                                              size_t width, size_t height,
+                                              enum cudaMemcpyKind kind,
+                                              cudaStream_t stream); /* :6561.
+ * Not in the eager closure (libtorch_cuda_linalg-only reference); driver
+ * primitive cuMemcpy2DAsync EXISTS on WSL (nm 2026-12-18) → promotion
+ * candidate with probe in SA-0161. */
+
 #ifdef __cplusplus
 }
 #endif

@@ -126,6 +126,21 @@ static int resolve_table(void *handle, ocrt_driver_api *api,
     if (resolve_one(handle, "cuDeviceGetUuid_v2", (void **)&api->cuDeviceGetUuid, missing)) return -1;
     if (resolve_one(handle, "cuDeviceGetLuid", (void **)&api->cuDeviceGetLuid, missing)) return -1;
     if (resolve_one(handle, "cuDeviceCanAccessPeer", (void **)&api->cuDeviceCanAccessPeer, missing)) return -1;
+    /* SA-0159: capture-info + driver entry point (nm -D + cuda.h
+     * double-checked 2026-12-18 — see ocrt_driver.h typedef notes):
+     *   cuStreamGetCaptureInfo_v3 — the _v3 export matches the runtime's
+     *     7-output signature (base/_v2 have fewer outputs);
+     *   cuGetProcAddress — base name = the current 5-arg API (_v2 is the
+     *     older 4-arg lineage; both exported, base is current). */
+    if (resolve_one(handle, "cuStreamGetCaptureInfo_v3", (void **)&api->cuStreamGetCaptureInfo_v3, missing)) return -1;
+    /* cuGetProcAddress: bind the _v2 symbol — the BASE name is the older
+     * 4-arg lineage (symbol, pfn, version, flags; no status out-param —
+     * cuda.h:25830 inside the __CUDA_API_VERSION_INTERNAL region), while
+     * _v2 is the current 5-arg form with status (cuda.h:25833 wrapper
+     * passes symbolStatus through). nm -D shows both exported (2026-12-18).
+     * Binding the base name left driverStatus untouched — caught by the
+     * x159 probe X9 (pitfall-⑥ version-lineage discipline, fifth apply). */
+    if (resolve_one(handle, "cuGetProcAddress_v2", (void **)&api->cuGetProcAddress, missing)) return -1;
     return 0;
 }
 

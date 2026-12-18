@@ -1,0 +1,341 @@
+/*
+ * compat_gate.c — OpenCuda independent foundation: CUDA runtime
+ *                 compatibility layer, SA-0159 (T-foundation-pytorch-mem-e2e)
+ *                 T3 public capability gates (50 symbols).
+ *
+ * WHY gates exist (loader reality, 2026-12-18):
+ *   CPython dlopens extension modules with RTLD_NOW, so `import torch`
+ *   requires EVERY cudart symbol referenced by the dependency closure to
+ *   exist at load time — including the launch/graph/mempool families that
+ *   belong to the SA-0160/0161 tickets. These symbols exist for closure
+ *   completeness and declare the boundary honestly:
+ *
+ *     every gate returns cudaErrorNotSupported (801) and touches NOTHING
+ *     else — no sticky error state, no device state, no driver calls.
+ *
+ *   Rationale for the no-sticky choice (documented divergence): the
+ *   official library never fails these calls, so sticky pollution could
+ *   falsely attribute errors in probe-and-ignore consumers. Frameworks
+ *   that check return codes (torch's C10_CUDA_CHECK pattern) surface the
+ *   801 loudly — that is the kernel-wall signal the E2E records.
+ *
+ *   Family → owning ticket: launch/library/func-attr/occupancy =
+ *   SA-0160 (compat-launch); graph/capture/mempool/IPC/peer/2DAsync =
+ *   SA-0161+ (async/graph tickets). Promotion rule: any gate hit on the
+ *   memory path (E2E stage log / OCRT_COMPAT_GATE_TRACE=1) is recorded as
+ *   wall data and promoted with a differential probe in the owning ticket.
+ *
+ * Signature note: definitions carry UNNAMED parameters (the named
+ * declarations live in ocrt_compat.h) — the gates ignore their arguments
+ * by contract; unnamed parameters keep -Wall -Wextra at zero warnings
+ * without suppression flags.
+ */
+#include "ocrt_compat.h"
+#include "compat_gate_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+/* One-shot-per-symbol stderr trace (see compat_gate_internal.h). */
+void compat159_gate_trace(const char *sym)
+{
+    static int enabled = -1;
+    if (enabled < 0) enabled = (getenv("OCRT_COMPAT_GATE_TRACE") != NULL);
+    if (enabled)
+        fprintf(stderr,
+                "[ocrt-compat] GATE %s -> cudaErrorNotSupported(801) "
+                "[unimplemented; SA-0160/0161 scope]\n", sym);
+}
+
+/* ---- launch family (4) — SA-0160 wall ---------------------------------- */
+
+cudaError_t cudaLaunchKernel(const void *, struct dim3, struct dim3,
+                             void **, size_t, cudaStream_t)
+{
+    COMPAT_GATE("cudaLaunchKernel");
+}
+
+cudaError_t cudaLaunchKernelExC(const void *, const void *, void **)
+{
+    COMPAT_GATE("cudaLaunchKernelExC");
+}
+
+cudaError_t cudaLaunchCooperativeKernel(const void *, struct dim3, struct dim3,
+                                        void **, size_t, cudaStream_t)
+{
+    COMPAT_GATE("cudaLaunchCooperativeKernel");
+}
+
+cudaError_t cudaLaunchHostFunc(cudaStream_t, cudaHostFn_t, void *)
+{
+    COMPAT_GATE("cudaLaunchHostFunc");
+}
+
+/* ---- library / symbol family (5) — SA-0160 ----------------------------- */
+
+cudaError_t cudaLibraryLoadData(cudaLibrary_t *, const void *, int *,
+                                void **, unsigned int, int *, void **,
+                                unsigned int)
+{
+    COMPAT_GATE("cudaLibraryLoadData");
+}
+
+cudaError_t cudaLibraryGetKernel(cudaKernel_t *, cudaLibrary_t, const char *)
+{
+    COMPAT_GATE("cudaLibraryGetKernel");
+}
+
+cudaError_t cudaLibraryUnload(cudaLibrary_t)
+{
+    COMPAT_GATE("cudaLibraryUnload");
+}
+
+cudaError_t cudaGetSymbolAddress(void **, const void *)
+{
+    COMPAT_GATE("cudaGetSymbolAddress");
+}
+
+cudaError_t cudaMemcpyToSymbol(const void *, const void *, size_t, size_t,
+                               enum cudaMemcpyKind)
+{
+    COMPAT_GATE("cudaMemcpyToSymbol");
+}
+
+/* ---- function attributes / occupancy family (5) — SA-0160 -------------- */
+
+cudaError_t cudaFuncGetAttributes(void *, const void *)
+{
+    COMPAT_GATE("cudaFuncGetAttributes");
+}
+
+cudaError_t cudaFuncSetAttribute(const void *, int, int)
+{
+    COMPAT_GATE("cudaFuncSetAttribute");
+}
+
+cudaError_t cudaKernelSetAttributeForDevice(cudaKernel_t, int, int, int)
+{
+    COMPAT_GATE("cudaKernelSetAttributeForDevice");
+}
+
+cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int *,
+                                                          const void *,
+                                                          int, size_t)
+{
+    COMPAT_GATE("cudaOccupancyMaxActiveBlocksPerMultiprocessor");
+}
+
+cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
+        int *, const void *, int, size_t, unsigned int)
+{
+    COMPAT_GATE("cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags");
+}
+
+/* ---- driver entry point (1) — PROMOTED to real impl (SA-0159 iter-2):
+ * torch's lazy init calls it (wall data 2026-12-18); now a driver
+ * cuGetProcAddress pass-through in compat_x159.c. Symbol stays in the
+ * 106-surface map. ---- */
+
+/* ---- graph family (11) — SA-0161+ --------------------------------------- */
+
+cudaError_t cudaGraphAddNode(cudaGraphNode_t *, cudaGraph_t,
+                             const cudaGraphNode_t *, const void *,
+                             size_t, void *)
+{
+    COMPAT_GATE("cudaGraphAddNode");
+}
+
+cudaError_t cudaGraphConditionalHandleCreate(cudaGraphConditionalHandle *,
+                                             cudaGraph_t, unsigned int,
+                                             unsigned int)
+{
+    COMPAT_GATE("cudaGraphConditionalHandleCreate");
+}
+
+cudaError_t cudaGraphDestroy(cudaGraph_t)
+{
+    COMPAT_GATE("cudaGraphDestroy");
+}
+
+cudaError_t cudaGraphExecDestroy(cudaGraphExec_t)
+{
+    COMPAT_GATE("cudaGraphExecDestroy");
+}
+
+cudaError_t cudaGraphGetNodes(cudaGraph_t, cudaGraphNode_t *, size_t *)
+{
+    COMPAT_GATE("cudaGraphGetNodes");
+}
+
+cudaError_t cudaGraphInstantiateWithFlags(cudaGraphExec_t *, cudaGraph_t,
+                                          unsigned long long)
+{
+    COMPAT_GATE("cudaGraphInstantiateWithFlags");
+}
+
+cudaError_t cudaGraphLaunch(cudaGraphExec_t, cudaStream_t)
+{
+    COMPAT_GATE("cudaGraphLaunch");
+}
+
+cudaError_t cudaGraphNodeGetDependencies(cudaGraphNode_t,
+                                         cudaGraphNode_t *, void *,
+                                         size_t *)
+{
+    COMPAT_GATE("cudaGraphNodeGetDependencies");
+}
+
+cudaError_t cudaGraphRetainUserObject(cudaGraph_t, cudaUserObject_t,
+                                      unsigned int, unsigned int)
+{
+    COMPAT_GATE("cudaGraphRetainUserObject");
+}
+
+cudaError_t cudaUserObjectCreate(cudaUserObject_t *, void *, cudaHostFn_t,
+                                 unsigned int, unsigned int)
+{
+    COMPAT_GATE("cudaUserObjectCreate");
+}
+
+cudaError_t cudaUserObjectRelease(cudaUserObject_t, unsigned int)
+{
+    COMPAT_GATE("cudaUserObjectRelease");
+}
+
+/* ---- stream capture family (6; GetCaptureInfo PROMOTED to real impl —
+ *     SA-0159 iter-2: torch's lazy init calls it, wall data 2026-12-18;
+ *     now a driver cuStreamGetCaptureInfo_v3 pass-through in
+ *     compat_x159.c; symbol stays in the 106-surface map) — SA-0161+ --- */
+
+cudaError_t cudaStreamAddCallback(cudaStream_t, cudaStreamCallback_t,
+                                  void *, unsigned int)
+{
+    COMPAT_GATE("cudaStreamAddCallback");
+}
+
+cudaError_t cudaStreamBeginCapture(cudaStream_t, enum cudaStreamCaptureMode)
+{
+    COMPAT_GATE("cudaStreamBeginCapture");
+}
+
+cudaError_t cudaStreamBeginCaptureToGraph(cudaStream_t, cudaGraph_t,
+                                          const cudaGraphNode_t *,
+                                          const void *, size_t,
+                                          enum cudaStreamCaptureMode)
+{
+    COMPAT_GATE("cudaStreamBeginCaptureToGraph");
+}
+
+cudaError_t cudaStreamEndCapture(cudaStream_t, cudaGraph_t *)
+{
+    COMPAT_GATE("cudaStreamEndCapture");
+}
+
+cudaError_t cudaStreamUpdateCaptureDependencies(cudaStream_t,
+                                                cudaGraphNode_t *,
+                                                const void *, size_t,
+                                                unsigned int)
+{
+    COMPAT_GATE("cudaStreamUpdateCaptureDependencies");
+}
+
+cudaError_t cudaThreadExchangeStreamCaptureMode(enum cudaStreamCaptureMode *)
+{
+    COMPAT_GATE("cudaThreadExchangeStreamCaptureMode");
+}
+
+/* ---- memory pool / async allocation family (9) — SA-0161+ --------------- */
+
+cudaError_t cudaMallocAsync(void **, size_t, cudaStream_t)
+{
+    COMPAT_GATE("cudaMallocAsync");
+}
+
+cudaError_t cudaFreeAsync(void *, cudaStream_t)
+{
+    COMPAT_GATE("cudaFreeAsync");
+}
+
+cudaError_t cudaMemPoolGetAttribute(cudaMemPool_t, int, void *)
+{
+    COMPAT_GATE("cudaMemPoolGetAttribute");
+}
+
+cudaError_t cudaMemPoolSetAttribute(cudaMemPool_t, int, void *)
+{
+    COMPAT_GATE("cudaMemPoolSetAttribute");
+}
+
+cudaError_t cudaMemPoolSetAccess(cudaMemPool_t, const void *, size_t)
+{
+    COMPAT_GATE("cudaMemPoolSetAccess");
+}
+
+cudaError_t cudaMemPoolTrimTo(cudaMemPool_t, size_t)
+{
+    COMPAT_GATE("cudaMemPoolTrimTo");
+}
+
+cudaError_t cudaDeviceGetDefaultMemPool(cudaMemPool_t *, int)
+{
+    COMPAT_GATE("cudaDeviceGetDefaultMemPool");
+}
+
+cudaError_t cudaDeviceGetGraphMemAttribute(int, int, void *)
+{
+    COMPAT_GATE("cudaDeviceGetGraphMemAttribute");
+}
+
+cudaError_t cudaDeviceSetGraphMemAttribute(int, int, void *)
+{
+    COMPAT_GATE("cudaDeviceSetGraphMemAttribute");
+}
+
+/* ---- IPC family (5) — SA-0161+ ------------------------------------------ */
+
+cudaError_t cudaIpcGetMemHandle(cudaIpcMemHandle_t *, void *)
+{
+    COMPAT_GATE("cudaIpcGetMemHandle");
+}
+
+cudaError_t cudaIpcOpenMemHandle(void **, cudaIpcMemHandle_t, unsigned int)
+{
+    COMPAT_GATE("cudaIpcOpenMemHandle");
+}
+
+cudaError_t cudaIpcCloseMemHandle(void *)
+{
+    COMPAT_GATE("cudaIpcCloseMemHandle");
+}
+
+cudaError_t cudaIpcGetEventHandle(cudaIpcEventHandle_t *, cudaEvent_t)
+{
+    COMPAT_GATE("cudaIpcGetEventHandle");
+}
+
+cudaError_t cudaIpcOpenEventHandle(cudaEvent_t *, cudaIpcEventHandle_t)
+{
+    COMPAT_GATE("cudaIpcOpenEventHandle");
+}
+
+/* ---- peer family (2) — SA-0161+ (single-GPU host: torch never calls) ---- */
+
+cudaError_t cudaDeviceEnablePeerAccess(int, unsigned int)
+{
+    COMPAT_GATE("cudaDeviceEnablePeerAccess");
+}
+
+cudaError_t cudaMemcpyPeerAsync(void *, int, const void *, int, size_t,
+                                cudaStream_t)
+{
+    COMPAT_GATE("cudaMemcpyPeerAsync");
+}
+
+/* ---- pitched async copy (1) — SA-0161 promotion candidate ---------------
+ * Driver primitive cuMemcpy2DAsync EXISTS on WSL (nm 2026-12-18); not in
+ * the eager closure (libtorch_cuda_linalg-only reference). */
+
+cudaError_t cudaMemcpy2DAsync(void *, size_t, const void *, size_t, size_t,
+                              size_t, enum cudaMemcpyKind, cudaStream_t)
+{
+    COMPAT_GATE("cudaMemcpy2DAsync");
+}

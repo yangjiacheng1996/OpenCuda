@@ -1,0 +1,162 @@
+/*
+ * libcudart159.map — ELF version script for the compat libcudart build
+ * (SA-0159 / T-foundation-pytorch-mem-e2e).
+ *
+ * Superset of libcudart.map (SA-0158, 42 symbols — that file is UNCHANGED;
+ * build_compat158.sh keeps working against its own 42-symbol artifact).
+ *
+ * Why the surface grows to 106 (evidence, 2026-12-18):
+ *   - CPython dlopens extension modules with RTLD_NOW
+ *     (sys.getdlopenflags() == 2, verified in the target venv); RTLD_NOW
+ *     resolves EVERY undefined symbol in the dependency closure before
+ *     dlopen returns;
+ *   - the eager closure of torch._C (32 libraries, readelf-walked)
+ *     references 104 cudart symbols; torch/lib-wide (including the
+ *     lazily loaded libtorch_cuda_linalg.so) references 106 = SA-0158's
+ *     96 public + 10 internal __cuda* symbols (the internal family was
+ *     missed by the SA-0158 inventory grep pattern `(cuda|cu)[A-Z]`,
+ *     which cannot match leading underscores; cudaMemcpy2DAsync was
+ *     additionally missed by a `[A-Za-z]*` filter — both corrected here);
+ *   - therefore `import torch` fails at LOAD unless all 106 exist.
+ *     Existence is forced; BEHAVIOR is tiered (real / bookkeeping / gate —
+ *     see ocrt_compat.h's SA-0159 section and the understanding doc).
+ *
+ * The node name MUST stay exactly "libcudart.so.13" (version hash is
+ * derived from the name; consumers carry versioned refs — SA-0158 OQ-19).
+ *
+ * Export policy: exactly the symbols below are global under the node;
+ * everything else (ocrt internals, compat helpers) is local — same
+ * hygiene as SA-0157/0158, enforced at the linker level.
+ */
+libcudart.so.13 {
+  global:
+    /* ---- SA-0157 memory family (9) ---- */
+    cudaMalloc;
+    cudaFree;
+    cudaMemcpy;
+    cudaMemcpyAsync;
+    cudaMemset;
+    cudaMemsetAsync;
+    cudaMemGetInfo;
+    cudaGetLastError;
+    cudaPeekAtLastError;
+    /* ---- SA-0158 error names/strings (2) ---- */
+    cudaGetErrorString;
+    cudaGetErrorName;
+    /* ---- SA-0158 version queries (2) ---- */
+    cudaDriverGetVersion;
+    cudaRuntimeGetVersion;
+    /* ---- SA-0158 device family (8) ---- */
+    cudaGetDevice;
+    cudaSetDevice;
+    cudaGetDeviceCount;
+    cudaGetDeviceProperties;
+    cudaDeviceGetAttribute;
+    cudaDeviceSynchronize;
+    cudaDeviceGetStreamPriorityRange;
+    cudaDeviceCanAccessPeer;
+    /* ---- SA-0158 streams family (9) ---- */
+    cudaStreamCreate;
+    cudaStreamCreateWithFlags;
+    cudaStreamCreateWithPriority;
+    cudaStreamDestroy;
+    cudaStreamSynchronize;
+    cudaStreamQuery;
+    cudaStreamWaitEvent;
+    cudaStreamGetPriority;
+    cudaStreamIsCapturing;
+    /* ---- SA-0158 events family (8) ---- */
+    cudaEventCreate;
+    cudaEventCreateWithFlags;
+    cudaEventDestroy;
+    cudaEventRecord;
+    cudaEventRecordWithFlags;
+    cudaEventSynchronize;
+    cudaEventQuery;
+    cudaEventElapsedTime;
+    /* ---- SA-0158 host (pinned) memory family (4) ---- */
+    cudaHostAlloc;
+    cudaFreeHost;
+    cudaHostRegister;
+    cudaHostUnregister;
+    /* ---- SA-0159 T1 real implementations (4) — compat_x159.c ---- */
+    cudaPointerGetAttributes;
+    cudaProfilerStart;
+    cudaProfilerStop;
+    cudaDeviceGetPCIBusId;
+    /* ---- SA-0159 T2 registration bookkeeping + internal gates (10)
+     *      — compat_reg.c ---- */
+    __cudaRegisterFatBinary;
+    __cudaRegisterFatBinaryEnd;
+    __cudaRegisterVar;
+    __cudaRegisterFunction;
+    __cudaUnregisterFatBinary;
+    __cudaGetKernel;
+    __cudaPushCallConfiguration;
+    __cudaPopCallConfiguration;
+    __cudaLaunchKernel;
+    __cudaInitModule;
+    /* ---- SA-0159 T3 public gates (50) — compat_gate.c ----
+     * launch (4) */
+    cudaLaunchKernel;
+    cudaLaunchKernelExC;
+    cudaLaunchCooperativeKernel;
+    cudaLaunchHostFunc;
+    /* library / symbol (5) */
+    cudaLibraryLoadData;
+    cudaLibraryGetKernel;
+    cudaLibraryUnload;
+    cudaGetSymbolAddress;
+    cudaMemcpyToSymbol;
+    /* function attributes / occupancy (5) */
+    cudaFuncGetAttributes;
+    cudaFuncSetAttribute;
+    cudaKernelSetAttributeForDevice;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags;
+    /* driver entry point (1) */
+    cudaGetDriverEntryPointByVersion;
+    /* graph (11) */
+    cudaGraphAddNode;
+    cudaGraphConditionalHandleCreate;
+    cudaGraphDestroy;
+    cudaGraphExecDestroy;
+    cudaGraphGetNodes;
+    cudaGraphInstantiateWithFlags;
+    cudaGraphLaunch;
+    cudaGraphNodeGetDependencies;
+    cudaGraphRetainUserObject;
+    cudaUserObjectCreate;
+    cudaUserObjectRelease;
+    /* stream capture (7) */
+    cudaStreamAddCallback;
+    cudaStreamBeginCapture;
+    cudaStreamBeginCaptureToGraph;
+    cudaStreamEndCapture;
+    cudaStreamGetCaptureInfo;
+    cudaStreamUpdateCaptureDependencies;
+    cudaThreadExchangeStreamCaptureMode;
+    /* memory pool / async allocation (9) */
+    cudaMallocAsync;
+    cudaFreeAsync;
+    cudaMemPoolGetAttribute;
+    cudaMemPoolSetAttribute;
+    cudaMemPoolSetAccess;
+    cudaMemPoolTrimTo;
+    cudaDeviceGetDefaultMemPool;
+    cudaDeviceGetGraphMemAttribute;
+    cudaDeviceSetGraphMemAttribute;
+    /* IPC (5) */
+    cudaIpcGetMemHandle;
+    cudaIpcOpenMemHandle;
+    cudaIpcCloseMemHandle;
+    cudaIpcGetEventHandle;
+    cudaIpcOpenEventHandle;
+    /* peer (2) */
+    cudaDeviceEnablePeerAccess;
+    cudaMemcpyPeerAsync;
+    /* pitched async copy (1) */
+    cudaMemcpy2DAsync;
+  local:
+    *;
+};
