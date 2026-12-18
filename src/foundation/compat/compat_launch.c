@@ -513,3 +513,20 @@ cudaError_t compat160_public_launch(const void *func,
     return compat160_launch_core("cudaLaunchKernel", fatbin, node, name,
                                  gridDim, blockDim, args, sharedMem, stream);
 }
+
+/* ------------------------------------------------------------------ */
+/* SA-0162 PURE ADDITION: materialization accessor for the func/      */
+/* attribute family (compat_funcattr.c). Same engine, same two-level */
+/* caches, same lifetime contract as the launch path — the launch    */
+/* entry points above keep calling mat_resolve_function directly;    */
+/* no existing behavior changed. Returns OCRT_SUCCESS + *function_out */
+/* or an ocrt error / compat sentinel (the caller maps, checked-path  */
+/* model — NOT a wall: attribute/occupancy calls are value-checking  */
+/* entry points, not value-discarding stub paths).                   */
+/* ------------------------------------------------------------------ */
+
+int compat160_materialize(const void *fatbin, const void *node,
+                          const char *name, ocrt_function *function_out)
+{
+    return mat_resolve_function(fatbin, node, name, function_out);
+}

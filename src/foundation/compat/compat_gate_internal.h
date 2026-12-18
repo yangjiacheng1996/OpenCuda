@@ -11,6 +11,11 @@
 #ifndef OCRT_COMPAT_GATE_INTERNAL_H
 #define OCRT_COMPAT_GATE_INTERNAL_H
 
+/* SA-0162: ocrt_function (the compat160_materialize accessor's output
+ * type) — ocrt.h is self-contained; the other declarations in this header
+ * keep relying on the caller's ocrt_compat.h include as before. */
+#include "ocrt.h"
+
 /* One-shot-per-symbol stderr trace for capability gates.
  *
  * Enabled by OCRT_COMPAT_GATE_TRACE=1; default OFF. The default-OFF choice
@@ -119,5 +124,15 @@ int compat160_reg_lookup_token(cudaKernel_t token,
                                const void **fatbin_out,
                                const char **name_out,
                                const void **key_out);
+
+/* ---- SA-0162 pure addition: materialization accessor (compat_launch.c)
+ * Resolve one registry node to its materialized driver function via the
+ * SA-0160 engine (wrapper → container → ocrtModuleLoadData →
+ * ocrtGetFunction; two-level cache). Used by the func/attribute family
+ * (compat_funcattr.c) — the launch path keeps calling its own core.
+ * Returns OCRT_SUCCESS + *function_out, or an ocrt error / compat
+ * sentinel (-1002 v2-unsupported, -1003 bad wrapper). */
+int compat160_materialize(const void *fatbin, const void *node,
+                          const char *name, ocrt_function *function_out);
 
 #endif /* OCRT_COMPAT_GATE_INTERNAL_H */

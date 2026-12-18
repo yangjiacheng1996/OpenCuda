@@ -914,8 +914,50 @@ OCRT_COMPAT_API cudaError_t cudaMemcpyToSymbol(const void *symbol,
                                                size_t count, size_t offset,
                                                enum cudaMemcpyKind kind); /* :6231 */
 
-/* -- function attributes / occupancy family (5) -- */
-OCRT_COMPAT_API cudaError_t cudaFuncGetAttributes(void *attr, /* struct cudaFuncAttributes* driver_types.h:1663+ */
+/* -- function attributes / occupancy family (5) --
+ *
+ * SA-0162 PROMOTION (4 of 5): cudaFuncGetAttributes / cudaFuncSetAttribute /
+ * cudaOccupancyMaxActiveBlocksPerMultiprocessor{,WithFlags} left the gate
+ * tier — real impls in compat_funcattr.c (registry resolve → materialize →
+ * driver cuFuncGetAttribute / cuFuncSetAttribute / cuOccupancy* pass-through;
+ * the flash-attention unblock, SA-0161 appendix A / OQ-A). Symbols stay in
+ * the 106-surface map (libcudart159.map UNCHANGED).
+ * cudaKernelSetAttributeForDevice STAYS a gate: it consumes a cudaKernel_t
+ * produced by cudaLibraryGetKernel (still gated) — unreachable on every
+ * verified path; its promotion needs the library family (SA-0163+ boundary).
+ *
+ * struct cudaFuncAttributes — transcribed field-for-field from the public
+ * struct at driver_types.h:1663-1780 (CUDA 13.0.96 headers; the
+ * "full enum/struct transcription lands with the real implementations"
+ * promise above). Layout must match the official ABI EXACTLY (consumers
+ * were compiled against the public header): the SA-0162 differential probe
+ * compares sizeof + every field against the official output, and observes
+ * reserved[16] behavior (the official does NOT touch it — caller bytes
+ * survive; probe P0/P0b 2026-12-18). */
+struct cudaFuncAttributes
+{
+    size_t sharedSizeBytes;      /**< driver_types.h:1663+ (static smem/block) */
+    size_t constSizeBytes;
+    size_t localSizeBytes;
+    int maxThreadsPerBlock;
+    int numRegs;
+    int ptxVersion;              /* major*10+minor (public doc) */
+    int binaryVersion;
+    int cacheModeCA;
+    int maxDynamicSharedSizeBytes;
+    int preferredShmemCarveout;
+    int clusterDimMustBeSet;
+    int requiredClusterWidth;
+    int requiredClusterHeight;
+    int requiredClusterDepth;
+    int clusterSchedulingPolicyPreference;
+    int nonPortableClusterSizeAllowed;
+    int reserved[16];            /* "Reserved for future use" (public doc) —
+                                  * NOT touched by this build (the official
+                                  * leaves caller bytes — SA-0162 probe). */
+};
+
+OCRT_COMPAT_API cudaError_t cudaFuncGetAttributes(struct cudaFuncAttributes *attr, /* SA-0162: real struct type (ABI-identical to the gate's void*; public cuda_runtime_api.h:3971) */
                                                   const void *func); /* :3971 */
 OCRT_COMPAT_API cudaError_t cudaFuncSetAttribute(const void *func,
                                                  int attr, /* enum cudaFuncAttribute */

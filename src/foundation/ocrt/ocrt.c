@@ -960,3 +960,54 @@ ocrt_result ocrtDriverEntryPoint(const char *symbol, void **fn,
     if (symbol == NULL || fn == NULL) return OCRT_ERROR_INVALID_VALUE;
     return g.drv.cuGetProcAddress(symbol, fn, cudaVersion, flags, status);
 }
+
+/* ------------------------------------------------------------------ */
+/* SA-0162 additions: function attribute + occupancy (pure additions — */
+/* no existing function changed; the flash-attention unblock)         */
+/*                                                                    */
+/* Driver pass-throughs; semantics stay driver-owned (public cuda.h:  */
+/* 17190 / 17257 / 21626 / 21673). NULL function passes through to    */
+/* the driver (ocrtLaunchKernel precedent) — the wrapper only guards   */
+/* its own dereference.                                                */
+/* ------------------------------------------------------------------ */
+
+ocrt_result ocrtFuncGetAttribute(int *pi, int attr, ocrt_function function)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuFuncGetAttribute(pi, attr,
+                                    function != NULL ? function->drv
+                                                     : NULL);
+}
+
+ocrt_result ocrtFuncSetAttribute(ocrt_function function, int attr,
+                                 int value)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuFuncSetAttribute(function != NULL ? function->drv
+                                                     : NULL,
+                                    attr, value);
+}
+
+ocrt_result ocrtOccupancyMaxActiveBlocksPerMultiprocessor(
+        int *numBlocks, ocrt_function function, int blockSize,
+        size_t dynamicSMemSize)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuOccupancyMaxActiveBlocksPerMultiprocessor(
+        numBlocks, function != NULL ? function->drv : NULL,
+        blockSize, dynamicSMemSize);
+}
+
+ocrt_result ocrtOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
+        int *numBlocks, ocrt_function function, int blockSize,
+        size_t dynamicSMemSize, unsigned int flags)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
+        numBlocks, function != NULL ? function->drv : NULL,
+        blockSize, dynamicSMemSize, flags);
+}

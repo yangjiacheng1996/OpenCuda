@@ -23,8 +23,10 @@
  *       values, empty-pop ret + sticky both sides, then drain)
  *   X6  registration bookkeeping functional (COMPAT-ONLY by design: a fake
  *       fatbin image is not safe to hand the official parser)
- *   X7  gate contract: all 50 public gates + __cudaLaunchKernel exist
- *       (dlsym), return 801, and leave sticky CLEAN; __cudaInitModule → 1
+ *   X7  gate contract: all remaining gates (44 public + __cudaLaunchKernel
+ *       after the SA-0162 func/attr promotion removed 4 — see the table
+ *       comment) exist (dlsym), return 801, and leave sticky CLEAN;
+ *       __cudaInitModule → 1
  *
  * Exit code 0 = all compared axes agree; nonzero = mismatches found.
  */
@@ -141,11 +143,16 @@ static const char *g_gates[] = {
     /* library / symbol (5) */
     "cudaLibraryLoadData", "cudaLibraryGetKernel", "cudaLibraryUnload",
     "cudaGetSymbolAddress", "cudaMemcpyToSymbol",
-    /* function attributes / occupancy (5) */
-    "cudaFuncGetAttributes", "cudaFuncSetAttribute",
+    /* function attributes / occupancy (5 → 1): 4 PROMOTED to real impls
+     * in SA-0162 (func/attribute family — the flash-attention unblock;
+     * cudaFuncGetAttributes / cudaFuncSetAttribute /
+     * cudaOccupancyMaxActiveBlocksPerMultiprocessor{,WithFlags} moved to
+     * compat_funcattr.c and no longer return 801; the zero-arg gate call
+     * below cannot safely invoke them — their func parameter is a registry
+     * key). SA-0159 iter-2 precedent: promoted symbols leave this table
+     * with a comment (cap_info / entry_point above). cudaKernelSetAttribute-
+     * ForDevice STAYS a gate (library family boundary — SA-0163+). */
     "cudaKernelSetAttributeForDevice",
-    "cudaOccupancyMaxActiveBlocksPerMultiprocessor",
-    "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags",
     /* driver entry point — PROMOTED to real impl iter-2 (X9 below) */
     /* graph (11) */
     "cudaGraphAddNode", "cudaGraphConditionalHandleCreate", "cudaGraphDestroy",

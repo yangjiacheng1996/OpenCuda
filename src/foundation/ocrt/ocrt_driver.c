@@ -141,6 +141,13 @@ static int resolve_table(void *handle, ocrt_driver_api *api,
      * Binding the base name left driverStatus untouched — caught by the
      * x159 probe X9 (pitfall-⑥ version-lineage discipline, fifth apply). */
     if (resolve_one(handle, "cuGetProcAddress_v2", (void **)&api->cuGetProcAddress, missing)) return -1;
+    /* SA-0162: func attribute + occupancy (nm -D + cuda.h double-checked
+     * 2026-12-18 — sa0162_forensic_funcattr.sh F1: all four bind by base
+     * name; no _v2 exports exist for any of them). */
+    if (resolve_one(handle, "cuFuncGetAttribute", (void **)&api->cuFuncGetAttribute, missing)) return -1;
+    if (resolve_one(handle, "cuFuncSetAttribute", (void **)&api->cuFuncSetAttribute, missing)) return -1;
+    if (resolve_one(handle, "cuOccupancyMaxActiveBlocksPerMultiprocessor", (void **)&api->cuOccupancyMaxActiveBlocksPerMultiprocessor, missing)) return -1;
+    if (resolve_one(handle, "cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags", (void **)&api->cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags, missing)) return -1;
     return 0;
 }
 

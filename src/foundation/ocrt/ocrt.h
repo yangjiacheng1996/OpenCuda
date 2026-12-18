@@ -400,6 +400,29 @@ ocrt_result ocrtDriverEntryPoint(const char *symbol, void **fn,
                                  int cudaVersion, unsigned long long flags,
                                  int *status);
 
+/* ---- SA-0162 additions: function attribute + occupancy ----------------
+ * Pass-throughs for the func/attribute family promotion (the flash-
+ * attention unblock; SA-0161 appendix A). `attr` carries a
+ * CUfunction_attribute value — the runtime cudaFuncAttribute values 8..15
+ * coincide with the driver's CU_FUNC_ATTRIBUTE_* 8..15 (public headers +
+ * SA-0162 differential probe), so callers pass them through unchanged.
+ *
+ * NULL `function` passes through to the driver (the driver reports it per
+ * its own contract — the ocrtLaunchKernel precedent); the wrapper only
+ * guards its own dereference. NULL `pi`/`numBlocks` likewise pass through
+ * (the driver's tolerance is its business — the runtime's __dv(0) default
+ * semantics stay driver-owned). Pure additions — nothing above changed
+ * behavior. */
+ocrt_result ocrtFuncGetAttribute(int *pi, int attr, ocrt_function function);
+ocrt_result ocrtFuncSetAttribute(ocrt_function function, int attr,
+                                 int value);
+ocrt_result ocrtOccupancyMaxActiveBlocksPerMultiprocessor(
+        int *numBlocks, ocrt_function function, int blockSize,
+        size_t dynamicSMemSize);
+ocrt_result ocrtOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
+        int *numBlocks, ocrt_function function, int blockSize,
+        size_t dynamicSMemSize, unsigned int flags);
+
 #ifdef __cplusplus
 }
 #endif

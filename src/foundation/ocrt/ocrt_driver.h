@@ -217,6 +217,33 @@ typedef ocrt_curesult (*ocrt_fn_cuGetProcAddress)(
         const char *symbol, void **pfn, int cudaVersion,
         unsigned long long flags, int *symbolStatus);
 
+/* ---- SA-0162 additions: function attribute + occupancy ---------------
+ * (func/attribute family promotion — the flash-attention unblock; SA-0161
+ * appendix A / taskbook SA-0162 §一.1)
+ * Symbol-name discipline (pitfall ⑥), nm -D on /usr/lib/wsl/lib/libcuda.so.1
+ * (CUDA 13, driver 617.x) + public cuda.h double-checked 2026-12-18
+ * (sa0162_forensic_funcattr.sh F1/F3/F4):
+ *   cuFuncGetAttribute    base (cuda.h:17190) — no _v2 export
+ *   cuFuncSetAttribute    base (cuda.h:17257) — no _v2 export
+ *   cuOccupancyMaxActiveBlocksPerMultiprocessor          base (cuda.h:21626)
+ *   cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags base (cuda.h:21673;
+ *       flags = unsigned int — SAME width as the runtime's parameter, so
+ *       the compat layer passes flags through unchanged)
+ * `attrib` carries a CUfunction_attribute value (public cuda.h enum). The
+ * runtime cudaFuncAttribute values 8..15 coincide with the driver's
+ * CU_FUNC_ATTRIBUTE_* 8..15 (driver_types.h:1787+ vs cuda.h enum — both
+ * read 2026-12-18), so callers pass them through unchanged. */
+typedef ocrt_curesult (*ocrt_fn_cuFuncGetAttribute)(int *pi, int attrib,
+                                                    ocrt_cufunc hfunc);
+typedef ocrt_curesult (*ocrt_fn_cuFuncSetAttribute)(ocrt_cufunc hfunc,
+                                                    int attrib, int value);
+typedef ocrt_curesult (*ocrt_fn_cuOccupancyMaxActiveBlocksPerMultiprocessor)(
+        int *numBlocks, ocrt_cufunc func, int blockSize,
+        size_t dynamicSMemSize);
+typedef ocrt_curesult (*ocrt_fn_cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags)(
+        int *numBlocks, ocrt_cufunc func, int blockSize,
+        size_t dynamicSMemSize, unsigned int flags);
+
 /* Host-memory allocation flags — values per public cuda.h:3247-3262
  * (CU_MEMHOSTALLOC_*). They numerically coincide with the runtime
  * cudaHostAlloc* flags (driver_types.h:87-90: Portable 0x01, Mapped 0x02,
@@ -301,6 +328,13 @@ typedef struct ocrt_driver_api {
      * driver's entry-point resolver (see typedef notes above). */
     ocrt_fn_cuStreamGetCaptureInfo_v3  cuStreamGetCaptureInfo_v3;
     ocrt_fn_cuGetProcAddress            cuGetProcAddress;
+    /* SA-0162: func attribute + occupancy — all four bind by BASE name
+     * (nm -D verified 2026-12-18: no _v2 exports exist for any of them;
+     * cuda.h double-check: 17190 / 17257 / 21626 / 21673). */
+    ocrt_fn_cuFuncGetAttribute               cuFuncGetAttribute;
+    ocrt_fn_cuFuncSetAttribute               cuFuncSetAttribute;
+    ocrt_fn_cuOccupancyMaxActiveBlocksPerMultiprocessor cuOccupancyMaxActiveBlocksPerMultiprocessor;
+    ocrt_fn_cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags;
 } ocrt_driver_api;
 
 /*

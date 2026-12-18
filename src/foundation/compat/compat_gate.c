@@ -145,34 +145,27 @@ cudaError_t cudaMemcpyToSymbol(const void *, const void *, size_t, size_t,
     COMPAT_GATE("cudaMemcpyToSymbol");
 }
 
-/* ---- function attributes / occupancy family (5) — SA-0160 -------------- */
-
-cudaError_t cudaFuncGetAttributes(void *, const void *)
-{
-    COMPAT_GATE("cudaFuncGetAttributes");
-}
-
-cudaError_t cudaFuncSetAttribute(const void *, int, int)
-{
-    COMPAT_GATE("cudaFuncSetAttribute");
-}
+/* ---- function attributes / occupancy family (5) — SA-0160 --------------
+ *
+ * SA-0162 PROMOTION (4 of 5 — the flash-attention unblock; SA-0161
+ * appendix A / OQ-A): cudaFuncGetAttributes / cudaFuncSetAttribute /
+ * cudaOccupancyMaxActiveBlocksPerMultiprocessor{,WithFlags} moved to
+ * compat_funcattr.c (real impls: registry resolve → SA-0160 materialization
+ * engine → driver cuFuncGetAttribute / cuFuncSetAttribute / cuOccupancy*
+ * pass-through). The symbols stay in the 106-surface map; the gate contract
+ * below no longer covers them (the x159 probe's gate table dropped the four
+ * entries per the SA-0159 iter-2 precedent — promoted symbols leave the
+ * zero-arg-801 table).
+ *
+ * cudaKernelSetAttributeForDevice STAYS a gate: it consumes a cudaKernel_t
+ * produced by cudaLibraryGetKernel (still gated above) — unreachable on
+ * every verified path (torch's flash path never touches it; SA-0161 Stage 4
+ * gate trace = 0 hits); promotion needs the library family (SA-0163+
+ * boundary). ---- */
 
 cudaError_t cudaKernelSetAttributeForDevice(cudaKernel_t, int, int, int)
 {
     COMPAT_GATE("cudaKernelSetAttributeForDevice");
-}
-
-cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int *,
-                                                          const void *,
-                                                          int, size_t)
-{
-    COMPAT_GATE("cudaOccupancyMaxActiveBlocksPerMultiprocessor");
-}
-
-cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
-        int *, const void *, int, size_t, unsigned int)
-{
-    COMPAT_GATE("cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags");
 }
 
 /* ---- driver entry point (1) — PROMOTED to real impl (SA-0159 iter-2):

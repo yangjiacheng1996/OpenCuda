@@ -61,6 +61,8 @@ struct reg_rec_st; /* fwd (SA-0160: reg_func carries a record back-pointer) */
 
 typedef struct reg_func_st {
     struct reg_func_st *next;
+    struct reg_func_st *hn_host;  /* SA-0162 (OQ-33): hash chain by host_fun */
+    struct reg_func_st *hn_node;  /* SA-0162 (OQ-33): hash chain by node addr */
     struct reg_rec_st *rec;     /* SA-0160: owning record (token → record) */
     const void *host_fun;    /* host stub address — __cudaGetKernel lookup key */
     const char *device_name; /* borrowed: registration macros pass string
@@ -83,6 +85,111 @@ typedef struct reg_rec_st {
 
 static reg_rec *g_recs;
 static pthread_mutex_t g_reg_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+/* ---- SA-0162 (OQ-33): registry hash indexes ---------------------------
+ *
+ * WHY: the SA-0161 timing decomposition (llm-feasibility-probe.md §2.4)
+ * measured the per-launch registry walk (compat160_reg_lookup_token /
+ * _stub): O(n) over the function-node list — torch n=23718 — and POSITION-
+ * DEPENDENT (fill +25.5us node-at-tail / softmax +8.4us mid / add ≈0 head;
+ * no cache). Fix: two chained hash indexes over the SAME nodes. The record
+ * list stays the source of truth (insert/remove keep both in sync); the
+ * hashes are pure accelerators for the two PER-LAUNCH lookups.
+ * (__cudaGetKernel deliberately keeps its list walk: it runs once per
+ * launch site — the nvcc stub caches the token statically — so it is not
+ * an OQ-33 hot path, and leaving it byte-identical keeps the SA-0159 X4
+ * axis untouched.)
+ *
+ * BEHAVIOR-PARITY ARGUMENT (why first-match is unchanged): records and
+ * funcs are both PREPENDED, so the old scans visited nodes in exact
+ * reverse order of global insertion (a record's funcs were all inserted
+ * after the record itself; newer records' funcs later). The bucket chains
+ * are also prepended → the same reverse order. For any key, the first
+ * chain hit therefore equals the first list-scan hit — including the
+ * hypothetical duplicate-key case (registration keys are unique static
+ * storage in practice; the argument holds regardless).
+ *
+ * THREAD MODEL: unchanged — every hash operation runs under the SAME
+ * g_reg_mtx as the list operations (SA-0160 model: per-thread ctx + sticky
+ * TLS coexist; the mt probe 4/0 is the regression evidence).
+ *
+ * SIZE: 65536 buckets per key (static BSS, 2 × 512 KB): torch n=23718 →
+ * mean chain < 0.4; function addresses / malloc'd nodes are ≥16-byte
+ * aligned (constant low bits), so the multiplicative finalizer below
+ * spreads them. No growth logic at this scale — the registry size is fixed
+ * by the loaded fatbin set (bounded; OQ-34 lifetime contract unchanged). */
+#define REG_HASH_BITS 16
+#define REG_HASH_SIZE (1u << REG_HASH_BITS)
+#define REG_HASH_MASK (REG_HASH_SIZE - 1u)
+
+static reg_func *g_hash_host[REG_HASH_SIZE];
+static reg_func *g_hash_node[REG_HASH_SIZE];
+
+/* Multiplicative finalizer (murmur2-style mix): pointers differ in low
+ * bits only; the xor-shift + odd-constant multiply spreads them across
+ * all 64 bits before the bucket mask. */
+static unsigned reg_hash_ptr(const void *p)
+{
+    uintptr_t v = (uintptr_t)p;
+    v ^= v >> 33;
+    v *= 0xff51afd7ed558ccdULL;
+    v ^= v >> 33;
+    return (unsigned)v;
+}
+
+/* Caller holds g_reg_mtx. Insert at BOTH bucket heads (newest-first
+ * order — see the parity argument above). */
+static void reg_hash_insert(reg_func *f)
+{
+    unsigned hb = reg_hash_ptr(f->host_fun) & REG_HASH_MASK;
+    unsigned nb = reg_hash_ptr((const void *)f) & REG_HASH_MASK;
+    f->hn_host = g_hash_host[hb];
+    g_hash_host[hb] = f;
+    f->hn_node = g_hash_node[nb];
+    g_hash_node[nb] = f;
+}
+
+/* Caller holds g_reg_mtx. Unlink from both chains (before free — the
+ * node address may be reused by a later malloc). */
+static void reg_hash_remove(reg_func *f)
+{
+    unsigned hb = reg_hash_ptr(f->host_fun) & REG_HASH_MASK;
+    unsigned nb = reg_hash_ptr((const void *)f) & REG_HASH_MASK;
+    reg_func **pp = &g_hash_host[hb];
+    while (*pp != NULL) {
+        if (*pp == f) { *pp = f->hn_host; break; }
+        pp = &(*pp)->hn_host;
+    }
+    pp = &g_hash_node[nb];
+    while (*pp != NULL) {
+        if (*pp == f) { *pp = f->hn_node; break; }
+        pp = &(*pp)->hn_node;
+    }
+}
+
+/* Caller holds g_reg_mtx. O(1)-bucket walk; NULL key → NULL (matches the
+ * old scans: lookup_stub/lookup_token returned 0 for NULL keys). */
+static reg_func *reg_find_host_locked(const void *host_fun)
+{
+    reg_func *f;
+    if (host_fun == NULL) return NULL;
+    for (f = g_hash_host[reg_hash_ptr(host_fun) & REG_HASH_MASK];
+         f != NULL; f = f->hn_host) {
+        if (f->host_fun == host_fun) return f;
+    }
+    return NULL;
+}
+
+static reg_func *reg_find_node_locked(const void *node)
+{
+    reg_func *f;
+    if (node == NULL) return NULL;
+    for (f = g_hash_node[reg_hash_ptr(node) & REG_HASH_MASK];
+         f != NULL; f = f->hn_node) {
+        if ((const void *)f == node) return f;
+    }
+    return NULL;
+}
 
 /* Caller holds g_reg_mtx. The token IS the (void**)-cast record pointer. */
 static reg_rec *reg_find_locked(void **token)
@@ -162,6 +269,7 @@ void __cudaRegisterFunction(void **fatCubinHandle, const char *hostFun,
             f->host_fun = hostFun;
             f->device_name = deviceName;
             r->funcs = f;
+            reg_hash_insert(f); /* SA-0162 (OQ-33): O(1) lookup indexes */
         }
     }
     pthread_mutex_unlock(&g_reg_mtx);
@@ -179,7 +287,9 @@ void __cudaUnregisterFatBinary(void **fatCubinHandle)
             reg_rec *r = *pp;
             *pp = r->next;
             for (f = r->funcs; f != NULL; ) {
-                reg_func *nf = f->next; free(f); f = nf;
+                reg_func *nf = f->next;
+                reg_hash_remove(f); /* SA-0162 (OQ-33): unlink before free */
+                free(f); f = nf;
             }
             for (v = r->vars; v != NULL; ) {
                 reg_var *nv = v->next; free(v); v = nv;
@@ -332,7 +442,11 @@ char __cudaInitModule(void **fatCubinHandle)
  * cudaLaunchKernel path: func = host entry-function pointer, the same
  * key __cudaGetKernel uses). Returns 1 + fills outputs, 0 = miss.
  * key_out = the function-node pointer == the __cudaGetKernel token
- * (launch-cache key; stable for the node's lifetime). */
+ * (launch-cache key; stable for the node's lifetime).
+ * SA-0162 (OQ-33): O(1) bucket walk replaces the O(n) list walk —
+ * behavior-identical first-match (parity argument: reg_hash header
+ * note); outputs still filled under g_reg_mtx (borrowed-pointer
+ * contract unchanged). */
 int compat160_reg_lookup_stub(const void *host_fun,
                               const void **fatbin_out,
                               const char **name_out,
@@ -342,15 +456,13 @@ int compat160_reg_lookup_stub(const void *host_fun,
 
     if (host_fun == NULL) return 0;
     pthread_mutex_lock(&g_reg_mtx);
-    for (reg_rec *r = g_recs; r != NULL && !found; r = r->next) {
-        for (reg_func *f = r->funcs; f != NULL; f = f->next) {
-            if (f->host_fun == host_fun) {
-                if (fatbin_out != NULL) *fatbin_out = r->fatbin;
-                if (name_out   != NULL) *name_out   = f->device_name;
-                if (key_out    != NULL) *key_out    = (const void *)f;
-                found = 1;
-                break;
-            }
+    {
+        reg_func *f = reg_find_host_locked(host_fun);
+        if (f != NULL) {
+            if (fatbin_out != NULL) *fatbin_out = f->rec->fatbin;
+            if (name_out   != NULL) *name_out   = f->device_name;
+            if (key_out    != NULL) *key_out    = (const void *)f;
+            found = 1;
         }
     }
     pthread_mutex_unlock(&g_reg_mtx);
@@ -358,9 +470,13 @@ int compat160_reg_lookup_stub(const void *host_fun,
 }
 
 /* Resolve a __cudaGetKernel token (SA-0160: the function node) to its
- * launch data. Walks the registry — a stale/forged token (e.g. the miss
+ * launch data. A stale/forged token (e.g. the miss
  * echo of an unregistered address) yields 0 → the caller loud-walls.
- * Returns 1 + fills outputs, 0 = unresolved. */
+ * Returns 1 + fills outputs, 0 = unresolved.
+ * SA-0162 (OQ-33): O(1) bucket walk replaces the O(n) list walk —
+ * behavior-identical first-match (parity argument: reg_hash header
+ * note); outputs still filled under g_reg_mtx (borrowed-pointer
+ * contract unchanged). */
 int compat160_reg_lookup_token(cudaKernel_t token,
                                const void **fatbin_out,
                                const char **name_out,
@@ -371,15 +487,13 @@ int compat160_reg_lookup_token(cudaKernel_t token,
 
     if (tok == NULL) return 0;
     pthread_mutex_lock(&g_reg_mtx);
-    for (reg_rec *r = g_recs; r != NULL && !found; r = r->next) {
-        for (reg_func *f = r->funcs; f != NULL; f = f->next) {
-            if ((const void *)f == tok) {
-                if (fatbin_out != NULL) *fatbin_out = r->fatbin;
-                if (name_out   != NULL) *name_out   = f->device_name;
-                if (key_out    != NULL) *key_out    = tok;
-                found = 1;
-                break;
-            }
+    {
+        reg_func *f = reg_find_node_locked(tok);
+        if (f != NULL) {
+            if (fatbin_out != NULL) *fatbin_out = f->rec->fatbin;
+            if (name_out   != NULL) *name_out   = f->device_name;
+            if (key_out    != NULL) *key_out    = tok;
+            found = 1;
         }
     }
     pthread_mutex_unlock(&g_reg_mtx);
