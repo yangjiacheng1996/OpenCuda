@@ -86,6 +86,18 @@ static int resolve_table(void *handle, ocrt_driver_api *api,
     if (resolve_one(handle, "cuMemcpyDtoHAsync_v2", (void **)&api->cuMemcpyDtoHAsync_v2, missing)) return -1;
     if (resolve_one(handle, "cuMemcpyDtoDAsync_v2", (void **)&api->cuMemcpyDtoDAsync_v2, missing)) return -1;
     if (resolve_one(handle, "cuMemsetD8Async", (void **)&api->cuMemsetD8Async, missing)) return -1;
+    /* SA-0156: modules / launch / stream-wait. nm -D verified (CUDA 13):
+     * all six bind by base name — no _v2 exports exist for any of them
+     * (cuModuleGetFunction included, against the initial guess of a _v2);
+     * cuLaunchKernel / cuStreamWaitEvent additionally export _ptsz
+     * variants which stay unbound (per-thread-default-stream out of
+     * scope — streams-events doc OQ-13). */
+    if (resolve_one(handle, "cuModuleLoad", (void **)&api->cuModuleLoad, missing)) return -1;
+    if (resolve_one(handle, "cuModuleLoadData", (void **)&api->cuModuleLoadData, missing)) return -1;
+    if (resolve_one(handle, "cuModuleUnload", (void **)&api->cuModuleUnload, missing)) return -1;
+    if (resolve_one(handle, "cuModuleGetFunction", (void **)&api->cuModuleGetFunction, missing)) return -1;
+    if (resolve_one(handle, "cuLaunchKernel", (void **)&api->cuLaunchKernel, missing)) return -1;
+    if (resolve_one(handle, "cuStreamWaitEvent", (void **)&api->cuStreamWaitEvent, missing)) return -1;
     return 0;
 }
 

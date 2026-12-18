@@ -359,6 +359,138 @@ ocrt_result ocrtMemsetAsync(void *devPtr, unsigned char value, size_t bytes,
 }
 
 /* ------------------------------------------------------------------ */
+/* module / function / launch service (SA-0156)                       */
+/*                                                                     */
+/* Same wrapper design as streams/events: ocrt_module and             */
+/* ocrt_function are one-field wrappers around driver handles, so     */
+/* ocrt.h stays free of driver types. A CUfunction belongs to the      */
+/* module it was looked up in and dies with cuModuleUnload (driver    */
+/* contract — we do not track that; the caller must not use a          */
+/* function after unloading its module).                               */
+/* ------------------------------------------------------------------ */
+
+struct ocrt_module_st   { ocrt_cumodule drv; };
+struct ocrt_function_st { ocrt_cufunc   drv; };
+
+ocrt_result ocrtModuleLoad(ocrt_module *module, const char *fname)
+{
+    ocrt_result need = require_init();
+    struct ocrt_module_st *m;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (module == NULL || fname == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *module = NULL; /* on failure the caller sees NULL, never a half-handle */
+
+    m = (struct ocrt_module_st *)malloc(sizeof(*m));
+    if (m == NULL) return OCRT_ERROR_OUT_OF_MEMORY;
+
+    /* image format / device compatibility is the driver's call
+     * (observe, don't editorialize — differential principle) */
+    ocrt_curesult r = g.drv.cuModuleLoad(&m->drv, fname);
+    if (r != OCRT_CU_SUCCESS) {
+        free(m);
+        return r;
+    }
+    *module = m;
+    return OCRT_SUCCESS;
+}
+
+ocrt_result ocrtModuleLoadData(ocrt_module *module, const void *image)
+{
+    ocrt_result need = require_init();
+    struct ocrt_module_st *m;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (module == NULL || image == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *module = NULL;
+
+    m = (struct ocrt_module_st *)malloc(sizeof(*m));
+    if (m == NULL) return OCRT_ERROR_OUT_OF_MEMORY;
+
+    /* NOTE: the driver may reference `image` beyond this call for lazily
+     * loaded kernels — documented contract: caller keeps the buffer
+     * valid and unmodified (ocrt.h). */
+    ocrt_curesult r = g.drv.cuModuleLoadData(&m->drv, image);
+    if (r != OCRT_CU_SUCCESS) {
+        free(m);
+        return r;
+    }
+    *module = m;
+    return OCRT_SUCCESS;
+}
+
+ocrt_result ocrtModuleUnload(ocrt_module module)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (module == NULL) return OCRT_ERROR_INVALID_VALUE;
+
+    ocrt_curesult r = g.drv.cuModuleUnload(module->drv);
+    if (r == OCRT_CU_SUCCESS) free(module);
+    return r;
+}
+
+ocrt_result ocrtGetFunction(ocrt_function *function, ocrt_module module,
+                            const char *name)
+{
+    ocrt_result need = require_init();
+    struct ocrt_function_st *f;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (function == NULL || module == NULL || name == NULL)
+        return OCRT_ERROR_INVALID_VALUE;
+    *function = NULL;
+
+    f = (struct ocrt_function_st *)malloc(sizeof(*f));
+    if (f == NULL) return OCRT_ERROR_OUT_OF_MEMORY;
+
+    /* missing kernel name → driver's NOT_FOUND (500), passed through */
+    ocrt_curesult r = g.drv.cuModuleGetFunction(&f->drv, module->drv, name);
+    if (r != OCRT_CU_SUCCESS) {
+        free(f);
+        return r;
+    }
+    *function = f;
+    return OCRT_SUCCESS;
+}
+
+ocrt_result ocrtLaunchKernel(ocrt_function function,
+                             unsigned int grid_x, unsigned int grid_y,
+                             unsigned int grid_z,
+                             unsigned int block_x, unsigned int block_y,
+                             unsigned int block_z,
+                             unsigned int shared_mem_bytes,
+                             ocrt_stream stream,
+                             void **kernel_params, void **extra)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+
+    /* NULL function/event handles pass through to the driver (it reports
+     * them per its own contract) — the wrapper only guards its own
+     * dereference. stream == NULL → legacy NULL stream (driver semantics). */
+    return g.drv.cuLaunchKernel(function != NULL ? function->drv : NULL,
+                                grid_x, grid_y, grid_z,
+                                block_x, block_y, block_z,
+                                shared_mem_bytes,
+                                (stream != NULL) ? stream->drv : NULL,
+                                kernel_params, extra);
+}
+
+ocrt_result ocrtStreamWaitEvent(ocrt_stream stream, ocrt_event event,
+                                unsigned int flags)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+
+    /* stream may be NULL (legacy stream). event NULL / unrecorded →
+     * driver's call (observe, don't editorialize). */
+    return g.drv.cuStreamWaitEvent((stream != NULL) ? stream->drv : NULL,
+                                   (event != NULL) ? event->drv : NULL,
+                                   flags);
+}
+
+/* ------------------------------------------------------------------ */
 /* introspection                                                       */
 /* ------------------------------------------------------------------ */
 

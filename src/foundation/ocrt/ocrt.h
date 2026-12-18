@@ -1,8 +1,9 @@
 /*
  * ocrt.h — OpenCuda foundation runtime ("ocrt"): minimal independent
- *          memory + streams/events service built purely on the NVIDIA
- *          driver API. (SA-0154 / T-foundation-rt-mem + SA-0155 /
- *          T-foundation-rt-stream spikes)
+ *          memory + streams/events + module/launch service built purely
+ *          on the NVIDIA driver API. (SA-0154 / T-foundation-rt-mem +
+ *          SA-0155 / T-foundation-rt-stream + SA-0156 /
+ *          T-foundation-rt-launch spikes)
  *
  * Design rules (AGENTS.md v2):
  *   - Own API names (ocrt*), internal design free; the compatibility layer
@@ -163,6 +164,81 @@ ocrt_result ocrtMemcpyAsync(void *dst, const void *src, size_t bytes,
                             ocrt_memcpy_kind kind, ocrt_stream stream);
 ocrt_result ocrtMemsetAsync(void *devPtr, unsigned char value, size_t bytes,
                             ocrt_stream stream);
+
+/* ---- module / function service (SA-0156) ------------------------------
+ * An ocrt_module wraps a kernel image loaded into the current (primary)
+ * context; an ocrt_function is a kernel entry point inside a module.
+ * Both are one-field wrappers, same design rationale as ocrt_stream /
+ * ocrt_event (streams-events doc §2.1).
+ * Semantics per the public driver spec (cuModuleLoad & co.):
+ *   ocrtModuleLoad     — load a kernel image from a file. Accepted image
+ *                        formats (driver contract): cubin, PTX text, or
+ *                        fatbin (as produced by nvcc). The image must
+ *                        contain code for the current device, or the
+ *                        driver rejects the load (pass-through codes
+ *                        observed: INVALID_IMAGE 200 / NO_BINARY_FOR_GPU
+ *                        209 / FILE_NOT_FOUND 301). PTX images are JIT-
+ *                        compiled by the driver for the current device.
+ *   ocrtModuleLoadData — same, from a memory image (cubin bytes, or
+ *                        NUL-terminated PTX text). The caller keeps
+ *                        ownership of the buffer; it must stay valid and
+ *                        unmodified for the duration of the call.
+ *   ocrtModuleUnload   — unload a module. Functions obtained from it
+ *                        become invalid (same UB contract as the driver:
+ *                        use-after-unload is undefined).
+ *   ocrtGetFunction    — look up a kernel by name (kernels compiled with
+ *                        C linkage keep their plain names); missing name →
+ *                        OCRT_ERROR_NOT_FOUND (500, driver pass-through).
+ */
+typedef struct ocrt_module_st *ocrt_module;
+typedef struct ocrt_function_st *ocrt_function;
+
+#define OCRT_ERROR_INVALID_IMAGE      200  /* pass-through (driver value) */
+#define OCRT_ERROR_NOT_FOUND          500  /* pass-through (driver value) */
+
+ocrt_result ocrtModuleLoad(ocrt_module *module, const char *fname);
+ocrt_result ocrtModuleLoadData(ocrt_module *module, const void *image);
+ocrt_result ocrtModuleUnload(ocrt_module module);
+ocrt_result ocrtGetFunction(ocrt_function *function, ocrt_module module,
+                            const char *name);
+
+/* ---- kernel launch service (SA-0156) ----------------------------------
+ * Queue a kernel on `stream` (NULL = legacy NULL stream) with the given
+ * grid/block configuration and return WITHOUT waiting — launches are
+ * asynchronous; completion is observed via ocrtStreamSynchronize /
+ * ocrtStreamQuery / ocrtEvent*, exactly like the stream-ordered memory
+ * ops above. Kernel arguments go either in
+ *   kernel_params — array of pointers, one per kernel argument, each
+ *                   pointing at the argument VALUE (host-side copies);
+ * or
+ *   extra         — CU_LAUNCH_PARAM_* terminated option list
+ *                   (buffer-pointer form).
+ * Exactly one of kernel_params / extra must be non-NULL; the driver
+ * rejects the both-set case (public contract, passed through — not
+ * pre-checked here). A zero grid/block dimension is likewise rejected by
+ * the driver (observed: INVALID_VALUE), not pre-checked.
+ */
+ocrt_result ocrtLaunchKernel(ocrt_function function,
+                             unsigned int grid_x, unsigned int grid_y,
+                             unsigned int grid_z,
+                             unsigned int block_x, unsigned int block_y,
+                             unsigned int block_z,
+                             unsigned int shared_mem_bytes,
+                             ocrt_stream stream,
+                             void **kernel_params, void **extra);
+
+/* ---- stream wait (SA-0156; closes streams-events OQ-11) ---------------
+ * Make all FUTURE work submitted to `stream` wait for all work captured
+ * in `event` (device-side cross-stream dependency; frameworks lean on
+ * this heavily). Per the public driver spec the event must have been
+ * recorded first; a NULL event is rejected by the driver. `stream` may
+ * be NULL (legacy stream). flags: OCRT_EVENT_WAIT_DEFAULT(0) for normal
+ * use; other flag values pass through to the driver.
+ */
+#define OCRT_EVENT_WAIT_DEFAULT  0u
+
+ocrt_result ocrtStreamWaitEvent(ocrt_stream stream, ocrt_event event,
+                                unsigned int flags);
 
 /* ---- introspection --------------------------------------------------- */
 ocrt_result ocrtDeviceName(char *buf, int bufLen);

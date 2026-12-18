@@ -3,6 +3,10 @@
 > **SA-0154 / T-foundation-rt-mem spike**：独立基座第一单。验证核心前提——
 > 能否纯靠 NVIDIA **驱动 API**（`libcuda.so.1`，公开接口，dlopen/dlsym 接入）
 > 独立提供 runtime 内存服务，不碰官方用户态库、不转发。
+> **SA-0155 / T-foundation-rt-stream**：第二单 streams/events（WORKS）。
+> **SA-0156 / T-foundation-rt-launch**：第三单 module/launch（WORKS）——
+> 自有最小 kernel（nvcc 编译 CUBIN/PTX）经 ocrtModule*/ocrtLaunchKernel 在
+> ocrt 流上跑通 + 官方双通道差分 0 mismatch（跨 API launch 逐位相等）。
 
 ## 红线遵守（AGENTS.md §2 / §9 决议 3）
 
@@ -19,12 +23,20 @@
 ocrt/
   ocrt_driver.h/.c   驱动 API 最小函数表 + dlopen/dlsym 加载器（唯一碰 dl 的层）
   ocrt.h/.c          ocrt 服务（自有 API 名）：内存（SA-0154）+ streams/events/
-                     流序异步内存（SA-0155：ocrtStream*/ocrtEvent*/ocrtMemcpyAsync）
+                     流序异步内存（SA-0155）+ module/launch/streamWaitEvent
+                     （SA-0156：ocrtModule*/ocrtGetFunction/ocrtLaunchKernel）
 tests/
+  kernels/
+    ocrt_ml_kernels.cu  SA-0156 自有最小 kernel 源（净室；nvcc 现场编译成
+                        CUBIN/PTX，镜像出仓库到 $HOME/ocrt-spike-build）
   ocrt_selftest.c    GPU 真跑证明：分配→H2D 图案→D2H→校验→释放（+边界/生命周期）
   ocrt_se_selftest.c SA-0155：流序 async 往返 + 流内序 + event record/sync/elapsed
+  ocrt_ml_selftest.c SA-0156：module 三形态加载 + launch→D2H 校验 +
+                     streamWaitEvent 跨流序 + 生命周期（argv: cubin [ptx]）
   ocrt_diff_probe.c  差分探针（⚠ 测试专用观察器，唯一允许链 cudart 处）
   ocrt_se_diff_probe.c SA-0155 差分探针（同上，streams/events 轴）
+  ocrt_ml_diff_probe.cu SA-0156 差分探针（nvcc 编译：官方 cudaLaunchKernel
+                        参考 kernel + dlopen libcuda 观察官方 driver 直连）
   build_and_run.sh   独立构建（+可选 --run），产物出仓库
 ```
 

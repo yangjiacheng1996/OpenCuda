@@ -10,8 +10,9 @@
  *   At runtime the one allowed NVIDIA dependency — the driver itself,
  *   libcuda.so.1 (public documented interface) — is loaded via dlopen/dlsym.
  *
- * Spike scope: memory family (SA-0154) + streams/events family (SA-0155).
- * The production table grows per family (module / launch next), see the
+ * Spike scope: memory family (SA-0154) + streams/events family (SA-0155)
+ * + module/launch family (SA-0156).
+ * The production table grows per family, see the
  * design sketch in docs/understanding/runtime/foundation.md (appendix A).
  */
 #ifndef OCRT_DRIVER_H
@@ -30,6 +31,8 @@ typedef struct ocrt_cucontext_st *ocrt_cucontext; /* CUcontext (opaque)  */
 typedef unsigned long long ocrt_cudeviceptr;      /* CUdeviceptr (u64)   */
 typedef struct ocrt_custream_st *ocrt_custream;   /* CUstream (opaque)   */
 typedef struct ocrt_cuevent_st  *ocrt_cuevent;    /* CUevent  (opaque)   */
+typedef struct ocrt_cumod_st    *ocrt_cumodule;   /* CUmodule  (opaque)  */
+typedef struct ocrt_cufunc_st   *ocrt_cufunc;     /* CUfunction (opaque) */
 
 /* Public result codes used by this spike (values per public cuda.h). */
 #define OCRT_CU_SUCCESS              0
@@ -39,6 +42,12 @@ typedef struct ocrt_cuevent_st  *ocrt_cuevent;    /* CUevent  (opaque)   */
 #define OCRT_CU_ERROR_DEINITIALIZED  4
 #define OCRT_CU_ERROR_INVALID_HANDLE 400  /* SA-0155: bogus/destroyed handle */
 #define OCRT_CU_ERROR_NOT_READY      600  /* SA-0155: cuStreamQuery/cuEventQuery */
+/* SA-0156: module / launch pass-through codes (values per public cuda.h). */
+#define OCRT_CU_ERROR_INVALID_IMAGE      200 /* bad module image            */
+#define OCRT_CU_ERROR_INVALID_CONTEXT    201
+#define OCRT_CU_ERROR_NO_BINARY_FOR_GPU  209 /* image lacks code for device */
+#define OCRT_CU_ERROR_FILE_NOT_FOUND     301 /* cuModuleLoad: missing file  */
+#define OCRT_CU_ERROR_NOT_FOUND          500 /* cuModuleGetFunction: no such kernel */
 
 /* ---- function pointer types (signatures per public cuda.h) ---- */
 typedef ocrt_curesult (*ocrt_fn_cuInit)(unsigned int Flags);
@@ -94,6 +103,34 @@ typedef ocrt_curesult (*ocrt_fn_cuMemcpyDtoHAsync_v2)(void *dstHost, ocrt_cudevi
 typedef ocrt_curesult (*ocrt_fn_cuMemcpyDtoDAsync_v2)(ocrt_cudeviceptr dstDevice, ocrt_cudeviceptr srcDevice, size_t ByteCount, ocrt_custream hStream);
 typedef ocrt_curesult (*ocrt_fn_cuMemsetD8Async)(ocrt_cudeviceptr dstDevice, unsigned char uc, size_t N, ocrt_custream hStream);
 
+/* ---- modules / launch / stream-wait (SA-0156) ----
+ * Signatures transcribed from public cuda.h (CUDA 13.0):
+ *   cuModuleLoad          7329 — file image: cubin | PTX text | fatbin
+ *   cuModuleLoadData      7365 — memory image: cubin bytes | NUL-terminated PTX
+ *   cuModuleUnload        7476
+ *   cuModuleGetFunction   7532 — NO _v2 variant exists (nm -D verified:
+ *       only the base name is exported); missing kernel name →
+ *       CUDA_ERROR_NOT_FOUND (500) per public doc.
+ *   cuLaunchKernel       17537 — base name is current (nm -D: base + _ptsz
+ *       only; the public header aliases the base name via
+ *       __CUDA_API_PTSZ). We bind the BASE name; the _ptsz variant belongs
+ *       to per-thread-default-stream builds, out of scope (streams-events
+ *       doc OQ-13). Both kernel_params and extra non-NULL → INVALID_VALUE
+ *       (public doc; passed through, not pre-checked).
+ *   cuStreamWaitEvent    15268 — base name current (nm -D: base + _ptsz);
+ *       makes future work on hStream wait for the work captured in hEvent.
+ */
+typedef ocrt_curesult (*ocrt_fn_cuModuleLoad)(ocrt_cumodule *module, const char *fname);
+typedef ocrt_curesult (*ocrt_fn_cuModuleLoadData)(ocrt_cumodule *module, const void *image);
+typedef ocrt_curesult (*ocrt_fn_cuModuleUnload)(ocrt_cumodule hmod);
+typedef ocrt_curesult (*ocrt_fn_cuModuleGetFunction)(ocrt_cufunc *hfunc, ocrt_cumodule hmod, const char *name);
+typedef ocrt_curesult (*ocrt_fn_cuLaunchKernel)(ocrt_cufunc f,
+    unsigned int gridDimX, unsigned int gridDimY, unsigned int gridDimZ,
+    unsigned int blockDimX, unsigned int blockDimY, unsigned int blockDimZ,
+    unsigned int sharedMemBytes, ocrt_custream hStream,
+    void **kernelParams, void **extra);
+typedef ocrt_curesult (*ocrt_fn_cuStreamWaitEvent)(ocrt_custream hStream, ocrt_cuevent hEvent, unsigned int Flags);
+
 /* ---- resolved driver function table ---- */
 typedef struct ocrt_driver_api {
     ocrt_fn_cuInit                     cuInit;
@@ -128,6 +165,16 @@ typedef struct ocrt_driver_api {
     ocrt_fn_cuMemcpyDtoHAsync_v2       cuMemcpyDtoHAsync_v2;
     ocrt_fn_cuMemcpyDtoDAsync_v2       cuMemcpyDtoDAsync_v2;
     ocrt_fn_cuMemsetD8Async            cuMemsetD8Async; /* no _v2 variant exists */
+    /* SA-0156: modules / launch / stream-wait — all six bind by BASE name
+     * (nm -D on CUDA 13: no _v2 exports exist for any of them;
+     * cuLaunchKernel / cuStreamWaitEvent also export _ptsz variants which
+     * we deliberately leave unbound — PTDS out of scope). */
+    ocrt_fn_cuModuleLoad               cuModuleLoad;
+    ocrt_fn_cuModuleLoadData           cuModuleLoadData;
+    ocrt_fn_cuModuleUnload             cuModuleUnload;
+    ocrt_fn_cuModuleGetFunction        cuModuleGetFunction; /* no _v2 exists */
+    ocrt_fn_cuLaunchKernel             cuLaunchKernel;
+    ocrt_fn_cuStreamWaitEvent          cuStreamWaitEvent;
 } ocrt_driver_api;
 
 /*
