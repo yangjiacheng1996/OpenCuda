@@ -49,6 +49,13 @@ typedef struct ocrt_cufunc_st   *ocrt_cufunc;     /* CUfunction (opaque) */
 #define OCRT_CU_ERROR_FILE_NOT_FOUND     301 /* cuModuleLoad: missing file  */
 #define OCRT_CU_ERROR_NOT_FOUND          500 /* cuModuleGetFunction: no such kernel */
 
+/* SA-0157: pointer-introspection constants for cudaMemcpyDefault direction
+ * inference (values per public cuda.h: CUpointer_attribute 900-912,
+ * CUmemorytype 1110-1115). */
+#define OCRT_CU_POINTER_ATTRIBUTE_MEMORY_TYPE 2
+#define OCRT_CU_MEMORYTYPE_HOST    1  /* 0x01 */
+#define OCRT_CU_MEMORYTYPE_DEVICE  2  /* 0x02 */
+
 /* ---- function pointer types (signatures per public cuda.h) ---- */
 typedef ocrt_curesult (*ocrt_fn_cuInit)(unsigned int Flags);
 typedef ocrt_curesult (*ocrt_fn_cuDriverGetVersion)(int *driverVersion);
@@ -131,6 +138,14 @@ typedef ocrt_curesult (*ocrt_fn_cuLaunchKernel)(ocrt_cufunc f,
     void **kernelParams, void **extra);
 typedef ocrt_curesult (*ocrt_fn_cuStreamWaitEvent)(ocrt_custream hStream, ocrt_cuevent hEvent, unsigned int Flags);
 
+/* ---- pointer introspection (SA-0157) ----
+ * cuPointerGetAttribute — base name is current (nm -D on CUDA 13: only the
+ * base name is exported; no _v2). Signature per public cuda.h:14357.
+ * Used by the compat layer's cudaMemcpyDefault direction inference
+ * (ocrtMemcpyDefault / ocrtMemcpyAsyncDefault below). */
+typedef ocrt_curesult (*ocrt_fn_cuPointerGetAttribute)(void *data,
+    int attribute, ocrt_cudeviceptr ptr);
+
 /* ---- resolved driver function table ---- */
 typedef struct ocrt_driver_api {
     ocrt_fn_cuInit                     cuInit;
@@ -175,6 +190,9 @@ typedef struct ocrt_driver_api {
     ocrt_fn_cuModuleGetFunction        cuModuleGetFunction; /* no _v2 exists */
     ocrt_fn_cuLaunchKernel             cuLaunchKernel;
     ocrt_fn_cuStreamWaitEvent          cuStreamWaitEvent;
+    /* SA-0157: pointer introspection (cudaMemcpyDefault inference) —
+     * base name is current (nm -D verified, no _v2 export). */
+    ocrt_fn_cuPointerGetAttribute      cuPointerGetAttribute;
 } ocrt_driver_api;
 
 /*

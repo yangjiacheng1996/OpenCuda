@@ -240,6 +240,44 @@ ocrt_result ocrtLaunchKernel(ocrt_function function,
 ocrt_result ocrtStreamWaitEvent(ocrt_stream stream, ocrt_event event,
                                 unsigned int flags);
 
+/* ---- SA-0157 additions: compat-layer support services -----------------
+ * These exist so the compatibility layer (src/foundation/compat/) can
+ * expose the official cudaMemcpy / cudaMemcpyAsync semantics faithfully.
+ * Pure additions — no existing ocrt function changed behavior.
+ *
+ * ocrtMemcpyDefault / ocrtMemcpyAsyncDefault — copy whose direction is
+ * INFERRED from the pointers (the official cudaMemcpyDefault semantics,
+ * public doc: "direction of the transfer is inferred from the pointer
+ * values"). Inference uses cuPointerGetAttribute(MEMORY_TYPE):
+ *   src host    + dst device   → HtoD
+ *   src device  + dst host     → DtoH
+ *   src device  + dst device   → DtoD
+ *   src host    + dst host     → host-side memcpy (HtoH semantics)
+ * Anything else (array/unified memory, pointers the driver does not
+ * recognize, or a driver query failure) → the driver's own code passes
+ * through, or OCRT_ERROR_INVALID_VALUE when the pair is recognized but
+ * not copyable by this service (v1 scope: linear UVA memory only).
+ *
+ * ocrtStreamBorrow / ocrtStreamRelease — bridge for FOREIGN stream
+ * handles (e.g. a CUstream created by the official runtime; see
+ * docs/understanding/compat/mem.md OQ-9: cudaStream_t and CUstream are
+ * the same handle type). Borrow wraps a caller-owned driver handle in an
+ * ocrt_stream WITHOUT taking ownership:
+ *   - the wrapper must NOT be passed to ocrtStreamDestroy (that would
+ *     destroy a handle this layer does not own — contract violation,
+ *     undefined);
+ *   - pair every successful Borrow with exactly one Release;
+ *   - Release frees the wrapper only; the underlying driver handle is
+ *     untouched (its owner destroys it).
+ * stream == NULL still means the legacy NULL stream everywhere and needs
+ * no borrowing.
+ */
+ocrt_result ocrtMemcpyDefault(void *dst, const void *src, size_t bytes);
+ocrt_result ocrtMemcpyAsyncDefault(void *dst, const void *src, size_t bytes,
+                                   ocrt_stream stream);
+ocrt_result ocrtStreamBorrow(ocrt_stream *stream, void *driver_handle);
+void ocrtStreamRelease(ocrt_stream stream);
+
 /* ---- introspection --------------------------------------------------- */
 ocrt_result ocrtDeviceName(char *buf, int bufLen);
 const char *ocrtErrorString(ocrt_result r);

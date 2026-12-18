@@ -491,6 +491,127 @@ ocrt_result ocrtStreamWaitEvent(ocrt_stream stream, ocrt_event event,
 }
 
 /* ------------------------------------------------------------------ */
+/* SA-0157 additions: compat-layer support services                   */
+/* (pure additions — nothing above changed behavior)                  */
+/* ------------------------------------------------------------------ */
+
+/* Classify a pointer for Default-direction inference (SA-0157 OQ-13).
+ *
+ * Data (OQ-13 experiment, 2026-12-18): cuPointerGetAttribute(MEMORY_TYPE)
+ * REJECTS plain unregistered host pointers (→ INVALID_VALUE 1), while it
+ * recognizes driver-side allocations (device memory → DEVICE 2; pinned /
+ * registered host → HOST 1). The official runtime's cudaMemcpyDefault
+ * nevertheless accepts plain host pointers (SA-0157 compat probe P9:
+ * official Default H2D/D2H with stack buffers → success). Inference must
+ * therefore treat a REJECTED query as "not a known device pointer" =
+ * host. Consequence: a pair of garbage pointers classifies as HtoH and
+ * memcpys (would fault on truly invalid addresses) — the official API
+ * documents mismatched-direction pairs as undefined behavior anyway
+ * (cuda_runtime_api.h:5926-5929), so the contract is mirrored, not
+ * exceeded. Array/unified (managed) pointers classify as non-device;
+ * they cannot arise from the compat memory family (no such allocation
+ * entry points exist in v1) — recorded as a v1 scope limit.
+ *
+ * Returns 0 with *is_device set, or a driver error code to propagate. */
+static int ocrt_classify_for_default(ocrt_cudeviceptr ptr, int *is_device)
+{
+    int type = 0;
+    ocrt_curesult r = g.drv.cuPointerGetAttribute(&type,
+                            OCRT_CU_POINTER_ATTRIBUTE_MEMORY_TYPE, ptr);
+    if (r == OCRT_CU_SUCCESS) {
+        *is_device = (type == OCRT_CU_MEMORYTYPE_DEVICE);
+        return OCRT_CU_SUCCESS;
+    }
+    if (r == OCRT_CU_ERROR_INVALID_VALUE) {
+        *is_device = 0; /* plain host memory (or garbage) — see above */
+        return OCRT_CU_SUCCESS;
+    }
+    return r;
+}
+
+/* Infer copy direction from pointer memory types and dispatch. */
+static ocrt_result ocrtMemcpyDefaultImpl(void *dst, const void *src,
+                                         size_t bytes, int async,
+                                         ocrt_custream h)
+{
+    int src_dev = 0, dst_dev = 0;
+    ocrt_curesult r;
+
+    r = ocrt_classify_for_default((ocrt_cudeviceptr)(uintptr_t)src, &src_dev);
+    if (r != OCRT_CU_SUCCESS) return r;
+    r = ocrt_classify_for_default((ocrt_cudeviceptr)(uintptr_t)dst, &dst_dev);
+    if (r != OCRT_CU_SUCCESS) return r;
+
+    if (dst_dev && !src_dev) {
+        if (async)
+            return g.drv.cuMemcpyHtoDAsync_v2((ocrt_cudeviceptr)(uintptr_t)dst,
+                                              src, bytes, h);
+        return g.drv.cuMemcpyHtoD_v2((ocrt_cudeviceptr)(uintptr_t)dst, src,
+                                     bytes);
+    }
+    if (!dst_dev && src_dev) {
+        if (async)
+            return g.drv.cuMemcpyDtoHAsync_v2(dst,
+                                              (ocrt_cudeviceptr)(uintptr_t)src,
+                                              bytes, h);
+        return g.drv.cuMemcpyDtoH_v2(dst, (ocrt_cudeviceptr)(uintptr_t)src,
+                                     bytes);
+    }
+    if (dst_dev && src_dev) {
+        if (async)
+            return g.drv.cuMemcpyDtoDAsync_v2((ocrt_cudeviceptr)(uintptr_t)dst,
+                                              (ocrt_cudeviceptr)(uintptr_t)src,
+                                              bytes, h);
+        return g.drv.cuMemcpyDtoD_v2((ocrt_cudeviceptr)(uintptr_t)dst,
+                                     (ocrt_cudeviceptr)(uintptr_t)src, bytes);
+    }
+    /* both sides non-device → host-side copy (HtoH semantics; no driver
+     * involvement — same choice the official runtime makes for plain
+     * host pairs, verified by the SA-0157 probe). */
+    memcpy(dst, src, bytes);
+    return OCRT_SUCCESS;
+}
+
+ocrt_result ocrtMemcpyDefault(void *dst, const void *src, size_t bytes)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return ocrtMemcpyDefaultImpl(dst, src, bytes, 0, NULL);
+}
+
+ocrt_result ocrtMemcpyAsyncDefault(void *dst, const void *src, size_t bytes,
+                                   ocrt_stream stream)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return ocrtMemcpyDefaultImpl(dst, src, bytes, 1,
+                                 (stream != NULL) ? stream->drv : NULL);
+}
+
+ocrt_result ocrtStreamBorrow(ocrt_stream *stream, void *driver_handle)
+{
+    struct ocrt_stream_st *s;
+
+    if (stream == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *stream = NULL; /* on failure the caller sees NULL, never a half-handle */
+
+    s = (struct ocrt_stream_st *)malloc(sizeof(*s));
+    if (s == NULL) return OCRT_ERROR_OUT_OF_MEMORY;
+
+    /* No driver call: the handle belongs to its creator (contract in
+     * ocrt.h — wrapper must not be destroyed through ocrtStreamDestroy). */
+    s->drv = (ocrt_custream)driver_handle;
+    *stream = s;
+    return OCRT_SUCCESS;
+}
+
+void ocrtStreamRelease(ocrt_stream stream)
+{
+    /* frees the Borrow wrapper only — never touches the driver handle */
+    free(stream);
+}
+
+/* ------------------------------------------------------------------ */
 /* introspection                                                       */
 /* ------------------------------------------------------------------ */
 

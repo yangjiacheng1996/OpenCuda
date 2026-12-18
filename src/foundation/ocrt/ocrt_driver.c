@@ -98,6 +98,9 @@ static int resolve_table(void *handle, ocrt_driver_api *api,
     if (resolve_one(handle, "cuModuleGetFunction", (void **)&api->cuModuleGetFunction, missing)) return -1;
     if (resolve_one(handle, "cuLaunchKernel", (void **)&api->cuLaunchKernel, missing)) return -1;
     if (resolve_one(handle, "cuStreamWaitEvent", (void **)&api->cuStreamWaitEvent, missing)) return -1;
+    /* SA-0157: pointer introspection for cudaMemcpyDefault inference.
+     * nm -D verified (CUDA 13): base name only, no _v2 export. */
+    if (resolve_one(handle, "cuPointerGetAttribute", (void **)&api->cuPointerGetAttribute, missing)) return -1;
     return 0;
 }
 
