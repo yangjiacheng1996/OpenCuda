@@ -1,0 +1,109 @@
+/*
+ * ocrt_driver.c — driver loader: dlopen("libcuda.so.1") + dlsym table.
+ *
+ * This is the *only* place in the foundation that touches the dynamic
+ * loader. Everything above this layer sees plain function pointers and
+ * never learns whether the driver came from dlopen or elsewhere.
+ *
+ * Clean-room: only publicly documented driver entry points are resolved
+ * (AGENTS.md §1: the driver API is the sole NVIDIA dependency).
+ */
+#include "ocrt_driver.h"
+
+#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Candidate driver locations, tried in order when so_path is NULL.
+ * "libcuda.so.1" first: on a healthy system ld.so finds it via the normal
+ * search path (WSL: /usr/lib/wsl/lib is in ldconfig). The absolute
+ * fallbacks cover containers / unusual layouts. */
+static const char *const kCandidatePaths[] = {
+    "libcuda.so.1",
+    "/usr/lib/wsl/lib/libcuda.so.1",
+    "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
+    "/usr/lib64/libcuda.so.1",
+};
+
+#define kMaxCandidates (sizeof(kCandidatePaths) / sizeof(kCandidatePaths[0]))
+
+/* Resolve one symbol; on failure record its name and return -1. */
+static int resolve_one(void *handle, const char *name, void **out,
+                       const char **missing)
+{
+    void *p = dlsym(handle, name);
+    if (p == NULL) {
+        *missing = name;
+        return -1;
+    }
+    *out = p;
+    return 0;
+}
+
+static int resolve_table(void *handle, ocrt_driver_api *api,
+                         const char **missing)
+{
+    if (resolve_one(handle, "cuInit", (void **)&api->cuInit, missing)) return -1;
+    if (resolve_one(handle, "cuDriverGetVersion", (void **)&api->cuDriverGetVersion, missing)) return -1;
+    if (resolve_one(handle, "cuDeviceGetCount", (void **)&api->cuDeviceGetCount, missing)) return -1;
+    if (resolve_one(handle, "cuDeviceGetName", (void **)&api->cuDeviceGetName, missing)) return -1;
+    if (resolve_one(handle, "cuDeviceGet", (void **)&api->cuDeviceGet, missing)) return -1;
+    if (resolve_one(handle, "cuDeviceTotalMem_v2", (void **)&api->cuDeviceTotalMem_v2, missing)) return -1;
+    if (resolve_one(handle, "cuDevicePrimaryCtxRetain", (void **)&api->cuDevicePrimaryCtxRetain, missing)) return -1;
+    /* CUDA 12+: the base name maps to _v2 (public cuda.h alias); bind the
+     * versioned symbol explicitly so we are immune to base-name changes. */
+    if (resolve_one(handle, "cuDevicePrimaryCtxRelease_v2", (void **)&api->cuDevicePrimaryCtxRelease, missing)) return -1;
+    if (resolve_one(handle, "cuCtxSetCurrent", (void **)&api->cuCtxSetCurrent, missing)) return -1;
+    if (resolve_one(handle, "cuMemAlloc_v2", (void **)&api->cuMemAlloc_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemFree_v2", (void **)&api->cuMemFree_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemcpyHtoD_v2", (void **)&api->cuMemcpyHtoD_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemcpyDtoH_v2", (void **)&api->cuMemcpyDtoH_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemcpyDtoD_v2", (void **)&api->cuMemcpyDtoD_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemsetD8_v2", (void **)&api->cuMemsetD8_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemGetInfo_v2", (void **)&api->cuMemGetInfo_v2, missing)) return -1;
+    if (resolve_one(handle, "cuGetErrorString", (void **)&api->cuGetErrorString, missing)) return -1;
+    return 0;
+}
+
+int ocrt_driver_load(ocrt_driver_api *api, const char *so_path,
+                     char *err_buf, size_t err_buf_len)
+{
+    const char *paths[1 + kMaxCandidates];
+    size_t n_paths = 0;
+    const char *missing = NULL;
+    char last_err[256];
+
+    last_err[0] = '\0';
+    if (api == NULL || err_buf == NULL || err_buf_len == 0) {
+        snprintf(err_buf, err_buf_len, "ocrt_driver_load: bad arguments");
+        return -1;
+    }
+    if (so_path != NULL) {
+        paths[n_paths++] = so_path;
+    }
+    for (size_t i = 0; i < kMaxCandidates; i++) {
+        paths[n_paths++] = kCandidatePaths[i];
+    }
+
+    for (size_t i = 0; i < n_paths; i++) {
+        void *handle = dlopen(paths[i], RTLD_LAZY | RTLD_LOCAL);
+        if (handle == NULL) {
+            const char *e = dlerror();
+            snprintf(last_err, sizeof(last_err), "dlopen(%s) failed: %s",
+                     paths[i], e != NULL ? e : "unknown");
+            continue;
+        }
+        missing = NULL;
+        if (resolve_table(handle, api, &missing) == 0) {
+            return 0; /* success */
+        }
+        snprintf(last_err, sizeof(last_err),
+                 "dlopen(%s) ok but symbol missing: %s", paths[i],
+                 missing != NULL ? missing : "?");
+        dlclose(handle);
+    }
+
+    snprintf(err_buf, err_buf_len, "ocrt: cannot load NVIDIA driver — %s",
+             last_err[0] != '\0' ? last_err : "no candidate path tried");
+    return -1;
+}

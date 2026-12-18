@@ -1,0 +1,43 @@
+# src/foundation — OpenCuda 独立基座（绿地）
+
+> **SA-0154 / T-foundation-rt-mem spike**：独立基座第一单。验证核心前提——
+> 能否纯靠 NVIDIA **驱动 API**（`libcuda.so.1`，公开接口，dlopen/dlsym 接入）
+> 独立提供 runtime 内存服务，不碰官方用户态库、不转发。
+
+## 红线遵守（AGENTS.md §2 / §9 决议 3）
+
+- ❌ 不引用/不复用 `src/forward/`，无 `OPENCUDA_FORWARD_*`；
+- ❌ 不链接官方用户态库（libcudart/cublas/cudnn）——`ocrt/` 目录零引用
+  （`build_and_run.sh` 内置 grep 红线自检）；
+- ❌ 不反编译/不提取官方二进制；只用公开驱动 API 规格（公开 `cuda.h` 文档语义）；
+- ✅ 唯一 NVIDIA 依赖 = 驱动 `libcuda.so.1`（运行时 dlopen，公开正道）；
+- ✅ 不进主构建（独立编译，产物在 WSL `$HOME/ocrt-spike-build`）。
+
+## 目录
+
+```
+ocrt/
+  ocrt_driver.h/.c   驱动 API 最小函数表 + dlopen/dlsym 加载器（唯一碰 dl 的层）
+  ocrt.h/.c          ocrt 内存服务（自有 API 名：ocrtMalloc/Free/Memcpy/Memset/...）
+tests/
+  ocrt_selftest.c    GPU 真跑证明：分配→H2D 图案→D2H→校验→释放（+边界/生命周期）
+  ocrt_diff_probe.c  差分探针（⚠ 测试专用观察器，唯一允许链 cudart 处）
+  build_and_run.sh   独立构建（+可选 --run），产物出仓库
+```
+
+## 构建与运行（WSL Ubuntu）
+
+```bash
+bash src/foundation/tests/build_and_run.sh          # 只构建
+bash src/foundation/tests/build_and_run.sh --run    # 构建 + GPU 跑（先 nvidia-smi 确认空闲）
+```
+
+## 核心设计一句话
+
+官方 runtime API 行为上 = 「当前上下文内的设备内存管理器」；驱动 API 暴露的
+正是这些机制（`cuMemAlloc_v2` 等）但上下文管理是显式的。独立实现 =
+dlopen 驱动 → `cuInit` + retain **primary context**（官方 runtime 用的同一个
+上下文对象，差分探针 §6 验证了跨 API 指针互通）→ 在其上暴露 ocrt* 名字。
+
+详细黑盒模型 / 差分记录 / 设计草图 / 可行性判定：
+**`docs/understanding/runtime/foundation.md`**。
