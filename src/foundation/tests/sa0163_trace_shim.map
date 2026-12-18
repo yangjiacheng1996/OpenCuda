@@ -1,0 +1,53 @@
+/* SA-0163 trace shim version script (TEST-ONLY).
+ * torch's relocations are VERSIONED (cublasCreate_v2@libcublas.so.13 /
+ * cublasLtMatmul@libcublasLt.so.13 — sa0163_forensic_libs.sh F4), and glibc
+ * does not match a versioned reference against an unversioned definition —
+ * hence the two version nodes below (names = the official sonames, exactly
+ * as readelf -V / nm -D @@ show on the wheel libs). Same discipline as the
+ * product compat builds (libcudart159.map precedent). */
+libcublas.so.13 {
+  global:
+    cublasCreate_v2;
+    cublasDestroy_v2;
+    cublasSetStream_v2;
+    cublasGetStream_v2;
+    cublasSetWorkspace_v2;
+    cublasSetMathMode;
+    cublasGetMathMode;
+    cublasSetPointerMode_v2;
+    cublasGetPointerMode_v2;
+    cublasSetSmCountTarget;
+    cublasGetSmCountTarget;
+    cublasGetVersion_v2;
+    cublasGemmEx;
+    cublasGemmStridedBatchedEx;
+    cublasSgemm_v2;
+    cublasSgemmStridedBatched;
+    cublasSgemmEx;
+  local: *;
+};
+libcublasLt.so.13 {
+  global:
+    cublasLtCreate;
+    cublasLtDestroy;
+    cublasLtGetVersion;
+    cublasLtMatmulDescCreate;
+    cublasLtMatmulDescDestroy;
+    cublasLtMatmulDescSetAttribute;
+    cublasLtMatmulDescGetAttribute;
+    cublasLtMatrixLayoutCreate;
+    cublasLtMatrixLayoutDestroy;
+    cublasLtMatrixLayoutSetAttribute;
+    cublasLtMatrixLayoutGetAttribute;
+    cublasLtMatmulPreferenceCreate;
+    cublasLtMatmulPreferenceDestroy;
+    cublasLtMatmulPreferenceSetAttribute;
+    cublasLtMatmulPreferenceGetAttribute;
+    cublasLtMatmulAlgoInit;
+    cublasLtMatmulAlgoCheck;
+    cublasLtMatmulAlgoConfigSetAttribute;
+    cublasLtMatmulAlgoConfigGetAttribute;
+    cublasLtMatmulAlgoGetHeuristic;
+    cublasLtMatmul;
+  local: *;
+};

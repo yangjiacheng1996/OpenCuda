@@ -1,0 +1,33 @@
+/* SA-0163 compat libcublas version script — cublasLt surface.
+ *
+ * Version node = libcublasLt.so.13 (torch refs cublasLtMatmul@libcublasLt.so.13
+ * — forensics F4). libtorch_cuda DT_NEEDEDs libcublasLt.so.13 (F1), so the
+ * preload pair must provide BOTH sonames for "official cublas family
+ * zero-loaded" (A1). Surface = torch's 16 referenced Lt symbols + the
+ * cheap lifecycle (Create/Destroy/GetVersion/GetAttribute family).
+ */
+libcublasLt.so.13 {
+  global:
+    cublasLtCreate;
+    cublasLtDestroy;
+    cublasLtGetVersion;
+    cublasLtMatmulDescCreate;
+    cublasLtMatmulDescDestroy;
+    cublasLtMatmulDescSetAttribute;
+    cublasLtMatmulDescGetAttribute;
+    cublasLtMatrixLayoutCreate;
+    cublasLtMatrixLayoutDestroy;
+    cublasLtMatrixLayoutSetAttribute;
+    cublasLtMatrixLayoutGetAttribute;
+    cublasLtMatmulPreferenceCreate;
+    cublasLtMatmulPreferenceDestroy;
+    cublasLtMatmulPreferenceSetAttribute;
+    cublasLtMatmulPreferenceGetAttribute;
+    cublasLtMatmulAlgoInit;
+    cublasLtMatmulAlgoCheck;
+    cublasLtMatmulAlgoConfigSetAttribute;
+    cublasLtMatmulAlgoConfigGetAttribute;
+    cublasLtMatmulAlgoGetHeuristic;
+    cublasLtMatmul;
+  local: *;
+};

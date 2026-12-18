@@ -1,0 +1,76 @@
+/* SA-0163 compat libcublas version script — CLASSIC surface.
+ *
+ * Version node name = libcublas.so.13 EXACTLY: torch's relocations are
+ * versioned (cublasCreate_v2@libcublas.so.13 — sa0163_forensic_libs.sh F4)
+ * and glibc does not match a versioned reference against an unversioned
+ * definition (measured in the first trace run — pitfall recorded). Same
+ * discipline as the product libcudart build (libcudart159.map precedent).
+ *
+ * Surface = the Stage-1-traced hot set + cheap lifecycle + the
+ * EXISTENCE-FORCED stub tier (cublas163_stubs.c — RTLD_NOW forces every
+ * libtorch_cuda reference to exist at dlopen; the un-called linalg/trsm/
+ * gemv/dot families return NOT_SUPPORTED loudly — SA-0159 tier model).
+ */
+libcublas.so.13 {
+  global:
+    cublasCreate_v2;
+    cublasDestroy_v2;
+    cublasSetStream_v2;
+    cublasGetStream_v2;
+    cublasSetWorkspace_v2;
+    cublasSetMathMode;
+    cublasGetMathMode;
+    cublasSetPointerMode_v2;
+    cublasGetPointerMode_v2;
+    cublasSetSmCountTarget;
+    cublasGetSmCountTarget;
+    cublasGetVersion_v2;
+    cublasSgemm_v2;
+    cublasSgemmStridedBatched;
+    cublasGemmEx;
+    cublasGemmStridedBatchedEx;
+    cublasSgemmEx;
+    /* ---- existence-forced stub tier (SA-0159 model; NOT_SUPPORTED) ---- */
+    cublasCdotc_v2;
+    cublasCdotu_v2;
+    cublasCgelsBatched;
+    cublasCgemmStridedBatched;
+    cublasCgemm_v2;
+    cublasCgemv_v2;
+    cublasCgeqrfBatched;
+    cublasCgetrfBatched;
+    cublasCgetrsBatched;
+    cublasCtrsmBatched;
+    cublasCtrsm_v2;
+    cublasDdot_v2;
+    cublasDgelsBatched;
+    cublasDgemmStridedBatched;
+    cublasDgemm_v2;
+    cublasDgemv_v2;
+    cublasDgeqrfBatched;
+    cublasDgetrfBatched;
+    cublasDgetrsBatched;
+    cublasDtrsmBatched;
+    cublasDtrsm_v2;
+    cublasDotEx;
+    cublasSdot_v2;
+    cublasSgelsBatched;
+    cublasSgemv_v2;
+    cublasSgeqrfBatched;
+    cublasSgetrfBatched;
+    cublasSgetrsBatched;
+    cublasStrsmBatched;
+    cublasStrsm_v2;
+    cublasZdotc_v2;
+    cublasZdotu_v2;
+    cublasZgelsBatched;
+    cublasZgemmStridedBatched;
+    cublasZgemm_v2;
+    cublasZgemv_v2;
+    cublasZgeqrfBatched;
+    cublasZgetrfBatched;
+    cublasZgetrsBatched;
+    cublasZtrsmBatched;
+    cublasZtrsm_v2;
+  local: *;
+};
