@@ -18,10 +18,13 @@
 ```
 ocrt/
   ocrt_driver.h/.c   驱动 API 最小函数表 + dlopen/dlsym 加载器（唯一碰 dl 的层）
-  ocrt.h/.c          ocrt 内存服务（自有 API 名：ocrtMalloc/Free/Memcpy/Memset/...）
+  ocrt.h/.c          ocrt 服务（自有 API 名）：内存（SA-0154）+ streams/events/
+                     流序异步内存（SA-0155：ocrtStream*/ocrtEvent*/ocrtMemcpyAsync）
 tests/
   ocrt_selftest.c    GPU 真跑证明：分配→H2D 图案→D2H→校验→释放（+边界/生命周期）
+  ocrt_se_selftest.c SA-0155：流序 async 往返 + 流内序 + event record/sync/elapsed
   ocrt_diff_probe.c  差分探针（⚠ 测试专用观察器，唯一允许链 cudart 处）
+  ocrt_se_diff_probe.c SA-0155 差分探针（同上，streams/events 轴）
   build_and_run.sh   独立构建（+可选 --run），产物出仓库
 ```
 

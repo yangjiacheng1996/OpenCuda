@@ -62,6 +62,30 @@ static int resolve_table(void *handle, ocrt_driver_api *api,
     if (resolve_one(handle, "cuMemsetD8_v2", (void **)&api->cuMemsetD8_v2, missing)) return -1;
     if (resolve_one(handle, "cuMemGetInfo_v2", (void **)&api->cuMemGetInfo_v2, missing)) return -1;
     if (resolve_one(handle, "cuGetErrorString", (void **)&api->cuGetErrorString, missing)) return -1;
+    /* SA-0155: streams / events / stream-ordered memory.
+     * Version-name discipline (pitfall ⑥): bind the symbol cuda.h itself
+     * resolves to — verified against `nm -D libcuda.so.1` on CUDA 13:
+     *   cuStreamCreate / cuStreamQuery / cuStreamSynchronize : base names
+     *     are current (no _v2 exported);
+     *   cuStreamDestroy / cuEventDestroy / cuEventElapsedTime
+     *     : base name is an alias/deprecated-signature → bind _v2;
+     *   cuEventCreate / cuEventRecord / cuEventSynchronize / cuEventQuery
+     *     : base names are current;
+     *   cuMemsetD8Async : no _v2 variant exists. */
+    if (resolve_one(handle, "cuStreamCreate", (void **)&api->cuStreamCreate, missing)) return -1;
+    if (resolve_one(handle, "cuStreamDestroy_v2", (void **)&api->cuStreamDestroy_v2, missing)) return -1;
+    if (resolve_one(handle, "cuStreamSynchronize", (void **)&api->cuStreamSynchronize, missing)) return -1;
+    if (resolve_one(handle, "cuStreamQuery", (void **)&api->cuStreamQuery, missing)) return -1;
+    if (resolve_one(handle, "cuEventCreate", (void **)&api->cuEventCreate, missing)) return -1;
+    if (resolve_one(handle, "cuEventRecord", (void **)&api->cuEventRecord, missing)) return -1;
+    if (resolve_one(handle, "cuEventDestroy_v2", (void **)&api->cuEventDestroy_v2, missing)) return -1;
+    if (resolve_one(handle, "cuEventSynchronize", (void **)&api->cuEventSynchronize, missing)) return -1;
+    if (resolve_one(handle, "cuEventQuery", (void **)&api->cuEventQuery, missing)) return -1;
+    if (resolve_one(handle, "cuEventElapsedTime_v2", (void **)&api->cuEventElapsedTime_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemcpyHtoDAsync_v2", (void **)&api->cuMemcpyHtoDAsync_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemcpyDtoHAsync_v2", (void **)&api->cuMemcpyDtoHAsync_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemcpyDtoDAsync_v2", (void **)&api->cuMemcpyDtoDAsync_v2, missing)) return -1;
+    if (resolve_one(handle, "cuMemsetD8Async", (void **)&api->cuMemsetD8Async, missing)) return -1;
     return 0;
 }
 

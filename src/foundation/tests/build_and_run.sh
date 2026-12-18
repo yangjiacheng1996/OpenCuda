@@ -32,7 +32,19 @@ echo "== build (out-of-tree → $BUILD) =="
     -o "$BUILD/ocrt_diff_probe" -ldl \
     -L"$CUDA_HOME/lib64" -lcudart -Wl,-rpath,"$CUDA_HOME/lib64"
 
+# 3) SA-0155 streams/events selftest: pure ocrt (dlopen driver). NO cudart.
+"$CC" -std=c11 -Wall -Wextra -O2 -I"$SRC/ocrt" \
+    $OCRT_SRC "$SRC/tests/ocrt_se_selftest.c" \
+    -o "$BUILD/ocrt_se_selftest" -ldl
+
+# 4) SA-0155 streams/events differential probe: TEST-ONLY observer (cudart).
+"$CC" -std=c11 -Wall -Wextra -O2 -I"$SRC/ocrt" -I"$CUDA_HOME/include" \
+    $OCRT_SRC "$SRC/tests/ocrt_se_diff_probe.c" \
+    -o "$BUILD/ocrt_se_diff_probe" -ldl \
+    -L"$CUDA_HOME/lib64" -lcudart -Wl,-rpath,"$CUDA_HOME/lib64"
+
 echo "built OK: $BUILD/ocrt_selftest  $BUILD/ocrt_diff_probe"
+echo "built OK: $BUILD/ocrt_se_selftest  $BUILD/ocrt_se_diff_probe"
 
 # Red-line self-checks (taskbook §二):
 #  (1) source level, comment-stripped (gcc -E removes comments): the
@@ -43,13 +55,15 @@ for f in "$SRC"/ocrt/*.c; do
         exit 2
     fi
 done
-#  (2) binary level: the selftest binary must link NO CUDA library at all
+#  (2) binary level: the selftest binaries must link NO CUDA library at all
 #      (the driver is loaded at runtime via dlopen, so it cannot appear here).
-if ldd "$BUILD/ocrt_selftest" | grep -iE 'libcuda'; then
-    echo "RED-LINE VIOLATION: selftest binary links a CUDA library" >&2
-    exit 2
-fi
-echo "red-line checks: PASS (no cudart/forward refs in foundation code; selftest links no CUDA lib)"
+for bin in "$BUILD/ocrt_selftest" "$BUILD/ocrt_se_selftest"; do
+    if ldd "$bin" | grep -iE 'libcuda'; then
+        echo "RED-LINE VIOLATION: $bin links a CUDA library" >&2
+        exit 2
+    fi
+done
+echo "red-line checks: PASS (no cudart/forward refs in foundation code; selftest binaries link no CUDA lib)"
 
 if [[ "${1:-}" == "--run" ]]; then
     echo "== nvidia-smi (confirm GPU idle before running) =="
@@ -60,4 +74,10 @@ if [[ "${1:-}" == "--run" ]]; then
     echo
     echo "== ocrt_diff_probe =="
     "$BUILD/ocrt_diff_probe"
+    echo
+    echo "== ocrt_se_selftest (SA-0155 streams/events) =="
+    "$BUILD/ocrt_se_selftest"
+    echo
+    echo "== ocrt_se_diff_probe (SA-0155 streams/events) =="
+    "$BUILD/ocrt_se_diff_probe"
 fi

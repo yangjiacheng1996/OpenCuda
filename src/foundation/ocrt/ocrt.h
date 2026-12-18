@@ -1,7 +1,8 @@
 /*
  * ocrt.h — OpenCuda foundation runtime ("ocrt"): minimal independent
- *          memory service built purely on the NVIDIA driver API.
- *          (SA-0154 / T-foundation-rt-mem spike)
+ *          memory + streams/events service built purely on the NVIDIA
+ *          driver API. (SA-0154 / T-foundation-rt-mem + SA-0155 /
+ *          T-foundation-rt-stream spikes)
  *
  * Design rules (AGENTS.md v2):
  *   - Own API names (ocrt*), internal design free; the compatibility layer
@@ -31,7 +32,8 @@ extern "C" {
 /* Result code type. Numerically 1:1 with the public driver CUresult values
  * for the codes exercised by this spike (the differential probe verifies
  * where they coincide with cudaError_t). Negative values are ocrt-internal
- * sentinels the driver never produces. */
+ * sentinels the driver never produces. Stream/event codes such as
+ * NOT_READY (600) and INVALID_HANDLE (400) pass through unmodified. */
 typedef int ocrt_result;
 
 #define OCRT_SUCCESS                   0
@@ -39,6 +41,8 @@ typedef int ocrt_result;
 #define OCRT_ERROR_OUT_OF_MEMORY       2
 #define OCRT_ERROR_NOT_INITIALIZED     3
 #define OCRT_ERROR_DEINITIALIZED       4
+#define OCRT_ERROR_INVALID_HANDLE      400  /* pass-through (driver value)  */
+#define OCRT_ERROR_NOT_READY           600  /* pass-through (driver value)  */
 #define OCRT_ERR_NO_DRIVER          (-1001) /* libcuda.so.1 not loadable */
 
 /* Direction of an ocrtMemcpy. Values are an internal choice of this spike;
@@ -82,6 +86,83 @@ ocrt_result ocrtMemcpy(void *dst, const void *src, size_t bytes,
                        ocrt_memcpy_kind kind);
 ocrt_result ocrtMemset(void *devPtr, unsigned char value, size_t bytes);
 ocrt_result ocrtMemGetInfo(size_t *freeBytes, size_t *totalBytes);
+
+/* ---- streams service (SA-0155) --------------------------------------
+ * An ocrt_stream is an opaque handle wrapping a driver stream. Semantics
+ * per the public driver spec (cuStreamCreate & co.):
+ *   ocrtStreamCreate     — create a stream; flags: OCRT_STREAM_DEFAULT(0)
+ *                          or OCRT_STREAM_NON_BLOCKING(1); unknown flag →
+ *                          OCRT_ERROR_INVALID_VALUE (driver pass-through).
+ *   ocrtStreamDestroy    — destroy a stream created by ocrtStreamCreate.
+ *                          Using a destroyed stream is undefined behavior
+ *                          (same contract as the official API).
+ *   ocrtStreamSynchronize — block the host until all work queued on the
+ *                          stream has completed.
+ *   ocrtStreamQuery      — OCRT_SUCCESS if all stream work completed,
+ *                          OCRT_ERROR_NOT_READY (600) otherwise.
+ * A NULL ocrt_stream denotes the *legacy NULL stream* (driver semantics:
+ * the NULL handle is the implicit synchronizing stream); passing it to
+ * the *_Async / ocrtStream* entry points below is legal and means "legacy
+ * stream", exactly as cuStream* treat CUstream 0.
+ *
+ * Spike scope: single-threaded (OQ-3 thread model is a production-layer
+ * concern); no stream priorities, no capture, no interprocess sharing.
+ */
+typedef struct ocrt_stream_st *ocrt_stream;
+
+#define OCRT_STREAM_DEFAULT       0u
+#define OCRT_STREAM_NON_BLOCKING  1u
+
+ocrt_result ocrtStreamCreate(ocrt_stream *stream, unsigned int flags);
+ocrt_result ocrtStreamDestroy(ocrt_stream stream);
+ocrt_result ocrtStreamSynchronize(ocrt_stream stream);
+ocrt_result ocrtStreamQuery(ocrt_stream stream);
+
+/* ---- events service (SA-0155) ---------------------------------------
+ * An ocrt_event is an opaque handle wrapping a driver event. Semantics
+ * per the public driver spec (cuEventCreate & co.):
+ *   ocrtEventCreate     — flags: OCRT_EVENT_DEFAULT(0) (timing enabled),
+ *                          OCRT_EVENT_BLOCKING_SYNC(1),
+ *                          OCRT_EVENT_DISABLE_TIMING(2).
+ *   ocrtEventRecord     — capture the current position of `stream` in the
+ *                          event (stream may be NULL = legacy stream).
+ *   ocrtEventSynchronize — block the host until the captured work has
+ *                          completed.
+ *   ocrtEventQuery      — OCRT_SUCCESS if captured work completed,
+ *                          OCRT_ERROR_NOT_READY otherwise.
+ *   ocrtEventElapsedTime — milliseconds between two *timing-enabled*
+ *                          recorded events; both must be recorded and in
+ *                          the same context (driver contract). Events
+ *                          created with OCRT_EVENT_DISABLE_TIMING have no
+ *                          timing data — the driver rejects elapsed-time
+ *                          queries on them (observed, not pre-checked).
+ */
+typedef struct ocrt_event_st *ocrt_event;
+
+#define OCRT_EVENT_DEFAULT         0u
+#define OCRT_EVENT_BLOCKING_SYNC   1u
+#define OCRT_EVENT_DISABLE_TIMING  2u
+
+ocrt_result ocrtEventCreate(ocrt_event *event, unsigned int flags);
+ocrt_result ocrtEventDestroy(ocrt_event event);
+ocrt_result ocrtEventRecord(ocrt_event event, ocrt_stream stream);
+ocrt_result ocrtEventSynchronize(ocrt_event event);
+ocrt_result ocrtEventQuery(ocrt_event event);
+ocrt_result ocrtEventElapsedTime(float *milliseconds, ocrt_event start,
+                                  ocrt_event end);
+
+/* ---- stream-ordered (asynchronous) memory (SA-0155) ------------------
+ * Queue an operation on `stream` (NULL = legacy stream) and return without
+ * waiting; completion is observed via ocrtStreamSynchronize /
+ * ocrtStreamQuery / ocrtEvent*. Same ocrt_memcpy_kind directions as the
+ * synchronous ocrtMemcpy. Pageable host buffers are accepted (the driver
+ * stages them internally); true overlap with host work additionally
+ * needs pinned memory — a later family (foundation doc OQ-7).
+ */
+ocrt_result ocrtMemcpyAsync(void *dst, const void *src, size_t bytes,
+                            ocrt_memcpy_kind kind, ocrt_stream stream);
+ocrt_result ocrtMemsetAsync(void *devPtr, unsigned char value, size_t bytes,
+                            ocrt_stream stream);
 
 /* ---- introspection --------------------------------------------------- */
 ocrt_result ocrtDeviceName(char *buf, int bufLen);

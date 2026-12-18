@@ -1,5 +1,6 @@
 /*
- * ocrt.c — independent runtime memory service on top of the driver API.
+ * ocrt.c — independent runtime memory + streams/events service on top of
+ * the driver API.
  *
  * The whole "foundation runtime" in one idea: the official runtime API
  * (cudaMalloc & co.) is, behaviorally, a thin manager over device memory
@@ -22,6 +23,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -181,6 +183,179 @@ ocrt_result ocrtMemGetInfo(size_t *freeBytes, size_t *totalBytes)
     if (need != OCRT_SUCCESS) return need;
     if (freeBytes == NULL || totalBytes == NULL) return OCRT_ERROR_INVALID_VALUE;
     return g.drv.cuMemGetInfo_v2(freeBytes, totalBytes);
+}
+
+/* ------------------------------------------------------------------ */
+/* streams service (SA-0155)                                          */
+/*                                                                     */
+/* Design note: ocrt_stream is a one-field wrapper around the driver   */
+/* handle, not the handle itself. Two reasons: (1) ocrt.h stays free   */
+/* of driver types — the driver vocabulary never leaks upward;         */
+/* (2) it gives the production layer a natural anchor for per-handle   */
+/* bookkeeping (thread model OQ-3, future handle registries).          */
+/* ------------------------------------------------------------------ */
+
+struct ocrt_stream_st { ocrt_custream drv; };
+struct ocrt_event_st  { ocrt_cuevent  drv; };
+
+ocrt_result ocrtStreamCreate(ocrt_stream *stream, unsigned int flags)
+{
+    ocrt_result need = require_init();
+    struct ocrt_stream_st *s;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (stream == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *stream = NULL; /* on failure the caller sees NULL, never a half-handle */
+
+    s = (struct ocrt_stream_st *)malloc(sizeof(*s));
+    if (s == NULL) return OCRT_ERROR_OUT_OF_MEMORY;
+
+    /* flags are passed through verbatim (unknown flag → driver's
+     * INVALID_VALUE; observe, don't editorialize — differential principle) */
+    ocrt_curesult r = g.drv.cuStreamCreate(&s->drv, flags);
+    if (r != OCRT_CU_SUCCESS) {
+        free(s);
+        return r;
+    }
+    *stream = s;
+    return OCRT_SUCCESS;
+}
+
+ocrt_result ocrtStreamDestroy(ocrt_stream stream)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (stream == NULL) return OCRT_ERROR_INVALID_VALUE; /* no legacy-destroy */
+
+    ocrt_curesult r = g.drv.cuStreamDestroy_v2(stream->drv);
+    if (r == OCRT_CU_SUCCESS) free(stream);
+    return r;
+}
+
+ocrt_result ocrtStreamSynchronize(ocrt_stream stream)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    /* stream == NULL → legacy NULL stream (driver semantics, legal) */
+    return g.drv.cuStreamSynchronize(stream != NULL ? stream->drv : NULL);
+}
+
+ocrt_result ocrtStreamQuery(ocrt_stream stream)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuStreamQuery(stream != NULL ? stream->drv : NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* events service (SA-0155)                                           */
+/* ------------------------------------------------------------------ */
+
+ocrt_result ocrtEventCreate(ocrt_event *event, unsigned int flags)
+{
+    ocrt_result need = require_init();
+    struct ocrt_event_st *e;
+
+    if (need != OCRT_SUCCESS) return need;
+    if (event == NULL) return OCRT_ERROR_INVALID_VALUE;
+    *event = NULL;
+
+    e = (struct ocrt_event_st *)malloc(sizeof(*e));
+    if (e == NULL) return OCRT_ERROR_OUT_OF_MEMORY;
+
+    ocrt_curesult r = g.drv.cuEventCreate(&e->drv, flags);
+    if (r != OCRT_CU_SUCCESS) {
+        free(e);
+        return r;
+    }
+    *event = e;
+    return OCRT_SUCCESS;
+}
+
+ocrt_result ocrtEventDestroy(ocrt_event event)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (event == NULL) return OCRT_ERROR_INVALID_VALUE;
+
+    ocrt_curesult r = g.drv.cuEventDestroy_v2(event->drv);
+    if (r == OCRT_CU_SUCCESS) free(event);
+    return r;
+}
+
+ocrt_result ocrtEventRecord(ocrt_event event, ocrt_stream stream)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (event == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuEventRecord(event->drv,
+                               stream != NULL ? stream->drv : NULL);
+}
+
+ocrt_result ocrtEventSynchronize(ocrt_event event)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (event == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuEventSynchronize(event->drv);
+}
+
+ocrt_result ocrtEventQuery(ocrt_event event)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (event == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuEventQuery(event->drv);
+}
+
+ocrt_result ocrtEventElapsedTime(float *milliseconds, ocrt_event start,
+                                  ocrt_event end)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    if (milliseconds == NULL) return OCRT_ERROR_INVALID_VALUE;
+    /* Driver contract: both events must be timing-enabled and recorded in
+     * the same context; non-timing events are rejected by the driver
+     * itself (observed by the differential probe), not pre-checked here. */
+    if (start == NULL || end == NULL) return OCRT_ERROR_INVALID_VALUE;
+    return g.drv.cuEventElapsedTime_v2(milliseconds, start->drv, end->drv);
+}
+
+/* ------------------------------------------------------------------ */
+/* stream-ordered (asynchronous) memory (SA-0155)                      */
+/* ------------------------------------------------------------------ */
+
+ocrt_result ocrtMemcpyAsync(void *dst, const void *src, size_t bytes,
+                            ocrt_memcpy_kind kind, ocrt_stream stream)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+
+    ocrt_custream h = (stream != NULL) ? stream->drv : NULL;
+    switch (kind) {
+    case OCRT_MEMCPY_HOST_TO_DEVICE:
+        return g.drv.cuMemcpyHtoDAsync_v2((ocrt_cudeviceptr)(uintptr_t)dst,
+                                          src, bytes, h);
+    case OCRT_MEMCPY_DEVICE_TO_HOST:
+        return g.drv.cuMemcpyDtoHAsync_v2(dst,
+                                          (ocrt_cudeviceptr)(uintptr_t)src,
+                                          bytes, h);
+    case OCRT_MEMCPY_DEVICE_TO_DEVICE:
+        return g.drv.cuMemcpyDtoDAsync_v2((ocrt_cudeviceptr)(uintptr_t)dst,
+                                          (ocrt_cudeviceptr)(uintptr_t)src,
+                                          bytes, h);
+    default:
+        return OCRT_ERROR_INVALID_VALUE;
+    }
+}
+
+ocrt_result ocrtMemsetAsync(void *devPtr, unsigned char value, size_t bytes,
+                            ocrt_stream stream)
+{
+    ocrt_result need = require_init();
+    if (need != OCRT_SUCCESS) return need;
+    return g.drv.cuMemsetD8Async((ocrt_cudeviceptr)(uintptr_t)devPtr, value,
+                                 bytes, (stream != NULL) ? stream->drv : NULL);
 }
 
 /* ------------------------------------------------------------------ */
