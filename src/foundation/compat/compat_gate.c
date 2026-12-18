@@ -13,6 +13,14 @@
  *     every gate returns cudaErrorNotSupported (801) and touches NOTHING
  *     else — no sticky error state, no device state, no driver calls.
  *
+ *     SA-0160 exception (launch family): a kernel launch that this build
+ *     cannot execute must NOT return into a value-discarding caller (the
+ *     nvcc stub macro drops the return — OQ-28 silent wall); the launch
+ *     entry points now apply the SA-0160 policy (real launch where the
+ *     engine covers the path, LOUD abort otherwise — see compat_launch.c
+ *     and the launch-family comment below). The remaining gates keep the
+ *     silent-801 contract.
+ *
  *   Rationale for the no-sticky choice (documented divergence): the
  *   official library never fails these calls, so sticky pollution could
  *   falsely attribute errors in probe-and-ignore consumers. Frameworks
@@ -46,23 +54,60 @@ void compat159_gate_trace(const char *sym)
                 "[unimplemented; SA-0160/0161 scope]\n", sym);
 }
 
-/* ---- launch family (4) — SA-0160 wall ---------------------------------- */
+/* ---- launch family (4) — SA-0160 launch policy (OQ-28 loud wall) -----
+ *
+ * SA-0160 policy change (was: silent 801 gates — OQ-28 silent wall):
+ * a kernel launch this build cannot execute must NOT return into a
+ * value-discarding caller (the nvcc stub macro casts the result to
+ * (void) — crt/host_runtime.h public header; an 801 there is silently
+ * dropped and data corrupts — measured by SA-0159 stage-10). Therefore:
+ *   - legacy801 mode → EXACT SA-0159 gate behavior (COMPAT_GATE below);
+ *   - otherwise → real launch where the engine covers the path
+ *     (cudaLaunchKernel), LOUD abort where it does not (ExC / Cooperative
+ *     — config-form + cooperative launch stay SA-0161 scope).
+ * cudaLaunchHostFunc is NOT a kernel launch (host callback; no data
+ * path) — it stays a plain 801 gate; promotion candidate: driver
+ * cuLaunchHostFunc (nm-verified present, SA-0159 appendix). */
 
-cudaError_t cudaLaunchKernel(const void *, struct dim3, struct dim3,
-                             void **, size_t, cudaStream_t)
+cudaError_t cudaLaunchKernel(const void *func, struct dim3 gridDim,
+                             struct dim3 blockDim,
+                             void **args, size_t sharedMem, cudaStream_t stream)
 {
-    COMPAT_GATE("cudaLaunchKernel");
+    if (compat160_launch_mode() == COMPAT160_MODE_LEGACY801) {
+        COMPAT_GATE("cudaLaunchKernel");
+    }
+    return compat160_public_launch(func, gridDim, blockDim, args,
+                                   sharedMem, stream);
 }
 
-cudaError_t cudaLaunchKernelExC(const void *, const void *, void **)
+cudaError_t cudaLaunchKernelExC(const void *config, const void *func, void **args)
 {
-    COMPAT_GATE("cudaLaunchKernelExC");
+    (void)config; (void)func; (void)args;
+    if (compat160_launch_mode() == COMPAT160_MODE_LEGACY801) {
+        COMPAT_GATE("cudaLaunchKernelExC");
+    }
+    compat160_launch_wall("cudaLaunchKernelExC",
+                          "config-form launch not implemented (cudaLaunch"
+                          "Config_t transcription = SA-0161 scope); a silent "
+                          "skip here could corrupt data — refusing");
+    return cudaErrorNotSupported; /* noreturn above; unreachable */
 }
 
-cudaError_t cudaLaunchCooperativeKernel(const void *, struct dim3, struct dim3,
-                                        void **, size_t, cudaStream_t)
+cudaError_t cudaLaunchCooperativeKernel(const void *func, struct dim3 gridDim,
+                                        struct dim3 blockDim,
+                                        void **args, size_t sharedMem,
+                                        cudaStream_t stream)
 {
-    COMPAT_GATE("cudaLaunchCooperativeKernel");
+    (void)func; (void)gridDim; (void)blockDim;
+    (void)args; (void)sharedMem; (void)stream;
+    if (compat160_launch_mode() == COMPAT160_MODE_LEGACY801) {
+        COMPAT_GATE("cudaLaunchCooperativeKernel");
+    }
+    compat160_launch_wall("cudaLaunchCooperativeKernel",
+                          "cooperative launch not implemented (SA-0161 "
+                          "scope); a silent skip here could corrupt data "
+                          "— refusing");
+    return cudaErrorNotSupported; /* noreturn above; unreachable */
 }
 
 cudaError_t cudaLaunchHostFunc(cudaStream_t, cudaHostFn_t, void *)

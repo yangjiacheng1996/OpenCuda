@@ -595,6 +595,12 @@ OCRT_COMPAT_API cudaError_t cudaHostUnregister(void *ptr);
  *      marking the SA-0160 (compat-launch) / SA-0161 boundary. The gate
  *      is the kernel wall made observable: if the memory path ever calls
  *      one, the framework sees a clean 801 instead of silent corruption.
+ *      SA-0160 UPDATE: the launch family left the silent-gate tier —
+ *      __cudaLaunchKernel/cudaLaunchKernel now apply the SA-0160 launch
+ *      policy (real engine where covered, LOUD abort where not; OQ-28:
+ *      the nvcc stub macro discards return values, so a silent 801 there
+ *      corrupts data), and ExC/Cooperative became loud walls. See
+ *      compat_launch.c. The remaining gates are unchanged.
  *
  * Gate signature notation policy (clean-room, ABI-faithful):
  *   - pointer parameters to heavy structs the gate never dereferences are
@@ -817,8 +823,9 @@ OCRT_COMPAT_API char __cudaInitModule(void **fatCubinHandle);
 
 /* cudaError_t __cudaGetKernel(cudaKernel_t *kernelPtr, const void *entryFuncAddr)
  * — crt/device_functions.h:2930. Registry lookup: hit → *kernelPtr = opaque
- * token of the registration record (NOT a device kernel — launch is gated;
- * SA-0160 replaces the token with a real handle); miss → 98
+ * token (SA-0160: the registration FUNCTION node — per-kernel identity for
+ * the launch engine, which materializes a real driver function handle from
+ * it; still opaque to callers); miss → 98
  * cudaErrorInvalidDeviceFunction (probe P4: official returns 98 for an
  * unregistered address; the official also WRITES the out-param on miss —
  * value not captured in P4; x159 probe X4 compares; this build writes NULL
@@ -828,7 +835,10 @@ OCRT_COMPAT_API cudaError_t __cudaGetKernel(cudaKernel_t *kernelPtr,
 
 /* cudaError_t __cudaLaunchKernel(cudaKernel_t, dim3, dim3, void**, size_t,
  * cudaStream_t) — crt/device_functions.h:2932-2939.
- * GATE (T3) — the internal launch wall (SA-0160). */
+ * SA-0160 launch policy (was: T3 gate 801 — OQ-28 silent wall): real launch
+ * via the materialization engine where covered; LOUD abort (process-level)
+ * where not — the nvcc stub macro discards this return value, so an error
+ * return would be silent. See compat_launch.c + OCRT_COMPAT_LAUNCH_MODE. */
 OCRT_COMPAT_API cudaError_t __cudaLaunchKernel(cudaKernel_t kernel,
                                                struct dim3 gridDim,
                                                struct dim3 blockDim,
@@ -860,7 +870,12 @@ OCRT_COMPAT_API cudaError_t __cudaPopCallConfiguration(struct dim3 *gridDim,
  * trace) is recorded as wall data and promoted with a differential probe
  * in the owning ticket. */
 
-/* -- launch family (4) -- */
+/* -- launch family (4) — SA-0160 launch policy (were: plain 801 gates):
+ * __cudaLaunchKernel + cudaLaunchKernel = real-launch engine where covered,
+ * LOUD abort where not (OQ-28: the nvcc stub macro discards the return —
+ * a silent 801 there corrupts data); ExC/Cooperative = loud wall (SA-0161
+ * scope); cudaLaunchHostFunc = plain gate (not a kernel launch). Mode
+ * contract: OCRT_COMPAT_LAUNCH_MODE — see compat_launch.c. -- */
 OCRT_COMPAT_API cudaError_t cudaLaunchKernel(const void *func,
                                              struct dim3 gridDim,
                                              struct dim3 blockDim,

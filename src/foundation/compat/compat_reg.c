@@ -57,8 +57,11 @@
 
 /* ---- registration table (process-lifetime; freed only on Unregister) -- */
 
+struct reg_rec_st; /* fwd (SA-0160: reg_func carries a record back-pointer) */
+
 typedef struct reg_func_st {
     struct reg_func_st *next;
+    struct reg_rec_st *rec;     /* SA-0160: owning record (token → record) */
     const void *host_fun;    /* host stub address — __cudaGetKernel lookup key */
     const char *device_name; /* borrowed: registration macros pass string
                               * literals / static storage (process-lifetime) */
@@ -155,6 +158,7 @@ void __cudaRegisterFunction(void **fatCubinHandle, const char *hostFun,
         f = (reg_func *)calloc(1, sizeof(*f));
         if (f != NULL) { /* void return — same OOM note as RegisterVar */
             f->next = r->funcs;
+            f->rec = r; /* SA-0160: token back-pointer (launch resolves it) */
             f->host_fun = hostFun;
             f->device_name = deviceName;
             r->funcs = f;
@@ -192,6 +196,7 @@ void __cudaUnregisterFatBinary(void **fatCubinHandle)
 cudaError_t __cudaGetKernel(cudaKernel_t *kernelPtr, const void *entryFuncAddr)
 {
     reg_rec *hit = NULL;
+    reg_func *hitf = NULL; /* SA-0160: the matched FUNCTION node (token) */
     reg_func *f;
 
     if (kernelPtr == NULL) {
@@ -201,13 +206,17 @@ cudaError_t __cudaGetKernel(cudaKernel_t *kernelPtr, const void *entryFuncAddr)
     pthread_mutex_lock(&g_reg_mtx);
     for (reg_rec *r = g_recs; r != NULL && hit == NULL; r = r->next) {
         for (f = r->funcs; f != NULL; f = f->next) {
-            if (f->host_fun == entryFuncAddr) { hit = r; break; }
+            if (f->host_fun == entryFuncAddr) { hit = r; hitf = f; break; }
         }
     }
     if (hit != NULL) {
-        /* Opaque token = the record pointer. NOT a device kernel handle —
-         * launch is gated (SA-0160 replaces this with a real handle). */
-        *kernelPtr = (cudaKernel_t)(uintptr_t)hit;
+        /* SA-0160 token upgrade (this file's design note: "SA-0160 replaces
+         * tokens with real kernel handles"): the token is now the matched
+         * FUNCTION node — per-kernel identity, which a record can hold many
+         * of; the real launch engine maps token → materialized driver
+         * function handle. Still opaque to callers (nvcc stubs round-trip
+         * it; nothing else consumes it). */
+        *kernelPtr = (cudaKernel_t)(uintptr_t)hitf;
     } else {
         /* Probe X4 (2026-12-18): the official ECHOES the queried address
          * into the out-param on miss (out == input 0x1234 observed) —
@@ -275,13 +284,24 @@ cudaError_t __cudaPopCallConfiguration(struct dim3 *gridDim,
     return cudaSuccess;
 }
 
-/* ---- T3 internal gates (SA-0160 boundary) ------------------------------ */
+/* ---- T3 internal gates → SA-0160 launch policy (this file's design
+ *      note designated __cudaLaunchKernel "SA-0160 territory") ---------- */
 
-cudaError_t __cudaLaunchKernel(cudaKernel_t, struct dim3, struct dim3,
-                               void **, size_t, cudaStream_t)
+cudaError_t __cudaLaunchKernel(cudaKernel_t kernel, struct dim3 gridDim,
+                               struct dim3 blockDim,
+                               void **args, size_t sharedMem,
+                               cudaStream_t stream)
 {
-    /* The internal launch wall — SA-0160 (compat-launch) territory. */
-    COMPAT_GATE("__cudaLaunchKernel");
+    /* SA-0159 legacy behavior preserved verbatim for regression/forensics
+     * (x159 X7 gate contract): one-shot trace + 801, no sticky. */
+    if (compat160_launch_mode() == COMPAT160_MODE_LEGACY801) {
+        COMPAT_GATE("__cudaLaunchKernel");
+    }
+    /* Default (REAL) / WALL: policy + engine in compat_launch.c — a launch
+     * this build cannot execute aborts loudly instead of returning into a
+     * value-discarding caller (OQ-28 silent wall). */
+    return compat160_internal_launch(kernel, gridDim, blockDim, args,
+                                     sharedMem, stream);
 }
 
 char __cudaInitModule(void **fatCubinHandle)
@@ -294,4 +314,74 @@ char __cudaInitModule(void **fatCubinHandle)
     (void)fatCubinHandle;
     if (!traced) { traced = 1; compat159_gate_trace("__cudaInitModule"); }
     return (char)1;
+}
+
+/* ====================================================================
+ * SA-0160 launch-support accessors (PURE ADDITIONS — no existing
+ * function above changed behavior; the registry lock/table are reused
+ * as-is). Consumed by compat_launch.c's materialization engine.
+ *
+ * Borrowed-pointer contract: all outputs point into registry-owned
+ * storage (record / function node / fatbin blob / device-name string)
+ * that stays valid until __cudaUnregisterFatBinary for the owning
+ * record — same lifetime assumption the registration macros already
+ * make (string literals / static storage, process-lifetime).
+ * ==================================================================== */
+
+/* Look up a registered function by host stub address (the public
+ * cudaLaunchKernel path: func = host entry-function pointer, the same
+ * key __cudaGetKernel uses). Returns 1 + fills outputs, 0 = miss.
+ * key_out = the function-node pointer == the __cudaGetKernel token
+ * (launch-cache key; stable for the node's lifetime). */
+int compat160_reg_lookup_stub(const void *host_fun,
+                              const void **fatbin_out,
+                              const char **name_out,
+                              const void **key_out)
+{
+    int found = 0;
+
+    if (host_fun == NULL) return 0;
+    pthread_mutex_lock(&g_reg_mtx);
+    for (reg_rec *r = g_recs; r != NULL && !found; r = r->next) {
+        for (reg_func *f = r->funcs; f != NULL; f = f->next) {
+            if (f->host_fun == host_fun) {
+                if (fatbin_out != NULL) *fatbin_out = r->fatbin;
+                if (name_out   != NULL) *name_out   = f->device_name;
+                if (key_out    != NULL) *key_out    = (const void *)f;
+                found = 1;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_reg_mtx);
+    return found;
+}
+
+/* Resolve a __cudaGetKernel token (SA-0160: the function node) to its
+ * launch data. Walks the registry — a stale/forged token (e.g. the miss
+ * echo of an unregistered address) yields 0 → the caller loud-walls.
+ * Returns 1 + fills outputs, 0 = unresolved. */
+int compat160_reg_lookup_token(cudaKernel_t token,
+                               const void **fatbin_out,
+                               const char **name_out,
+                               const void **key_out)
+{
+    const void *tok = (const void *)(uintptr_t)token;
+    int found = 0;
+
+    if (tok == NULL) return 0;
+    pthread_mutex_lock(&g_reg_mtx);
+    for (reg_rec *r = g_recs; r != NULL && !found; r = r->next) {
+        for (reg_func *f = r->funcs; f != NULL; f = f->next) {
+            if ((const void *)f == tok) {
+                if (fatbin_out != NULL) *fatbin_out = r->fatbin;
+                if (name_out   != NULL) *name_out   = f->device_name;
+                if (key_out    != NULL) *key_out    = tok;
+                found = 1;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_reg_mtx);
+    return found;
 }

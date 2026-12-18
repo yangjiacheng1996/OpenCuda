@@ -36,4 +36,88 @@ void compat159_gate_trace(const char *sym);
         return cudaErrorNotSupported;                                    \
     } while (0)
 
+/* ======================================================================
+ * SA-0160 (T-foundation-compat-launch): kernel-launch policy + LOUD WALL
+ *
+ * WHY (OQ-28, the silent wall — SA-0159 stage-10 forensics):
+ *   The nvcc launch-stub macro discards the launch return value
+ *   ((void)__cudaLaunchKernel(...) — crt/host_runtime.h __cudaLaunch,
+ *   public header). A plain 801 return on the stub path therefore NEVER
+ *   reaches the framework: the kernel does not run, the caller does not
+ *   notice, and downstream data is silently corrupt (measured:
+ *   torch.full((4,),7.0) → x0=0.0/sum=0.0 vs official 7.0/28.0).
+ *
+ *   Policy (taskbook SA-0160 stage 1, PM-approved option a/c): a kernel
+ *   launch this build cannot execute FAILS LOUDLY (process abort with a
+ *   diagnostic) instead of returning into a value-discarding path.
+ *   Compute must either really run or fail visibly — never corrupt
+ *   silently.
+ *
+ * Modes (env OCRT_COMPAT_LAUNCH_MODE, parsed once):
+ *   unset / "real"  → real launch where the engine covers the path,
+ *                     LOUD WALL where it does not (default);
+ *   "wall"          → loud wall for every kernel-launch entry point
+ *                     (forensics: wall behavior without engine);
+ *   "legacy801"     → EXACT SA-0159 gate behavior (one-shot trace + 801,
+ *                     no sticky) — regression/forensics only; the x159
+ *                     X7 gate-contract probe runs in this mode.
+ *
+ * The loud wall is deliberately NOT env-disableable to silence: the only
+ * escape is legacy801, which re-introduces the documented silent-corruption
+ * risk (SA-0159 OQ-28) and exists solely for differential regression.
+ * ====================================================================== */
+
+enum {
+    COMPAT160_MODE_LEGACY801 = 0,
+    COMPAT160_MODE_WALL      = 1,
+    COMPAT160_MODE_REAL      = 2
+};
+
+/* Cached parse of OCRT_COMPAT_LAUNCH_MODE (benign race on the one-shot
+ * flag: same value from the same env; forensics-grade, like the gate
+ * trace). */
+int compat160_launch_mode(void);
+
+/* LOUD WALL (noreturn): diagnostic on stderr + abort(). Never returns —
+ * callers may use it as a tail statement. */
+#if defined(__GNUC__)
+__attribute__((noreturn))
+#endif
+void compat160_launch_wall(const char *sym, const char *detail);
+
+/* ---- SA-0160 launch entry points (implemented in compat_launch.c) ----- */
+
+/* __cudaLaunchKernel (internal nvcc-stub path) — token as returned by
+ * __cudaGetKernel hit (SA-0160: the registration FUNCTION node, opaque). */
+cudaError_t compat160_internal_launch(cudaKernel_t kernel,
+                                      struct dim3 gridDim,
+                                      struct dim3 blockDim,
+                                      void **args, size_t sharedMem,
+                                      cudaStream_t stream);
+
+/* cudaLaunchKernel (public path; func = host stub address). */
+cudaError_t compat160_public_launch(const void *func,
+                                    struct dim3 gridDim,
+                                    struct dim3 blockDim,
+                                    void **args, size_t sharedMem,
+                                    cudaStream_t stream);
+
+/* ---- SA-0160 registry accessors (implemented in compat_reg.c) ---------
+ * Borrowed-pointer contract: outputs point into registry-owned storage
+ * valid until __cudaUnregisterFatBinary for the owning record. */
+
+/* Look up a registered function by host stub address (public
+ * cudaLaunchKernel path). 1 = hit + outputs filled, 0 = miss. */
+int compat160_reg_lookup_stub(const void *host_fun,
+                              const void **fatbin_out,
+                              const char **name_out,
+                              const void **key_out);
+
+/* Resolve a __cudaGetKernel token (SA-0160: the function node) to its
+ * launch data. 1 = hit + outputs filled, 0 = unresolved (stale/forged). */
+int compat160_reg_lookup_token(cudaKernel_t token,
+                               const void **fatbin_out,
+                               const char **name_out,
+                               const void **key_out);
+
 #endif /* OCRT_COMPAT_GATE_INTERNAL_H */
