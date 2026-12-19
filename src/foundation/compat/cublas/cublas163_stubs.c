@@ -66,8 +66,18 @@ C163_STUB(cublasSgemv_v2)
 C163_STUB(cublasSgeqrfBatched)
 C163_STUB(cublasSgetrfBatched)
 C163_STUB(cublasSgetrsBatched)
-C163_STUB(cublasStrsmBatched)
-C163_STUB(cublasStrsm_v2)
+/* SA-0174 PROMOTION (gray-zone, reported to PM): cublasStrsmBatched and
+ * cublasStrsm_v2 were stubbed HERE (SA-0163 tier) but torch's
+ * solve_triangular -> at::cuda::blas::trsmBatched -> cublasStrsmBatched hit
+ * the stub's NOT_SUPPORTED at RUNTIME (after the SA-0174 dlopen gap fill
+ * resolved the whole torch linalg stack).  The fp32 triangular solve is now
+ * REAL in cublas174_trsm.c (OWN clean-room substitution kernel), so these two
+ * stub lines are REMOVED (duplicate-definition avoidance).  This is the
+ * stub->real promotion the SA-0163 tier was designed for (this file's header:
+ * "when SA-0164 promotes a family to the real tier"; OQ-42).  NO real-tier
+ * symbol's behaviour changes; the default GEMM path is untouched.  The D/C/Z
+ * trsm families (fp64/complex) stay stubbed — recorded boundary (torch's fp32
+ * solve_triangular does not touch them). */
 
 /* ---- Z (complex fp64) family ---------------------------------------------- */
 C163_STUB(cublasZdotc_v2)

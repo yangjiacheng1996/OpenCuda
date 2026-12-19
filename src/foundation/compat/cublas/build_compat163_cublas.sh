@@ -66,6 +66,12 @@ echo "arch: $ARCH"
 # src/kernels/ untouched; nvcc builtin headers = same toolchain class).
 "$NVCC" -cubin -arch="$ARCH" "$CB/cublas163_pipe_kernel.cu" \
     -o "$BUILD/kernels163/gemm163_pipe.cubin"
+# SA-0174: trsm kernels (OWN clean-room fp32 triangular solve — textbook
+# substitution from the public BLAS/LAPACK trsm spec; the cublasStrsmBatched/
+# v2 stub->real promotion.  src/kernels/ untouched; the kernel has NO #include
+# at all (no official headers possible). nvcc builtin runtime only.)
+"$NVCC" -cubin -arch="$ARCH" "$CB/cublas174_trsm_kernel.cu" \
+    -o "$BUILD/kernels163/gemm174_trsm.cubin"
 
 # 2) cubin → relocatable objects. objcopy derives the embedded symbols from
 #    the INPUT FILE NAME — run it INSIDE the kernels dir (relative basename)
@@ -77,6 +83,11 @@ for f in fp32 half bias batched pipe; do
       objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
           "gemm163_$f.cubin" "gemm163_$f.o" )
 done
+# SA-0174 trsm cubin (distinct gemm174_ prefix — separate objcopy; the symbol
+# name derives from the input basename, so _binary_gemm174_trsm_cubin_*).
+( cd "$BUILD/kernels163" && \
+  objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
+      "gemm174_trsm.cubin" "gemm174_trsm.o" )
 
 # 3) the two .so's (CLEAN-ROOM BY CONSTRUCTION: no CUDA include path;
 #    ocrt compiled in; the version script's `local: *` confines the surface).
@@ -86,10 +97,15 @@ done
 #    attributes — this build relies on the map alone (red-line check 5
 #    enforces the exact surface at the linker level either way).
 OBJ="$BUILD/kernels163/gemm163_fp32.o $BUILD/kernels163/gemm163_half.o $BUILD/kernels163/gemm163_bias.o $BUILD/kernels163/gemm163_batched.o $BUILD/kernels163/gemm163_pipe.o"
+# SA-0174: the trsm cubin is referenced ONLY by cublas174_trsm.c (compiled
+# into libcublas, NOT libcublasLt) — kept OUT of the shared $OBJ so
+# libcublasLt stays byte-identical (minimal deviation; Lt has no trsm code).
+TRSM_OBJ="$BUILD/kernels163/gemm174_trsm.o"
 "$CC" -std=gnu11 -Wall -Wextra -O2 -fPIC \
     -I"$SRC/ocrt" -I"$CB" \
     -shared -o "$BUILD/libcublas.so.13" \
-    $OCRT_SRC $COMPAT_SRC "$CB/cublas163_classic.c" "$CB/cublas163_stubs.c" $OBJ \
+    $OCRT_SRC $COMPAT_SRC "$CB/cublas163_classic.c" "$CB/cublas163_stubs.c" \
+    "$CB/cublas174_gap.c" "$CB/cublas174_trsm.c" $OBJ $TRSM_OBJ \
     -Wl,-soname,libcublas.so.13 -Wl,-z,noexecstack \
     -Wl,--version-script="$CB/libcublas163.map" -ldl -pthread
 
@@ -139,6 +155,14 @@ fi
 # cublas / cudart / driver headers remain forbidden.
 if grep -nE '#\s*include\s*[<"](cublas|driver_types|cuda_runtime)' "$CB/cublas163_pipe_kernel.cu"; then
     echo "RED-LINE VIOLATION: pipe kernel includes an official header" >&2
+    exit 2
+fi
+# SA-0174 trsm kernel: OWN design (textbook substitution from the public
+# BLAS/LAPACK trsm specification — not from any NVIDIA implementation).  It
+# carries NO #include at all (pure CUDA C + nvcc-builtin size_t), so the
+# strictest form applies: any #include is a violation.
+if grep -nE '#\s*include' "$CB/cublas174_trsm_kernel.cu"; then
+    echo "RED-LINE VIOLATION: trsm kernel has an #include (expected none)" >&2
     exit 2
 fi
 
